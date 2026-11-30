@@ -89,6 +89,7 @@ python tests/admin_session_settings.py
 python tests/admin_session_settings.py --protected-entry
 python tests/global_config_e2e.py
 python tests/global_config_e2e.py --protected-entry
+python tests/mainline_recovery_e2e.py
 ```
 
 测试默认监听 `127.0.0.1:19081`，使用 `tests/.runtime/` 下的独立数据库副本和临时账号，不写入根目录主库。也会校验 757 项 v1 页面、模板、静态资源及插件资产的 SHA-256。测试专用 URI 只存在于 `tests/host.c`，正式入口不包含它们。

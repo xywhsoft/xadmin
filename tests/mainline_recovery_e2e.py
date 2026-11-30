@@ -1,0 +1,222 @@
+"""Exercise mainline failure recovery against disposable xs sites."""
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta
+import gc
+import hashlib
+import json
+import socket
+import sqlite3
+import subprocess
+import time
+
+from probe_attachment import multipart, post
+from smoke import DEFAULT_EXECUTABLE, PASSWORD, ROOT, USER, client_hash, fixture, request
+
+
+def spare_port():
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        return listener.getsockname()[1]
+
+
+@contextmanager
+def server(site, port, ready_path='/admin/login'):
+    log = site / 'mainline-recovery.log'
+    with log.open('ab') as output:
+        process = subprocess.Popen([str(DEFAULT_EXECUTABLE), str(site / 'xs.json')],
+                                   cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
+                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    try:
+        for _ in range(80):
+            if process.poll() is not None:
+                break
+            try:
+                if request(port, 'GET', ready_path)[0] == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(.1)
+        else:
+            raise RuntimeError(f'xs did not become ready. Log: {log}')
+        if process.poll() is not None:
+            raise RuntimeError(f'xs exited. Log: {log}')
+        yield
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+def install_recovery(legacy_empty=False):
+    port = spare_port()
+    site = fixture(port)
+    database = site / 'db/main.db'
+    gc.collect()
+    database.unlink()
+    if legacy_empty:
+        database.touch()
+    seed = site / 'install/init.sql'
+    backup = seed.with_suffix('.sql.saved')
+    seed.rename(backup)
+    user = 'review_installer'
+    login = {'username': user, 'password': client_hash(user, PASSWORD)}
+    with server(site, port, '/'):
+        assert request(port, 'POST', '/', login)[0] == 500
+        assert database.exists() is legacy_empty
+        backup.rename(seed)
+        assert json.loads(request(port, 'POST', '/', login)[2])['result']
+        assert json.loads(request(port, 'POST', '/admin/login', login)[2])['result']
+    with server(site, port):
+        assert json.loads(request(port, 'POST', '/admin/login', login)[2])['result']
+    print('PASS installation retries and survives restart' + (' with an old empty database' if legacy_empty else ''))
+
+
+def main():
+    install_recovery()
+    install_recovery(legacy_empty=True)
+    root_digest = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    port = spare_port()
+    site = fixture(port)
+    database = site / 'db/main.db'
+    cookie = None
+
+    def admin(method, path, body=None, result=True):
+        status, _, raw = request(port, method, path, body, cookie)
+        data = json.loads(raw)
+        assert status == 200 and data['result'] is result, (status, data)
+        return data
+
+    def login():
+        _, headers, raw = request(port, 'POST', '/admin/login', {
+            'username': USER, 'password': client_hash(USER, PASSWORD)})
+        assert json.loads(raw)['result']
+        return headers['Set-Cookie'].split(';')[0]
+
+    def sql(statement, params=()):
+        with closing(sqlite3.connect(database)) as db, db:
+            return db.execute(statement, params).fetchall()
+
+    model = 'regression.mainline'
+    target = site / 'plugin' / model
+    public_list = f'/api/plugin/{model}/list'
+
+    def save_model(title, xid=model, result=True):
+        return admin('POST', '/admin/content/save', {
+            'xid': xid, 'generatedPluginXid': model, 'title': title,
+            'fields': [{'name': 'title', 'type': 'input', 'label': 'Title'}]}, result)
+
+    def applied():
+        return sql('SELECT applied_revision FROM content_model WHERE xid=?', (model,))[0][0]
+
+    with server(site, port):
+        cookie = login()
+        # The editor sends local wall-clock text and the legacy checkbox used 1.
+        when = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+        task = {'name': 'review-once', 'enabled': 1, 'scheduleType': 'once',
+                'onceAtText': when, 'execType': 'shell', 'shellType': 'cmd',
+                'timeoutSec': 8, 'codeText': '@echo review'}
+        once = admin('POST', '/admin/sched/task/save', task)['id']
+        detail = admin('GET', f'/admin/sched/task?id={once}')['data']
+        assert detail['enabled'] and detail['onceAtText'] == when
+        admin('PUT', '/admin/sched/task/save', dict(task, id=once, name='review-edited'))
+        assert admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
+        admin('POST', '/admin/sched/task/batch_enable', {'ids': [once], 'enabled': 0})
+        assert not admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
+        admin('DELETE', f'/admin/sched/task/delete?id={once}')
+
+        parallel = admin('POST', '/admin/sched/task/save', dict(
+            task, name='review-parallel', scheduleType='interval', intervalValue=1, intervalUnit='second',
+            overlapPolicy='parallel', parallelLimit=2,
+            codeText='@powershell -NoProfile -Command "Start-Sleep -Seconds 3"'))['id']
+        for _ in range(60):
+            if sql('SELECT runningCount FROM sched_task WHERE id=?', (parallel,))[0][0] == 2:
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('automatic runs never overlapped')
+        admin('POST', f'/admin/sched/task/enable?id={parallel}&enabled=0')
+        timeout = admin('POST', '/admin/sched/task/save', dict(
+            task, name='review-timeout', timeoutSec=1,
+            codeText='@powershell -NoProfile -Command "Start-Sleep -Seconds 10"'))['id']
+        admin('POST', f'/admin/sched/task/run?id={timeout}')
+        for _ in range(45):
+            if sql('SELECT lastStatus FROM sched_task WHERE id=?', (timeout,))[0][0] == 'timeout':
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('scheduler did not enforce the configured timeout')
+        print('PASS scheduler form contract, batch/single actions, automatic overlap and timeout')
+
+        save_model('First revision')
+        save_model('Conflicting model', 'regression.other', result=False)
+        admin('POST', '/admin/content/generate', {'xid': model})
+        assert applied() == 0 and request(port, 'GET', public_list)[0] == 404
+        admin('POST', '/admin/plugin/enable', {'name': model})
+        assert applied() == 1 and request(port, 'GET', public_list)[0] == 200
+
+        save_model('Second revision')
+        manifest = target / 'plugin.json'
+        original_manifest = manifest.read_bytes()
+        entry = target / 'generated/main.c'
+        source = entry.read_bytes()
+        temporary_entry = entry.with_suffix('.old')
+        entry.rename(temporary_entry)
+        entry.mkdir()  # Block one staged file while allowing the manifest write.
+        admin('POST', '/admin/content/generate', {'xid': model}, result=False)
+        assert manifest.read_bytes() == original_manifest and applied() == 1
+        entry.rmdir()
+        temporary_entry.rename(entry)
+        admin('POST', '/admin/content/generate', {'xid': model})
+        assert applied() == 1
+        next_source = entry.read_bytes()
+        entry.write_bytes(b'#error deliberate compile failure\n')
+        admin('POST', '/admin/plugin/reload', {'name': model}, result=False)
+        assert applied() == 1 and request(port, 'GET', public_list)[0] == 200
+        start = b'int Managed_OnStart(XAdminPluginHandle handle)'
+        assert start in next_source
+        broken = next_source.replace(start, b'int FailedCandidateOriginalStart(XAdminPluginHandle handle)', 1)
+        marker = b'int FailedCandidateOriginalStart(XAdminPluginHandle handle)'
+        broken = broken.replace(marker, start + b' { (void)handle; return -1; }\n' + marker, 1)
+        entry.write_bytes(broken)
+        admin('POST', '/admin/plugin/reload', {'name': model}, result=False)
+        assert applied() == 1 and request(port, 'GET', public_list)[0] == 200
+        entry.write_bytes(next_source)
+        admin('POST', '/admin/plugin/reload', {'name': model})
+        assert applied() == 2 and request(port, 'GET', public_list)[0] == 200
+        assert source != next_source
+        print('PASS unique CMS target, atomic generation and compile/start reload recovery')
+
+        sql("CREATE TRIGGER reject_upload BEFORE INSERT ON attachment BEGIN SELECT RAISE(ABORT,'test'); END")
+        uploads = site / 'data/uploads'
+        before = {path for path in uploads.rglob('*') if path.is_file()}
+        content_type, payload = multipart({'modelName': 'regression'}, 'file', 'test.zip', b'disposable')
+        assert json.loads(post(port, '/admin/attachment/upload', cookie, content_type, payload)[1])['result'] is False
+        assert {path for path in uploads.rglob('*') if path.is_file()} == before
+        print('PASS failed attachment insert leaves no file')
+
+    now = time.time_ns() // 1000
+    sql("UPDATE sched_task SET enabled=1,nextRunAt=0,isRunning=1,runningCount=1,"
+        "misfirePolicy='run_once',scheduleType='once',codeText='@echo resumed' WHERE id=?", (parallel,))
+    sql("INSERT INTO sched_run_log(taskId,taskName,startTime,status) VALUES(?,'interrupted',?,'running')",
+        (parallel, now))
+    pending = sql("INSERT INTO content_generation(model_id,target_revision,plugin_xid,status,create_time) "
+                  "SELECT id,3,?,'pending',? FROM content_model WHERE xid=? RETURNING id", (model, now, model))[0][0]
+    previous = target.parent / '.content-previous' / model
+    previous.parent.mkdir(exist_ok=True)
+    target.rename(previous)
+    with server(site, port):
+        assert request(port, 'GET', public_list)[0] == 200 and applied() == 2
+        assert sql('SELECT status FROM content_generation WHERE id=?', (pending,)) == [('failed',)]
+        for _ in range(60):
+            if sql('SELECT lastStatus FROM sched_task WHERE id=?', (parallel,))[0][0] == 'success':
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('interrupted task did not resume')
+        assert sql("SELECT status FROM sched_run_log WHERE taskName='interrupted'") == [('interrupted',)]
+    assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == root_digest
+    print('PASS interrupted package publication and scheduler task recover on restart')
+
+
+if __name__ == '__main__':
+    main()
