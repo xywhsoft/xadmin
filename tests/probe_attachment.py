@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
 """attachment 家族功能探针：后台/会员 multipart 上传、列表/详情/保存/删除/统计、
 访问控制（登录/付费/级别）、购买事务与防盗链。"""
-import sys, json, time, http.client, uuid, subprocess
+import sys, json, time, uuid, subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import smoke
 
 PORT = 19302
-HOST = '127.0.0.1'
 
 def multipart(fields, fileField, filename, content):
     b = uuid.uuid4().hex[:16]
@@ -22,23 +21,11 @@ def multipart(fields, fileField, filename, content):
     return 'multipart/form-data; boundary=' + b, body
 
 def post(port, path, cookie, ctype, body):
-    c = http.client.HTTPConnection(HOST, port, timeout=15)
-    h = {'Content-Type': ctype}
-    if cookie: h['Cookie'] = cookie
-    c.request('POST', path, body=body, headers=h)
-    r = c.getresponse(); data = r.read(); c.close()
-    return r.status, data
+    return req(port, 'POST', path, body, cookie, {'Content-Type': ctype})
 
 def req(port, method, path, data=None, cookie=None, extra=None):
-    c = http.client.HTTPConnection(HOST, port, timeout=15)
-    h = dict(extra or {})
-    if data is not None:
-        data = json.dumps(data).encode() if not isinstance(data, bytes) else data
-        h.setdefault('Content-Type', 'application/json')
-    if cookie: h['Cookie'] = cookie
-    c.request(method, path, body=data, headers=h)
-    r = c.getresponse(); data = r.read(); c.close()
-    return r.status, data
+    status, _, body = smoke.request(port, method, path, data, cookie, extra)
+    return status, body
 
 def main():
     target = smoke.fixture(PORT)
@@ -62,9 +49,8 @@ def main():
 
         # 会员（买家）注册登录
         buyer = 'att_buyer'
-        payload = {'username': buyer, 'password': smoke.client_hash(buyer, smoke.PASSWORD)}
-        r(PORT, 'POST', '/api/v1/register', payload)
-        s, h, b = r(PORT, 'POST', '/api/v1/login', payload)
+        assert r(PORT, 'POST', '/api/v1/register', {'username': buyer, 'password': smoke.PASSWORD})[0] == 201
+        s, h, b = r(PORT, 'POST', '/api/v1/login', {'identifier': buyer, 'password': smoke.PASSWORD})
         bck = h['Set-Cookie'].split(';')[0]
 
         # ---- 后台上传（multipart，含中文与二进制内容） ----
@@ -102,9 +88,8 @@ def main():
 
         # ---- 会员上传付费附件 ----
         seller = 'att_seller'
-        payload2 = {'username': seller, 'password': smoke.client_hash(seller, smoke.PASSWORD)}
-        r(PORT, 'POST', '/api/v1/register', payload2)
-        s, h, b = r(PORT, 'POST', '/api/v1/login', payload2)
+        assert r(PORT, 'POST', '/api/v1/register', {'username': seller, 'password': smoke.PASSWORD})[0] == 201
+        s, h, b = r(PORT, 'POST', '/api/v1/login', {'identifier': seller, 'password': smoke.PASSWORD})
         sck = h['Set-Cookie'].split(';')[0]
 
         paid_content = b'PAID-CONTENT-' + uuid.uuid4().hex.encode()

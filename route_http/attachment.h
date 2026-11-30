@@ -100,32 +100,40 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 	}
 
 	xid = Util_Token();
-	path = Attachment_GeneratePath(modelName, xid, ext);
-	Attachment_EnsureDir(path);
-	fullPath = xrtPathJoin(AttachmentPath, path);
-	if (!fullPath || !xrtFileWriteAtomic(fullPath, (xbytesview){(cbytes)fileData, fileSize})) {
+	path = xid ? Attachment_GeneratePath(modelName, xid, ext) : NULL;
+	fullPath = path ? xrtPathJoin(AttachmentPath, path) : NULL;
+	if (!fullPath || !Attachment_EnsureDir(path)) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Failed to save file\"}", 0);
 		xrtFree(fullPath); xrtFree(path); xrtFree(xid);
 		goto done;
 	}
-	xrtFree(fullPath);
-
 	mime = Attachment_GetMime(ext);
 	if (uploaderType == 1) {
 		cfg = ValueGet(G_Option, "attachment");
 		allowHotlink = cfg ? (ValueBool(cfg, "defaultHotlink") ? 1 : 0) : 1;
 		accessType = cfg ? (int)ValueInt(cfg, "defaultAccessType") : 0;
 	}
-	if (Attachment_Add(xid, filename, ext, mime ? mime->mime : "application/octet-stream",
-		fileSize, path, modelName, recordId, uploaderId, uploaderType,
-		allowHotlink, accessType, accessLevel, price, priceType)) {
+	bool stored = false, recorded = false, committed = false;
+	if (DB_BeginWrite()) {
+		recorded = Attachment_Add(xid, filename, ext, mime ? mime->mime : "application/octet-stream",
+			fileSize, path, modelName, recordId, uploaderId, uploaderType,
+			allowHotlink, accessType, accessLevel, price, priceType);
+		if (recorded) stored = xrtFileWriteAtomic(fullPath, (xbytesview){(cbytes)fileData, fileSize});
+		committed = DB_EndWrite(stored);
+	}
+	if (committed) {
 		str json = xrtFormat("{\"result\":true,\"data\":{\"xid\":\"%s\",\"filename\":\"%s\",\"ext\":\"%s\",\"size\":%lld,\"url\":\"/attachment?xid=%s\"}}",
 			xid, filename, ext, (long long)fileSize, xid);
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, 0);
 		xrtFree(json);
 	} else {
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Failed to save record\"}", 0);
+		if (stored && !xrtFileDelete(fullPath))
+			printf("[attachment][error] could not remove unregistered upload %s\n", xid);
+		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, recorded && !stored ?
+			"{\"result\":false,\"message\":\"Failed to save file\"}" :
+			"{\"result\":false,\"message\":\"Failed to save record\"}", 0);
 	}
+	xrtFree(fullPath);
 	xrtFree(path);
 	xrtFree(xid);
 

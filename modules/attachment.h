@@ -237,11 +237,7 @@ static bool Attachment_Add(const char* xid, const char* filename, const char* ex
 	sqlite3_bind_int64(stmt_attachment_add, 14, price);
 	sqlite3_bind_int(stmt_attachment_add, 15, priceType);
 	sqlite3_bind_int64(stmt_attachment_add, 16, XAdmin_UnixNowUs());
-	{
-		int rc = sqlite3_step(stmt_attachment_add);
-		sqlite3_reset(stmt_attachment_add);
-		return rc == SQLITE_DONE;
-	}
+	return DB_Write(stmt_attachment_add, true);
 }
 
 static bool Attachment_RecoverPurchase(const char* xid, int64 memberId);
