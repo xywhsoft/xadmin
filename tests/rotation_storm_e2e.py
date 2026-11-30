@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """轮换风暴门禁：xlogserver 自启（复现触发条件）+ tool reload 三连 + 脚本重载 + 紧轮询。
 固化 2026-09-15 竞态类挂死的回归探针——历史上曾必现于 smoke 尾段（多代重载 + 插件自启）。"""
-import sys, time, subprocess, json, sqlite3, socket
+import sys, time, subprocess, json, sqlite3, socket, shutil
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
 from pathlib import Path
 import importlib.util
@@ -11,6 +11,7 @@ spec.loader.exec_module(smoke)
 
 PORT = 18290
 target = smoke.fixture(PORT)
+shutil.copytree(smoke.ROOT / 'tests/plugins/xlogserver', target / 'plugin/xlogserver')
 db = sqlite3.connect(target / 'db/main.db')
 db.execute("UPDATE plugin_runtime SET enabled=1 WHERE xid='xlogserver'")
 db.commit(); db.close()

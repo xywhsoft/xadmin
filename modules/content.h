@@ -490,6 +490,20 @@ static bool Content_IsValidXid(const char* xid)
 	return Content_SpecIsValidIdent(xid, true);
 }
 
+static bool Content_TargetAvailable(const char* xid, const char* pluginXid)
+{
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB,
+		"SELECT 1 FROM content_model WHERE status<>'deleted' AND xid<>? "
+		"AND COALESCE(NULLIF(generated_plugin_xid,''),xid)=? COLLATE NOCASE LIMIT 1",
+		-1, &stmt, NULL) != SQLITE_OK) return false;
+	sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmt, 2, pluginXid, -1, SQLITE_TRANSIENT);
+	bool available = sqlite3_step(stmt) == SQLITE_DONE;
+	sqlite3_finalize(stmt);
+	return available;
+}
+
 static bool Content_SpecValidate(xvalue* spec, str* error)
 {
 	xvalue* fields; xvalue* capabilities; xvalue* pages; xvalue* policies;
@@ -853,6 +867,10 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		return NULL;
 	}
 	if (!Content_SpecValidate(spec, error)) return NULL;
+	if (!Content_TargetAvailable(xid, generatedPluginXid && *generatedPluginXid ? generatedPluginXid : xid)) {
+		if (error) *error = xrtStrDup("目标插件 ID 已被其他内容模型使用");
+		return NULL;
+	}
 	fieldCount = Content_CountFields(spec);
 	specJson = xrtJsonStringify(spec, false, &specSize);
 	if (!specJson) {
@@ -887,7 +905,7 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		return NULL;
 	}
 	if (modelId > 0) {
-		if (sqlite3_prepare_v2(G_DB, "UPDATE content_model SET name=?,namespace=?,title=?,description=?,icon=?,table_name=?,field_count=?,current_revision=?,generated_plugin_xid=?,spec_json=?,spec_hash=?,update_time=? WHERE id=?", -1, &stmt, NULL) != SQLITE_OK) {
+		if (sqlite3_prepare_v2(G_DB, "UPDATE content_model SET name=?,namespace=?,title=?,description=?,icon=?,table_name=?,field_count=?,current_revision=?,applied_revision=CASE WHEN COALESCE(NULLIF(generated_plugin_xid,''),xid)=COALESCE(NULLIF(?9,''),xid) THEN applied_revision ELSE 0 END,generated_plugin_xid=?9,spec_json=?,spec_hash=?,update_time=? WHERE id=?", -1, &stmt, NULL) != SQLITE_OK) {
 			ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 			if (error) *error = xrtStrDup("prepare update failed");
 			return NULL;
@@ -1237,11 +1255,17 @@ static bool Content_EnsureMenu(void)
 		&& Content_EnsureMenuItem(menuId, "能力包管理", "/admin/view/content/packs", "layui-icon layui-icon-component", 540130, "本机能力包管理");
 }
 
+static bool Content_RecoverPluginPublication(void);
+
 static bool Content_Init(void)
 {
 	printf("        Content_Init \n");
 	if (!ContentDB_Init()) {
 		printf("[content] database init failed\n");
+		return false;
+	}
+	if (!Content_RecoverPluginPublication()) {
+		printf("[content] generated plugin recovery failed\n");
 		return false;
 	}
 	if (!ContentPack_Init()) {

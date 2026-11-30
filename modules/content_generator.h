@@ -2522,7 +2522,8 @@ static void Content_BuildCapabilityDefines(xvalue* defines, xvalue* capabilities
 	}
 }
 
-static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char* title, const char* description, xvalue* capabilities, xvalue* sources, xvalue* includeDirs)
+static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char* title, const char* description,
+	xvalue* capabilities, xvalue* sources, xvalue* includeDirs, int modelId, int revision, sqlite3_int64 record)
 {
 	xvalue* m = ValueObject();
 	xvalue* runtime = ValueObject();
@@ -2546,6 +2547,9 @@ static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char*
 	ValueSetText(runtime, "compiler", "tcc");
 	ValueSetText(runtime, "language", "c");
 	ValueSetText(runtime, "xadminManaged", "content");
+	ValueSetInt(runtime, "contentModelId", modelId);
+	ValueSetInt(runtime, "contentRevision", revision);
+	ValueSetInt(runtime, "contentGenerationId", record);
 	ValueSetOwn(m, "runtime", runtime);
 	ValueSetText(resources, "page", "page");
 	ValueSetText(resources, "template", "template");
@@ -2744,24 +2748,25 @@ static sqlite3_int64 Content_InsertGenerationPending(int modelId, int revision, 
 	sqlite3_bind_int(stmt, 2, revision);
 	Content_BindText(stmt, 3, pluginXid);
 	sqlite3_bind_int64(stmt, 4, now);
-	sqlite3_step(stmt);
+	bool ok = DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
-	return sqlite3_last_insert_rowid(G_DB);
+	return ok ? sqlite3_last_insert_rowid(G_DB) : 0;
 }
 
-static void Content_FinishGenerationSuccess(sqlite3_int64 rowId, const char* outputJson, const char* advisorJson, int64 now)
+static bool Content_FinishGenerationSuccess(sqlite3_int64 rowId, const char* outputJson, const char* advisorJson, int64 now)
 {
 	sqlite3_stmt* stmt = NULL;
-	if (rowId <= 0) return;
+	if (rowId <= 0) return false;
 	if (sqlite3_prepare_v2(G_DB,
 		"UPDATE content_generation SET status='success', output_json=?, advisor_json=?, finish_time=? WHERE id=?", -1, &stmt, NULL) != SQLITE_OK)
-		return;
+		return false;
 	Content_BindText(stmt, 1, outputJson ? outputJson : "{}");
 	Content_BindText(stmt, 2, advisorJson ? advisorJson : "{}");
 	sqlite3_bind_int64(stmt, 3, now);
 	sqlite3_bind_int64(stmt, 4, rowId);
-	sqlite3_step(stmt);
+	bool ok = DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
+	return ok;
 }
 
 static void Content_FinishGenerationFailure(sqlite3_int64 rowId, const char* advisorJson, const char* errorMessage, int64 now)
@@ -2779,97 +2784,172 @@ static void Content_FinishGenerationFailure(sqlite3_int64 rowId, const char* adv
 	sqlite3_finalize(stmt);
 }
 
-static void Content_UpdateAppliedRevision(int modelId, int revision, const char* pluginXid)
+/* A generated revision is applied only once the compiled plugin starts. */
+static bool Content_ApplyPluginRevision(PluginInstance* inst)
 {
+	xvalue* runtime = ValueGet(inst->manifest, "runtime");
+	int64 modelId = ValueInt(runtime, "contentModelId");
+	int64 revision = ValueInt(runtime, "contentRevision");
+	if (modelId <= 0 || revision <= 0) return true;
 	sqlite3_stmt* stmt = NULL;
 	if (sqlite3_prepare_v2(G_DB,
-		"UPDATE content_model SET generated_plugin_xid=?, applied_revision=?, update_time=? WHERE id=?", -1, &stmt, NULL) != SQLITE_OK)
-		return;
-	Content_BindText(stmt, 1, pluginXid);
-	sqlite3_bind_int(stmt, 2, revision);
-	sqlite3_bind_int64(stmt, 3, XAdmin_UnixNowUs());
-	sqlite3_bind_int(stmt, 4, modelId);
-	sqlite3_step(stmt);
+		"UPDATE content_model SET applied_revision=? WHERE id=? AND status<>'deleted' "
+		"AND COALESCE(NULLIF(generated_plugin_xid,''),xid)=?",
+		-1, &stmt, NULL) != SQLITE_OK) return false;
+	sqlite3_bind_int64(stmt, 1, revision);
+	sqlite3_bind_int64(stmt, 2, modelId);
+	Content_BindText(stmt, 3, inst->xid);
+	bool ok = sqlite3_step(stmt) == SQLITE_DONE;
 	sqlite3_finalize(stmt);
-}
-
-/* ==================== 落盘驱动 ==================== */
-
-/* 已存在实例（换代覆盖）时刷新 plugin_package 台账行（v1 Discover 语义） */
-static void Content_RefreshGeneratedPackageRow(const char* root, const char* pluginXid)
-{
-	char* path = xrtPathJoin(root, "plugin.json");
-	char* text = NULL;
-	sqlite3_stmt* stmt = NULL;
-	size_t size = 0;
-	bytes data;
-	if (!path) return;
-	data = xrtFileReadAll(path, &size);
-	xrtFree(path);
-	if (data) {
-		text = (char*)xrtMalloc(size + 1);
-		if (text) {
-			memcpy(text, data, size);
-			text[size] = '\0';
-		}
-		xrtFree(data);
-	}
-	if (sqlite3_prepare_v2(G_DB,
-		"UPDATE plugin_package SET install_path=?, manifest_json=? WHERE xid=?", -1, &stmt, NULL) == SQLITE_OK) {
-		Plugin_BindText(stmt, 1, root);
-		Plugin_BindText(stmt, 2, text ? text : "");
-		Plugin_BindText(stmt, 3, pluginXid);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	}
-	xrtFree(text);
-}
-
-/* 宿主侧代写（v1 PluginSystem_Generate 语义）：目录骨架 + 文件 + manifest + 登记/覆盖。
- * 与 XAdmin_GeneratePlugin 的差别仅在于不要求插件调用者、允许目标已存在（内容系统换代覆盖）。 */
-static bool Content_WriteGeneratedPluginLocal(const XAdminGeneratedPluginSpec* spec)
-{
-	static const char* dirs[] = {"page", "template", "option", "static", "inc", "lib", "src", "data"};
-	char* root = NULL;
-	bool ok = true;
-	size_t i;
-	if (!spec || !Plugin_XidValid(spec->xid)) return false;
-	root = xrtPathJoin(xrtPathJoin(AppPath, "plugin"), (char*)spec->xid);
-	if (!root) return false;
-	xrtDirCreateAll(root);
-	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
-		char* sub = xrtPathJoin(root, (char*)dirs[i]);
-		if (sub) {
-			xrtDirCreateAll(sub);
-			xrtFree(sub);
-		}
-	}
-	for (i = 0; i < spec->file_count; i++) {
-		if (!Plugin_WriteGeneratedFile(root, &spec->files[i])) {
-			printf("[content][error] generate %s: write file failed: %s\n", spec->xid,
-				spec->files[i].relative_path ? spec->files[i].relative_path : "");
-			ok = false;
-			break;
-		}
-	}
-	if (ok && !Plugin_GeneratedSpecHasFile(spec, "plugin.json") && !Plugin_WriteGeneratedManifest(root, spec)) {
-		printf("[content][error] generate %s: write manifest failed\n", spec->xid);
-		ok = false;
-	}
-	if (ok && !Plugin_Find(spec->xid) && !Plugin_RegisterGenerated(root, spec->xid))
-		ok = false;
-	if (ok) Content_RefreshGeneratedPackageRow(root, spec->xid);
-	if (ok && spec->auto_enable)
-		ok = PluginHost_SetEnabled(spec->xid, true);
-	xrtFree(root);
 	return ok;
 }
 
-/* ABI 入口优先；宿主路由上下文无插件调用者或目标已存在（换代覆盖）时走本地代写 */
-static bool Content_RunPluginGeneration(const XAdminGeneratedPluginSpec* spec)
+typedef struct {
+	char* root;
+	char* staged;
+	char* previous;
+} ContentPackagePaths;
+
+static ContentPackagePaths Content_PackagePaths(const char* xid)
 {
-	if (XAdmin_GeneratePlugin(NULL, spec) == 0) return true;
-	return Content_WriteGeneratedPluginLocal(spec);
+	ContentPackagePaths paths = {0};
+	if (Plugin_XidValid(xid)) {
+		paths.root = xrtFormat("%s/plugin/%s", AppPath, xid);
+		paths.staged = xrtFormat("%s/plugin/.content-stage/%s", AppPath, xid);
+		paths.previous = xrtFormat("%s/plugin/.content-previous/%s", AppPath, xid);
+	}
+	return paths;
+}
+
+static void Content_FreePackagePaths(ContentPackagePaths* paths)
+{
+	xrtFree(paths->root); xrtFree(paths->staged); xrtFree(paths->previous);
+}
+
+static bool Content_RemoveStaging(const char* path)
+{
+	return !xrtPathExists(path) || xrtDirRemoveAll(path);
+}
+
+static int64 Content_PackageGeneration(const char* root)
+{
+	char* path = xrtPathJoin(root, "plugin.json");
+	xvalue* manifest = path ? Plugin_LoadFlatJson(path) : NULL;
+	int64 generation = ValueInt(ValueGet(manifest, "runtime"), "contentGenerationId");
+	xrtValueRelease(manifest); xrtFree(path);
+	return generation;
+}
+
+static bool Content_PackageOwnedBy(const char* root, const char* xid)
+{
+	if (!xrtPathExists(root)) return true;
+	char* path = xrtPathJoin(root, "generated/spec.json");
+	xvalue* spec = path ? Plugin_LoadFlatJson(path) : NULL;
+	const char* owner = ValueText(ValueGet(spec, "identity"), "xid");
+	bool owned = owner && !strcmp(owner, xid);
+	xrtValueRelease(spec); xrtFree(path);
+	return owned;
+}
+
+/* A pending history entry identifies an interrupted directory publication.
+ * The previous complete directory is kept until the database commit succeeds. */
+static bool Content_RestorePackage(const ContentPackagePaths* paths, int64 record)
+{
+	if (!paths->root || !paths->staged || !paths->previous) return false;
+	if (Content_PackageGeneration(paths->root) == record) {
+		if (!Content_RemoveStaging(paths->staged) || !xrtPathRename(paths->root, paths->staged, false)) return false;
+	}
+	if (xrtPathExists(paths->previous) && !xrtPathExists(paths->root) &&
+		!xrtPathRename(paths->previous, paths->root, false)) return false;
+	return Content_RemoveStaging(paths->staged);
+}
+
+static bool Content_RecoverPluginPublication(void)
+{
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB, "SELECT id,plugin_xid FROM content_generation WHERE status='pending' ORDER BY id DESC",
+		-1, &stmt, NULL) != SQLITE_OK) return false;
+	int rc;
+	bool ok = true;
+	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		int64 record = sqlite3_column_int64(stmt, 0);
+		ContentPackagePaths paths = Content_PackagePaths((const char*)sqlite3_column_text(stmt, 1));
+		ok = Content_RestorePackage(&paths, record);
+		Content_FreePackagePaths(&paths);
+		if (!ok) break;
+	}
+	sqlite3_finalize(stmt);
+	return ok && rc == SQLITE_DONE && ContentDB_Exec(
+		"UPDATE content_generation SET status='failed',error_message='generation interrupted' WHERE status='pending'");
+}
+
+static bool Content_RefreshGeneratedPackageRow(const char* xid, const char* manifest)
+{
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB,
+		"UPDATE plugin_package SET manifest_json=? WHERE xid=? "
+		"AND EXISTS(SELECT 1 FROM plugin_runtime WHERE plugin_runtime.xid=plugin_package.xid)",
+		-1, &stmt, NULL) != SQLITE_OK)
+		return false;
+	Content_BindText(stmt, 1, manifest);
+	Content_BindText(stmt, 2, xid);
+	bool ok = DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	return ok;
+}
+
+static bool Content_RunPluginGeneration(const XAdminGeneratedPluginSpec* spec, const char* modelXid,
+	sqlite3_int64 record, const char* manifest, const char* output, const char* advisor, bool* restored)
+{
+	static const char* dirs[] = {"page", "template", "option", "static", "inc", "lib", "src", "data"};
+	ContentPackagePaths paths = Content_PackagePaths(spec->xid);
+	PluginInstance* registered = NULL;
+	bool ok = false, publishing = false;
+	*restored = true;
+	if (!paths.root || !paths.staged || !paths.previous || !Content_PackageOwnedBy(paths.root, modelXid)) goto done;
+	bool replacing = xrtPathExists(paths.root);
+	if (!Content_RemoveStaging(paths.staged) || !Content_RemoveStaging(paths.previous)) goto done;
+	char* stageParent = xrtPathParent(paths.staged);
+	char* previousParent = xrtPathParent(paths.previous);
+	bool directories = stageParent && previousParent && xrtDirCreateAll(stageParent) && xrtDirCreateAll(previousParent);
+	xrtFree(stageParent); xrtFree(previousParent);
+	if (!directories) goto done;
+	if (!(replacing ? xrtDirCopy(paths.root, paths.staged, false) : xrtDirCreateAll(paths.staged))) goto done;
+	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+		char* sub = xrtPathJoin(paths.staged, dirs[i]);
+		bool created = sub && xrtDirCreateAll(sub);
+		xrtFree(sub);
+		if (!created) goto done;
+	}
+	for (size_t i = 0; i < spec->file_count; i++)
+		if (!Plugin_WriteGeneratedFile(paths.staged, &spec->files[i])) goto done;
+
+	if (!DB_BeginWrite()) goto done;
+	publishing = true;
+	bool published = (!replacing || xrtPathRename(paths.root, paths.previous, false)) &&
+		xrtPathRename(paths.staged, paths.root, false);
+	if (published && !Plugin_Find(spec->xid)) {
+		registered = Plugin_RegisterGenerated(paths.root, spec->xid);
+		published = registered != NULL;
+	}
+	bool written = published && Content_RefreshGeneratedPackageRow(spec->xid, manifest) &&
+		Content_FinishGenerationSuccess(record, output, advisor, XAdmin_UnixNowUs());
+	ok = DB_EndWrite(written);
+done:
+	if (ok) {
+		if (!Content_RemoveStaging(paths.previous)) printf("[content][warn] previous package cleanup failed\n");
+	} else if (publishing) {
+		if (registered) {
+			xrtValueRelease(registered->manifest);
+			memset(registered, 0, sizeof(*registered));
+			G_PluginCount--;
+		}
+		*restored = Content_RestorePackage(&paths, record);
+	} else if (paths.staged) {
+		Content_RemoveStaging(paths.staged);
+	}
+	Content_FreePackagePaths(&paths);
+	return ok;
 }
 
 /* ==================== 生成编排入口 ==================== */
@@ -2947,8 +3027,15 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	modelTitle = ValueText(model, "title");
 	specJson = ValueText(model, "specJson");
 
-	/* 事务性：先落 pending 行，后续统一更新为 success/failed */
+	if (!Content_TargetAvailable(xid, pluginXid)) {
+		if (error) *error = xrtStrDup("目标插件 ID 已被其他内容模型使用");
+		goto cleanup;
+	}
 	genRowId = Content_InsertGenerationPending(modelId, revision, pluginXid, now);
+	if (genRowId <= 0) {
+		if (error) *error = xrtStrDup("cannot record plugin generation");
+		goto cleanup;
+	}
 
 	spec = (specJson && specJson[0]) ? JsonParseN(specJson, 0) : NULL;
 	if (!spec || xrtValueType(spec) != XVALUE_OBJECT || !Content_SpecValidate(spec, &validateError)) {
@@ -2996,7 +3083,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 
 	managedSpecJson = Content_BuildManagedSpecJson(spec, xid, modelTitle, pluginDescription);
 	pluginJson = Content_BuildGeneratedPluginJson(pluginXid,
-		Content_TextOr(pluginTitle, modelTitle), pluginDescription, capabilities, sources, includeDirs);
+		Content_TextOr(pluginTitle, modelTitle), pluginDescription, capabilities, sources, includeDirs, modelId, revision, genRowId);
 	mainC = Content_BuildManagedMainC(pluginXid,
 		Content_TextOr(pluginTitle, modelTitle),
 		Content_TextOr(menuTitle, Content_TextOr(pluginTitle, modelTitle)),
@@ -3097,17 +3184,12 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 
 	memset(&genSpec, 0, sizeof(genSpec));
 	genSpec.xid = pluginXid;
-	genSpec.title = modelTitle ? modelTitle : "Generated Content Plugin";
-	genSpec.version = "1.0.0";
-	genSpec.entry = "generated/main.c";
-	genSpec.auto_enable = 0;
 	genSpec.file_count = (size_t)fileCount;
 	genSpec.files = files;
-	ok = Content_RunPluginGeneration(&genSpec);
+	bool restored;
+	ok = Content_RunPluginGeneration(&genSpec, xid, genRowId, pluginJson, outputJson, advisorJson, &restored);
 
 	if (ok) {
-		Content_FinishGenerationSuccess(genRowId, outputJson, advisorJson, now);
-		Content_UpdateAppliedRevision(modelId, revision, pluginXid);
 		ret = ValueObject();
 		ValueSetText(ret, "pluginXid", pluginXid);
 		ValueSetInt(ret, "revision", revision);
@@ -3115,7 +3197,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 		if (outputJson) ValueSetText(ret, "outputJson", outputJson);
 	} else {
 		if (error) *error = xrtStrDup("generate plugin failed");
-		Content_FinishGenerationFailure(genRowId, advisorJson, "generate plugin failed", now);
+		if (restored) Content_FinishGenerationFailure(genRowId, advisorJson, "generate plugin failed", XAdmin_UnixNowUs());
 	}
 
 cleanup:
