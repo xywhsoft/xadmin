@@ -4,7 +4,6 @@
 
 #define SCHED_YEAR_BASE 2000
 #define SCHED_YEAR_SPAN 100
-#define SCHED_WORKER_MAX 16
 
 typedef struct SchedCronExpr {
 	bool second[60];
@@ -47,20 +46,14 @@ typedef struct SchedTaskSnapshot {
 	int retryCount;
 	int retryDelaySec;
 	int retryState;
+	int64 configRevision;
 } SchedTaskSnapshot;
-
-typedef struct SchedWorkerSlot {
-	xthread* thread;
-	int64 taskId;
-	bool busy;
-} SchedWorkerSlot;
 
 static xthread* G_SchedThread;
 static xmutex* G_SchedLock;
 static xcond* G_SchedCond;
 static volatile bool G_SchedStop;
 static int G_SchedWorkerCount;
-static SchedWorkerSlot G_SchedWorkers[SCHED_WORKER_MAX];
 static char* G_SchedPath;
 static char* G_SchedCachePath;
 static char* G_SchedXSPath;
@@ -105,19 +98,27 @@ static sqlite3* Sched_OpenStandaloneDB(void)
 	sqlite3* db = NULL;
 	char* file = xrtPathJoin(DBPath, "main.db");
 	if (!file) return NULL;
-	sqlite3_open_v2(file, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL);
+	int result = sqlite3_open_v2(file, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, NULL);
 	xrtFree(file);
+	if (result != SQLITE_OK) {
+		if (db) sqlite3_close(db);
+		return NULL;
+	}
+	/* Scheduler workers share the file with request handlers and other workers.
+	 * Match the main connection's wait policy instead of losing writes on BUSY. */
+	sqlite3_busy_timeout(db, 5000);
 	return db;
 }
 
 static int64 Sched_IntervalSeconds(int64 value, const char* unit)
 {
 	if (value <= 0) return 0;
-	if (Sched_TextEquals(unit, "second")) return value;
-	if (Sched_TextEquals(unit, "minute")) return value * 60;
-	if (Sched_TextEquals(unit, "hour")) return value * 3600;
-	if (Sched_TextEquals(unit, "day")) return value * 86400;
-	return 0;
+	int scale = 0;
+	if (Sched_TextEquals(unit, "second")) scale = 1;
+	else if (Sched_TextEquals(unit, "minute")) scale = 60;
+	else if (Sched_TextEquals(unit, "hour")) scale = 3600;
+	else if (Sched_TextEquals(unit, "day")) scale = 86400;
+	return scale && value <= INT64_MAX / 1000000 / scale ? value * scale : 0;
 }
 
 static const char* Sched_GetWorkDir(const SchedTaskSnapshot* task)
@@ -125,9 +126,9 @@ static const char* Sched_GetWorkDir(const SchedTaskSnapshot* task)
 	return task->sWorkDir && task->sWorkDir[0] ? task->sWorkDir : G_SchedPath;
 }
 
-static uint32 Sched_GetTimeoutMs(const SchedTaskSnapshot* task)
+static int64 Sched_GetTimeoutMs(const SchedTaskSnapshot* task)
 {
-	return task->timeoutSec > 0 ? (uint32)task->timeoutSec * 1000 : 0;
+	return (int64)(task->timeoutSec > 0 ? task->timeoutSec : 300) * 1000;
 }
 
 /* ---- cron 解析（v1 语义：7 字段，DOM/DOW 通配时互斥退化） ---- */
@@ -410,8 +411,11 @@ static int64 Sched_CalcNextTime(const SchedTaskSnapshot* task, int64 baseMicro)
 		int64 seconds = Sched_IntervalSeconds(task->intervalValue, task->sIntervalUnit);
 		if (seconds <= 0) return 0;
 		{
+			int64 interval = seconds * 1000000;
 			int64 anchor = task->startAt > 0 ? task->startAt : baseMicro;
-			return anchor + seconds * 1000000;
+			if (anchor >= baseMicro) return anchor <= INT64_MAX - interval ? anchor + interval : 0;
+			int64 remaining = interval - (baseMicro - anchor) % interval;
+			return baseMicro <= INT64_MAX - remaining ? baseMicro + remaining : 0;
 		}
 	}
 	if (Sched_TextEquals(task->sScheduleType, "cron"))
@@ -425,7 +429,8 @@ static int64 Sched_CalcNextAfterRun(const SchedTaskSnapshot* task, int64 finishM
 	if (Sched_TextEquals(task->sScheduleType, "interval")) {
 		int64 seconds = Sched_IntervalSeconds(task->intervalValue, task->sIntervalUnit);
 		if (seconds <= 0) return 0;
-		return finishMicro + seconds * 1000000;
+		int64 interval = seconds * 1000000;
+		return finishMicro <= INT64_MAX - interval ? finishMicro + interval : 0;
 	}
 	return Sched_CalcCronNextTime(task->sCronExpr, finishMicro);
 }
@@ -437,7 +442,11 @@ static int64 Sched_CalcBusyNext(const SchedTaskSnapshot* task, int64 nowMicro)
 		if (seconds <= 0) return 0;
 		{
 			int64 next = task->nextRunAt;
-			while (next > 0 && next <= nowMicro) next += seconds * 1000000;
+			int64 interval = seconds * 1000000;
+			if (next > 0 && next <= nowMicro) {
+				int64 remaining = interval - (nowMicro - next) % interval;
+				next = nowMicro <= INT64_MAX - remaining ? nowMicro + remaining : 0;
+			}
 			return next;
 		}
 	}
@@ -473,7 +482,7 @@ static bool Sched_LoadTaskSnapshotById(sqlite3* db, int64 id, SchedTaskSnapshot*
 		"SELECT id, name, enabled, scheduleType, execType, shellType, codeText, customText, cronExpr, "
 		"onceAt, intervalValue, intervalUnit, startAt, nextRunAt, lastRunAt, lastFinishAt, timeoutSec, "
 		"overlapPolicy, misfirePolicy, workDir, isRunning, runningCount, pendingRun, parallelLimit, "
-		"retryCount, retryDelaySec, retryState FROM sched_task WHERE id = ? AND isDelete = 0",
+		"retryCount, retryDelaySec, retryState, configRevision FROM sched_task WHERE id = ? AND isDelete = 0",
 		-1, 0, &stmt, NULL) != SQLITE_OK)
 		return false;
 	sqlite3_bind_int64(stmt, 1, id);
@@ -508,6 +517,7 @@ static bool Sched_LoadTaskSnapshotById(sqlite3* db, int64 id, SchedTaskSnapshot*
 	task->retryCount = sqlite3_column_int(stmt, 24);
 	task->retryDelaySec = sqlite3_column_int(stmt, 25);
 	task->retryState = sqlite3_column_int(stmt, 26);
+	task->configRevision = sqlite3_column_int64(stmt, 27);
 	sqlite3_finalize(stmt);
 	return task->id > 0;
 }
@@ -530,7 +540,7 @@ static void Sched_UpdateTaskRunningFlag(sqlite3* db, int64 id, int running, cons
 
 /* ---- 进程执行器（原生 xrtProcess：捕获输出 + 超时击杀进程树） ---- */
 
-static bool Sched_RunProcessCommand(const char* commandLine, const char* workDir, uint32 timeoutMs,
+static bool Sched_RunProcessCommand(const char* commandLine, const char* workDir, int64 timeoutMs,
 	int* exitCode, int* timedOut, str* outStdout, str* outStderr, str* outMessage)
 {
 	xprocessconfig cfg;
@@ -563,14 +573,10 @@ static bool Sched_RunProcessCommand(const char* commandLine, const char* workDir
 		xrtBufferDestroy(err);
 		return false;
 	}
-	if (timeoutMs > 0) {
-		if (xrtProcessWaitFor(proc, (uint64)timeoutMs * 1000) != XWAIT_OK) {
-			xrtProcessKillTree(proc);
-			xrtProcessWait(proc);
-			timedOutFlag = true;
-		}
-	} else {
+	if (xrtProcessWaitFor(proc, timeoutMs) != XWAIT_OK) {
+		xrtProcessKillTree(proc);
 		xrtProcessWait(proc);
+		timedOutFlag = true;
 	}
 	while ((n = xrtProcessRead(proc, XPROCESS_STDOUT, buf, sizeof(buf))) > 0)
 		xrtBufferAppend(out, (xbytesview){buf, (size_t)n});
@@ -596,7 +602,7 @@ static bool Sched_RunProcessCommand(const char* commandLine, const char* workDir
 	}
 	if (timedOut) *timedOut = timedOutFlag ? 1 : 0;
 	if (timedOutFlag) {
-		if (outMessage) *outMessage = xrtFormat("Process timed out after %u ms", timeoutMs);
+		if (outMessage) *outMessage = xrtFormat("Process timed out after %lld ms", (long long)timeoutMs);
 	} else if (!ok) {
 		if (outMessage) *outMessage = xrtStrDup("Process did not exit normally");
 	}
@@ -808,6 +814,7 @@ cleanup:
 typedef struct SchedWorkerContext {
 	SchedTaskSnapshot task;
 	str sTriggerSource;
+	sqlite3* db;
 } SchedWorkerContext;
 
 static void Sched_FreeWorkerContext(SchedWorkerContext* ctx)
@@ -818,35 +825,27 @@ static void Sched_FreeWorkerContext(SchedWorkerContext* ctx)
 	xrtFree(ctx);
 }
 
-static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool allowDisabled, str* outMessage);
+static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool allowDisabled, bool due, str* outMessage);
+void Sched_NotifyChanged(void);
 
 static int32 Sched_WorkerProc(ptr param)
 {
 	SchedWorkerContext* ctx = (SchedWorkerContext*)param;
-	sqlite3* db = Sched_OpenStandaloneDB();
+	sqlite3* db = ctx->db;
 	sqlite3_stmt* stmt = NULL;
 	SchedTaskSnapshot state;
 	int64 runLogId = 0;
 	int64 start = XAdmin_UnixNowUs();
-	int64 finish, durationMs, nextRun, retryNextRun = 0;
-	int nextRunningCount = 0;
-	int nextRetryState = 0;
+	int64 finish, durationMs, nextRun = 0;
+
 	int exitCode = -1;
 	int timedOutFlag = 0;
-	int startPending = 0;
-	int scheduleRetry = 0;
 	const char* finalStatus;
-	const char* taskStatus;
 	str stdoutText = NULL;
 	str stderrText = NULL;
 	str message = NULL;
 	bool result = false;
 
-	if (!ctx || !db) {
-		if (db) sqlite3_close(db);
-		Sched_FreeWorkerContext(ctx);
-		return 1;
-	}
 	if (sqlite3_prepare_v3(db,
 		"INSERT INTO sched_run_log (taskId, taskName, triggerSource, startTime, finishTime, durationMs, status, exitCode, stdoutText, stderrText, message) VALUES (?, ?, ?, ?, 0, 0, 'running', 0, '', '', '')",
 		-1, 0, &stmt, NULL) == SQLITE_OK) {
@@ -854,9 +853,9 @@ static int32 Sched_WorkerProc(ptr param)
 		sqlite3_bind_text(stmt, 2, ctx->task.sName, -1, SQLITE_STATIC);
 		sqlite3_bind_text(stmt, 3, Sched_CStrOrEmpty(ctx->sTriggerSource), -1, SQLITE_STATIC);
 		sqlite3_bind_int64(stmt, 4, start);
-		sqlite3_step(stmt);
+		if (sqlite3_step(stmt) == SQLITE_DONE) runLogId = sqlite3_last_insert_rowid(db);
 		sqlite3_finalize(stmt);
-		runLogId = sqlite3_last_insert_rowid(db);
+		stmt = NULL;
 	}
 	Sched_UpdateTaskRunningFlag(db, ctx->task.id, 1, "running", "Task started");
 
@@ -871,123 +870,69 @@ static int32 Sched_WorkerProc(ptr param)
 
 	finish = XAdmin_UnixNowUs();
 	durationMs = (finish - start) / 1000;
-	nextRun = Sched_CalcNextAfterRun(&ctx->task, finish);
 	finalStatus = timedOutFlag ? "timeout" : (result && exitCode == 0 ? "success" : "failed");
 	memset(&state, 0, sizeof(state));
-	if (Sched_LoadTaskSnapshotById(db, ctx->task.id, &state)) {
-		if (Sched_TextEquals(ctx->task.sExecType, "builtin")) nextRun = Sched_CalcNextAfterRun(&state, finish);
-		nextRunningCount = state.runningCount > 0 ? (state.runningCount - 1) : 0;
-		if (!Sched_TextEquals(ctx->task.sScheduleType, "once")
-			&& Sched_IsOverlapPolicy(&state, "queue_one")
-			&& state.pendingRun && nextRunningCount == 0 && state.enabled)
-			startPending = 1;
-		if (!startPending && nextRunningCount == 0 && Sched_TaskCanRetry(&state, finalStatus)) {
-			scheduleRetry = 1;
-			nextRetryState = state.retryState + 1;
-			retryNextRun = finish + (int64)(state.retryDelaySec > 0 ? state.retryDelaySec : 1) * 1000000;
+	if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
+		bool ok = true;
+		if (runLogId > 0) {
+			ok = sqlite3_prepare_v3(db,
+				"UPDATE sched_run_log SET finishTime=?,durationMs=?,status=?,exitCode=?,stdoutText=?,stderrText=?,message=? WHERE id=?",
+				-1, 0, &stmt, NULL) == SQLITE_OK;
+			if (ok) {
+				sqlite3_bind_int64(stmt, 1, finish);
+				sqlite3_bind_int64(stmt, 2, durationMs);
+				sqlite3_bind_text(stmt, 3, finalStatus, -1, SQLITE_STATIC);
+				sqlite3_bind_int(stmt, 4, exitCode);
+				sqlite3_bind_text(stmt, 5, Sched_CStrOrEmpty(stdoutText), -1, SQLITE_STATIC);
+				sqlite3_bind_text(stmt, 6, Sched_CStrOrEmpty(stderrText), -1, SQLITE_STATIC);
+				sqlite3_bind_text(stmt, 7, Sched_CStrOrEmpty(message), -1, SQLITE_STATIC);
+				sqlite3_bind_int64(stmt, 8, runLogId);
+				ok = sqlite3_step(stmt) == SQLITE_DONE;
+			}
+			sqlite3_finalize(stmt); stmt = NULL;
 		}
-	}
-	taskStatus = scheduleRetry ? "retrying" : finalStatus;
-
-	if (runLogId > 0 && sqlite3_prepare_v3(db,
-		"UPDATE sched_run_log SET finishTime = ?, durationMs = ?, status = ?, exitCode = ?, stdoutText = ?, stderrText = ?, message = ? WHERE id = ?",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, finish);
-		sqlite3_bind_int64(stmt, 2, durationMs);
-		sqlite3_bind_text(stmt, 3, finalStatus, -1, SQLITE_STATIC);
-		sqlite3_bind_int(stmt, 4, exitCode);
-		sqlite3_bind_text(stmt, 5, Sched_CStrOrEmpty(stdoutText), -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt, 6, Sched_CStrOrEmpty(stderrText), -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt, 7, Sched_CStrOrEmpty(message), -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt, 8, runLogId);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	}
-
-	if (scheduleRetry) {
-		str retryMessage = xrtFormat("Retry %d/%d scheduled after %d second(s)",
-			nextRetryState, state.retryCount, state.retryDelaySec > 0 ? state.retryDelaySec : 1);
-		if (sqlite3_prepare_v3(db,
-			"UPDATE sched_task SET isRunning = 0, runningCount = 0, pendingRun = 0, nextRunAt = ?, retryState = ?, lastRunAt = ?, lastFinishAt = ?, lastStatus = 'retrying', lastMessage = ?, lastExitCode = ?, updateTime = ? WHERE id = ?",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int64(stmt, 1, retryNextRun);
-			sqlite3_bind_int(stmt, 2, nextRetryState);
-			sqlite3_bind_int64(stmt, 3, start);
-			sqlite3_bind_int64(stmt, 4, finish);
-			sqlite3_bind_text(stmt, 5, retryMessage, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int(stmt, 6, exitCode);
-			sqlite3_bind_int64(stmt, 7, finish);
-			sqlite3_bind_int64(stmt, 8, ctx->task.id);
-			sqlite3_step(stmt);
+		if (ok && Sched_LoadTaskSnapshotById(db, ctx->task.id, &state)) {
+			bool sameConfig = state.configRevision == ctx->task.configRevision;
+			bool once = Sched_TextEquals(state.sScheduleType, "once");
+			bool lastWorker = state.runningCount <= 1;
+			bool parallel = Sched_IsOverlapPolicy(&state, "parallel");
+			bool startPending = lastWorker && state.enabled && !once && state.pendingRun &&
+				Sched_IsOverlapPolicy(&state, "queue_one");
+			bool retry = sameConfig && lastWorker && !parallel && !startPending &&
+				state.enabled && Sched_TaskCanRetry(&state, finalStatus);
+			bool disable = sameConfig && once && !retry;
+			nextRun = state.nextRunAt;
+			if (retry) nextRun = finish + (int64)(state.retryDelaySec > 0 ? state.retryDelaySec : 1) * 1000000;
+			else if (disable || !state.enabled) nextRun = 0;
+			else if (sameConfig && !parallel && !startPending && nextRun <= 0)
+				nextRun = Sched_CalcNextAfterRun(&state, finish);
+			ok = sqlite3_prepare_v3(db,
+				"UPDATE sched_task SET isRunning=(runningCount>1),runningCount=MAX(runningCount-1,0),"
+				"enabled=?,nextRunAt=?,"
+				"retryState=?,lastRunAt=?,lastFinishAt=?,lastStatus=?,lastMessage=?,lastExitCode=?,updateTime=? WHERE id=?",
+				-1, 0, &stmt, NULL) == SQLITE_OK;
+			if (ok) {
+				sqlite3_bind_int(stmt, 1, state.enabled && !disable);
+				sqlite3_bind_int64(stmt, 2, nextRun);
+				sqlite3_bind_int(stmt, 3, retry ? state.retryState + 1 : 0);
+				sqlite3_bind_int64(stmt, 4, start);
+				sqlite3_bind_int64(stmt, 5, finish);
+				sqlite3_bind_text(stmt, 6, retry ? "retrying" : finalStatus, -1, SQLITE_STATIC);
+				sqlite3_bind_text(stmt, 7, Sched_CStrOrEmpty(message), -1, SQLITE_STATIC);
+				sqlite3_bind_int(stmt, 8, exitCode);
+				sqlite3_bind_int64(stmt, 9, finish);
+				sqlite3_bind_int64(stmt, 10, ctx->task.id);
+				ok = sqlite3_step(stmt) == SQLITE_DONE;
+			}
 			sqlite3_finalize(stmt);
 		}
-		xrtFree(retryMessage);
-	} else if (Sched_TextEquals(ctx->task.sScheduleType, "once")) {
-		if (sqlite3_prepare_v3(db,
-			"UPDATE sched_task SET enabled = 0, isRunning = 0, runningCount = 0, pendingRun = 0, nextRunAt = 0, retryState = 0, lastRunAt = ?, lastFinishAt = ?, lastStatus = ?, lastMessage = ?, lastExitCode = ?, updateTime = ? WHERE id = ?",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int64(stmt, 1, start);
-			sqlite3_bind_int64(stmt, 2, finish);
-			sqlite3_bind_text(stmt, 3, taskStatus, -1, SQLITE_STATIC);
-			sqlite3_bind_text(stmt, 4, Sched_CStrOrEmpty(message), -1, SQLITE_STATIC);
-			sqlite3_bind_int(stmt, 5, exitCode);
-			sqlite3_bind_int64(stmt, 6, finish);
-			sqlite3_bind_int64(stmt, 7, ctx->task.id);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
-	} else if (Sched_IsOverlapPolicy(&state, "parallel")) {
-		if (sqlite3_prepare_v3(db,
-			"UPDATE sched_task SET isRunning = CASE WHEN ? > 0 THEN 1 ELSE 0 END, runningCount = ?, retryState = 0, lastRunAt = ?, lastFinishAt = ?, lastStatus = ?, lastMessage = ?, lastExitCode = ?, updateTime = ? WHERE id = ?",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int(stmt, 1, nextRunningCount);
-			sqlite3_bind_int(stmt, 2, nextRunningCount);
-			sqlite3_bind_int64(stmt, 3, start);
-			sqlite3_bind_int64(stmt, 4, finish);
-			sqlite3_bind_text(stmt, 5, taskStatus, -1, SQLITE_STATIC);
-			sqlite3_bind_text(stmt, 6, Sched_CStrOrEmpty(message), -1, SQLITE_STATIC);
-			sqlite3_bind_int(stmt, 7, exitCode);
-			sqlite3_bind_int64(stmt, 8, finish);
-			sqlite3_bind_int64(stmt, 9, ctx->task.id);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
-	} else if (startPending) {
-		if (sqlite3_prepare_v3(db,
-			"UPDATE sched_task SET isRunning = 0, runningCount = 0, pendingRun = 0, retryState = 0, lastRunAt = ?, lastFinishAt = ?, lastStatus = ?, lastMessage = ?, lastExitCode = ?, updateTime = ? WHERE id = ?",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int64(stmt, 1, start);
-			sqlite3_bind_int64(stmt, 2, finish);
-			sqlite3_bind_text(stmt, 3, taskStatus, -1, SQLITE_STATIC);
-			sqlite3_bind_text(stmt, 4, Sched_CStrOrEmpty(message), -1, SQLITE_STATIC);
-			sqlite3_bind_int(stmt, 5, exitCode);
-			sqlite3_bind_int64(stmt, 6, finish);
-			sqlite3_bind_int64(stmt, 7, ctx->task.id);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
+		if (!ok || sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+			sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+			printf("[sched][error] could not record completion of task %lld\n", (long long)ctx->task.id);
 		}
 	} else {
-		if (sqlite3_prepare_v3(db,
-			"UPDATE sched_task SET isRunning = CASE WHEN ? > 0 THEN 1 ELSE 0 END, runningCount = ?, nextRunAt = CASE WHEN enabled = 0 THEN 0 ELSE ? END, retryState = 0, lastRunAt = ?, lastFinishAt = ?, lastStatus = ?, lastMessage = ?, lastExitCode = ?, updateTime = ? WHERE id = ?",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int(stmt, 1, nextRunningCount);
-			sqlite3_bind_int(stmt, 2, nextRunningCount);
-			sqlite3_bind_int64(stmt, 3, nextRun);
-			sqlite3_bind_int64(stmt, 4, start);
-			sqlite3_bind_int64(stmt, 5, finish);
-			sqlite3_bind_text(stmt, 6, taskStatus, -1, SQLITE_STATIC);
-			sqlite3_bind_text(stmt, 7, Sched_CStrOrEmpty(message), -1, SQLITE_STATIC);
-			sqlite3_bind_int(stmt, 8, exitCode);
-			sqlite3_bind_int64(stmt, 9, finish);
-			sqlite3_bind_int64(stmt, 10, ctx->task.id);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
+		printf("[sched][error] could not lock task %lld for completion\n", (long long)ctx->task.id);
 	}
-
-	if (startPending)
-		Sched_StartTaskRunInternal(ctx->task.id, "queued", false, NULL);
-
 	xrtFree(stdoutText);
 	xrtFree(stderrText);
 	xrtFree(message);
@@ -1003,157 +948,111 @@ static int32 Sched_WorkerProc(ptr param)
 	return 0;
 }
 
-static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool allowDisabled, str* outMessage)
+static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool allowDisabled, bool due, str* outMessage)
 {
 	sqlite3* db = Sched_OpenStandaloneDB();
-	SchedTaskSnapshot task;
+	SchedTaskSnapshot task = {0};
 	SchedWorkerContext* ctx = NULL;
-	xthread* thread = NULL;
 	sqlite3_stmt* stmt = NULL;
-	size_t i;
+	const char* message = "Could not update scheduler state";
+	bool committed = false, accepted = false, claimed = false;
+	int64 now = XAdmin_UnixNowUs();
 
-	memset(&task, 0, sizeof(task));
-	if (!db) {
-		if (outMessage) *outMessage = xrtStrDup("Failed to open scheduler db");
-		return false;
+	if (!db || sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) goto done;
+	if (!Sched_LoadTaskSnapshotById(db, id, &task)) { message = "Task not found"; goto done; }
+	if (!allowDisabled && !task.enabled) { message = "Task is disabled"; goto done; }
+	bool pending = due && task.pendingRun && task.runningCount == 0 &&
+		Sched_IsOverlapPolicy(&task, "queue_one") && !Sched_TextEquals(task.sScheduleType, "once");
+	if (due && !pending && (task.nextRunAt <= 0 || task.nextRunAt > now)) goto done;
+
+	bool parallel = Sched_IsOverlapPolicy(&task, "parallel");
+	bool once = Sched_TextEquals(task.sScheduleType, "once");
+	bool busy = task.runningCount > 0;
+	bool queue = busy && !once && Sched_IsOverlapPolicy(&task, "queue_one");
+	bool start = !busy || (!once && parallel && (!task.parallelLimit || task.runningCount < task.parallelLimit));
+	if (!due && !start && !queue) { message = "Task is already running or parallel limit reached"; goto done; }
+	if (start) {
+		ctx = (SchedWorkerContext*)xrtMalloc(sizeof(*ctx));
+		if (!ctx) goto done;
+		memset(ctx, 0, sizeof(*ctx));
+		ctx->sTriggerSource = Sched_CopyText(pending ? "queued" : triggerSource);
+		if (!ctx->sTriggerSource) goto done;
 	}
-	if (!Sched_LoadTaskSnapshotById(db, id, &task)) {
-		if (outMessage) *outMessage = xrtStrDup("Task not found");
-		sqlite3_close(db);
-		return false;
-	}
-	if (!allowDisabled && !task.enabled) {
-		if (outMessage) *outMessage = xrtStrDup("Task is disabled");
-		Sched_FreeTaskSnapshot(&task);
-		sqlite3_close(db);
-		return false;
-	}
-	if (task.runningCount > 0 && Sched_IsOverlapPolicy(&task, "skip")) {
-		if (outMessage) *outMessage = xrtStrDup("Task is already running");
-		Sched_FreeTaskSnapshot(&task);
-		sqlite3_close(db);
-		return false;
-	}
-	if (Sched_IsOverlapPolicy(&task, "parallel") && task.parallelLimit > 0 && task.runningCount >= task.parallelLimit) {
-		if (outMessage) *outMessage = xrtStrDup("Parallel limit reached");
-		Sched_FreeTaskSnapshot(&task);
-		sqlite3_close(db);
-		return false;
-	}
-	if (task.runningCount > 0 && Sched_IsOverlapPolicy(&task, "queue_one")) {
-		if (sqlite3_prepare_v3(db,
-			"UPDATE sched_task SET pendingRun = 1, lastStatus = 'queued', lastMessage = ?, updateTime = ? WHERE id = ? AND isDelete = 0",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_text(stmt, 1, task.pendingRun ? "Pending run already queued" : "Queued to run once after current execution", -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 2, XAdmin_UnixNowUs());
-			sqlite3_bind_int64(stmt, 3, id);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
-		Sched_FreeTaskSnapshot(&task);
-		sqlite3_close(db);
-		if (outMessage) *outMessage = xrtStrDup("Task queued to run after current execution");
-		return true;
-	}
-	bool claimed = false;
+
 	if (sqlite3_prepare_v3(db,
-		"UPDATE sched_task SET runningCount = CASE WHEN runningCount < 0 THEN 1 ELSE runningCount + 1 END, isRunning = 1, lastStatus = 'queued', lastMessage = ?, updateTime = ? WHERE id = ? AND isDelete = 0 AND (execType <> 'builtin' OR runningCount = 0)",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, triggerSource ? triggerSource : "scheduler", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, XAdmin_UnixNowUs());
-		sqlite3_bind_int64(stmt, 3, id);
-		claimed = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0;
-		sqlite3_finalize(stmt);
+		"UPDATE sched_task SET runningCount=runningCount+?,isRunning=(runningCount+?>0),"
+		"pendingRun=CASE WHEN ? THEN 0 WHEN ? THEN 1 ELSE pendingRun END,nextRunAt=?,"
+		"lastStatus=CASE WHEN ? THEN 'queued' ELSE lastStatus END,lastMessage=?,updateTime=? WHERE id=?",
+		-1, 0, &stmt, NULL) != SQLITE_OK) goto done;
+	message = start ? "Task queued" : queue ? "Task queued to run after current execution" : "Skipped overlapping run";
+	sqlite3_bind_int(stmt, 1, start);
+	sqlite3_bind_int(stmt, 2, start);
+	sqlite3_bind_int(stmt, 3, pending);
+	sqlite3_bind_int(stmt, 4, queue);
+	int64 next = due && (!pending || (task.nextRunAt > 0 && task.nextRunAt <= now)) ?
+		Sched_CalcBusyNext(&task, now) : task.nextRunAt;
+	sqlite3_bind_int64(stmt, 5, next);
+	sqlite3_bind_int(stmt, 6, start || queue);
+	sqlite3_bind_text(stmt, 7, message, -1, SQLITE_STATIC);
+	sqlite3_bind_int64(stmt, 8, now);
+	sqlite3_bind_int64(stmt, 9, id);
+	bool updated = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+	sqlite3_finalize(stmt); stmt = NULL;
+	if (!updated || sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+		message = "Could not commit scheduler state";
+		goto done;
 	}
-	if (!claimed) {
-		if (outMessage) *outMessage = xrtStrDup("Task could not be claimed or is already running");
-		Sched_FreeTaskSnapshot(&task); sqlite3_close(db); return false;
-	}
-
-	ctx = (SchedWorkerContext*)xrtMalloc(sizeof(SchedWorkerContext));
-	memset(ctx, 0, sizeof(*ctx));
+	committed = true;
+	accepted = queue;
+	if (!start) goto done;
+	claimed = true;
 	ctx->task = task;
-	ctx->sTriggerSource = Sched_CopyText(triggerSource ? triggerSource : "scheduler");
-
-	if (G_SchedLock) {
-		xrtMutexLock(G_SchedLock);
-		G_SchedWorkerCount++;
-		xrtMutexUnlock(G_SchedLock);
+	ctx->db = db;
+	memset(&task, 0, sizeof(task));
+	xrtMutexLock(G_SchedLock);
+	if (!G_SchedStop) {
+		xthread* thread = xrtThreadCreate(Sched_WorkerProc, ctx, 0);
+		if (thread) {
+			G_SchedWorkerCount++;
+			xrtThreadDestroy(thread);
+			ctx = NULL;
+			db = NULL;
+			accepted = true;
+		}
 	}
-	thread = xrtThreadCreate(Sched_WorkerProc, ctx, 0);
-	if (!thread) {
+	xrtMutexUnlock(G_SchedLock);
+	if (!accepted) {
+		message = "Failed to start task thread";
 		if (sqlite3_prepare_v3(db,
-			"UPDATE sched_task SET runningCount = CASE WHEN runningCount > 0 THEN runningCount - 1 ELSE 0 END, isRunning = CASE WHEN runningCount > 1 THEN 1 ELSE 0 END, lastStatus = 'failed', lastMessage = 'Failed to start task thread', updateTime = ? WHERE id = ? AND isDelete = 0",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
-			sqlite3_bind_int64(stmt, 2, id);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
+			"UPDATE sched_task SET isRunning=(runningCount>1),runningCount=MAX(0,runningCount-1),"
+			"nextRunAt=CASE WHEN enabled=1 AND configRevision=? AND ? THEN ? ELSE nextRunAt END,"
+			"lastStatus='failed',lastMessage=? WHERE id=?", -1, 0, &stmt, NULL) == SQLITE_OK) {
+			sqlite3_bind_int64(stmt, 1, ctx->task.configRevision);
+			sqlite3_bind_int(stmt, 2, due);
+			sqlite3_bind_int64(stmt, 3, now + 1000000);
+			sqlite3_bind_text(stmt, 4, message, -1, SQLITE_STATIC);
+			sqlite3_bind_int64(stmt, 5, id);
+			if (sqlite3_step(stmt) != SQLITE_DONE) printf("[sched][error] could not release task claim\n");
 		}
-		Sched_FreeWorkerContext(ctx);
-		if (G_SchedLock) {
-			xrtMutexLock(G_SchedLock);
-			if (G_SchedWorkerCount > 0) G_SchedWorkerCount--;
-			xrtCondBroadcast(G_SchedCond);
-			xrtMutexUnlock(G_SchedLock);
-		}
+	}
+done:
+	sqlite3_finalize(stmt);
+	if (db) {
+		if (!committed) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
 		sqlite3_close(db);
-		if (outMessage) *outMessage = xrtStrDup("Failed to start task thread");
-		return false;
 	}
-	/* 登记到槽位，Unit 时统一 join */
-	for (i = 0; i < SCHED_WORKER_MAX; i++) {
-		if (!G_SchedWorkers[i].busy) {
-			G_SchedWorkers[i].thread = thread;
-			G_SchedWorkers[i].taskId = id;
-			G_SchedWorkers[i].busy = true;
-			break;
-		}
-	}
-	xrtThreadDestroy(thread);   /* 引用计数模型：登记后由我们持有的引用回收 */
-	sqlite3_close(db);
-	if (outMessage) *outMessage = xrtStrDup("Task queued");
-	return true;
+	if (outMessage) *outMessage = xrtStrDup(message);
+	if (ctx) Sched_FreeWorkerContext(ctx);
+	Sched_FreeTaskSnapshot(&task);
+	return due ? committed && (!claimed || accepted) : accepted;
 }
 
 bool Sched_RunNow(int64 id, str* outMessage)
 {
-	return Sched_StartTaskRunInternal(id, "manual", true, outMessage);
+	return Sched_StartTaskRunInternal(id, "manual", true, false, outMessage);
 }
 
 /* ---- 调度主循环 ---- */
-
-static bool Sched_ProcessDueTask(sqlite3* db, const SchedTaskSnapshot* task, int64 now, str* outMessage)
-{
-	sqlite3_stmt* stmt = NULL;
-	int64 nextRunAt;
-	const char* message = NULL;
-	bool shouldStart = false;
-
-	if (!db || !task || task->id <= 0) return false;
-	nextRunAt = Sched_CalcBusyNext(task, now);
-	if (task->runningCount > 0 && Sched_IsOverlapPolicy(task, "skip")) {
-		message = "Skipped due run while task was already running";
-	} else if (!task->enabled) {
-		message = "Skipped due run for disabled task";
-	} else {
-		shouldStart = true;
-		message = task->runningCount > 0 && Sched_IsOverlapPolicy(task, "queue_one")
-			? "Queued due run behind current execution" : "Triggered by scheduler";
-	}
-	if (sqlite3_prepare_v3(db,
-		"UPDATE sched_task SET nextRunAt = ?, lastMessage = ?, updateTime = ? WHERE id = ? AND isDelete = 0",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, nextRunAt);
-		sqlite3_bind_text(stmt, 2, message, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 3, XAdmin_UnixNowUs());
-		sqlite3_bind_int64(stmt, 4, task->id);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	}
-	if (outMessage) *outMessage = message ? xrtStrDup(message) : NULL;
-	return shouldStart;
-}
 
 static bool Sched_FetchDueTask(sqlite3* db, int64 now, SchedTaskSnapshot* task)
 {
@@ -1161,7 +1060,9 @@ static bool Sched_FetchDueTask(sqlite3* db, int64 now, SchedTaskSnapshot* task)
 	int64 id = 0;
 
 	if (sqlite3_prepare_v3(db,
-		"SELECT id FROM sched_task WHERE isDelete = 0 AND enabled = 1 AND isRunning = 0 AND nextRunAt > 0 AND nextRunAt <= ? ORDER BY nextRunAt ASC LIMIT 1",
+		"SELECT id FROM sched_task WHERE isDelete=0 AND enabled=1 AND "
+		"((nextRunAt>0 AND nextRunAt<=?) OR (pendingRun=1 AND runningCount=0 AND overlapPolicy='queue_one' AND scheduleType<>'once')) "
+		"ORDER BY nextRunAt ASC LIMIT 1",
 		-1, 0, &stmt, NULL) != SQLITE_OK)
 		return false;
 	sqlite3_bind_int64(stmt, 1, now);
@@ -1211,10 +1112,11 @@ static void Sched_ApplyMisfirePolicies(sqlite3* db)
 			SchedTaskSnapshot task;
 			memset(&task, 0, sizeof(task));
 			if (Sched_LoadTaskSnapshotById(db, id, &task)) {
-				int64 next = Sched_CalcNextTime(&task, now);
-				if (sqlite3_prepare_v3(db, "UPDATE sched_task SET nextRunAt = ? WHERE id = ?", -1, 0, &stmtUpd, NULL) == SQLITE_OK) {
+				int64 next = Sched_TextEquals(task.sScheduleType, "once") ? 0 : Sched_CalcNextTime(&task, now);
+				if (sqlite3_prepare_v3(db, "UPDATE sched_task SET nextRunAt=?,enabled=(?>0) WHERE id=?", -1, 0, &stmtUpd, NULL) == SQLITE_OK) {
 					sqlite3_bind_int64(stmtUpd, 1, next);
-					sqlite3_bind_int64(stmtUpd, 2, id);
+					sqlite3_bind_int64(stmtUpd, 2, next);
+					sqlite3_bind_int64(stmtUpd, 3, id);
 					sqlite3_step(stmtUpd);
 					sqlite3_finalize(stmtUpd);
 				}
@@ -1235,7 +1137,6 @@ static int32 Sched_ThreadProc(ptr param)
 	while (true) {
 		SchedTaskSnapshot task;
 		int64 now, nextWake, waitMicro;
-		bool shouldStart = false;
 
 		xrtMutexLock(G_SchedLock);
 		if (G_SchedStop) { xrtMutexUnlock(G_SchedLock); break; }
@@ -1244,11 +1145,9 @@ static int32 Sched_ThreadProc(ptr param)
 		now = XAdmin_UnixNowUs();
 		memset(&task, 0, sizeof(task));
 		if (Sched_FetchDueTask(db, now, &task)) {
-			shouldStart = Sched_ProcessDueTask(db, &task, now, NULL);
-			if (shouldStart)
-				Sched_StartTaskRunInternal(task.id, "scheduler", false, NULL);
+			bool handled = Sched_StartTaskRunInternal(task.id, "scheduler", false, true, NULL);
 			Sched_FreeTaskSnapshot(&task);
-			continue;
+			if (handled) continue;
 		}
 		nextWake = Sched_QueryNextWakeTime(db);
 		xrtMutexLock(G_SchedLock);
@@ -1258,7 +1157,7 @@ static int32 Sched_ThreadProc(ptr param)
 		} else {
 			waitMicro = nextWake - XAdmin_UnixNowUs();
 			if (waitMicro < 100000) waitMicro = 100000;
-			if (waitMicro > 86400000000ull) waitMicro = 86400000000ull;
+			if (waitMicro > 1000000) waitMicro = 1000000;
 			xrtCondWaitFor(G_SchedCond, G_SchedLock, (waitMicro + 999) / 1000);
 		}
 		xrtMutexUnlock(G_SchedLock);
@@ -1367,6 +1266,25 @@ static bool Sched_TaskIsValidForSave(SchedTaskSnapshot* task, str* outMessage)
 	return true;
 }
 
+/* The browser submits wall-clock text in the scheduler's local timezone. */
+static int64 Sched_ReadTime(xvalue* body, const char* numeric, const char* textKey)
+{
+	if (ValueHas(body, numeric)) {
+		int64 value;
+		return xrtValueGetInt(ValueGet(body, numeric), &value) ? value : -1;
+	}
+	const char* text = ValueText(body, textKey);
+	if (!text || !*text) return 0;
+	xdatetime date = {0};
+	int year, used = 0;
+	xtime time;
+	if (strlen(text) != 19 || sscanf(text, "%4d-%2d-%2d %2d:%2d:%2d%n", &year,
+		&date.Month, &date.Day, &date.Hour, &date.Minute, &date.Second, &used) != 6 || used != 19)
+		return -1;
+	date.Year = year;
+	return xrtTimeFromLocal(&date, XTIME_FOLD_EARLIER, &time) ? xrtTimeUnix(time) * 1000000 : -1;
+}
+
 static void Sched_ReadTaskFieldFromBody(xvalue* body, SchedTaskSnapshot* task)
 {
 	str text;
@@ -1380,11 +1298,11 @@ static void Sched_ReadTaskFieldFromBody(xvalue* body, SchedTaskSnapshot* task)
 	task->sCodeText = Sched_CopyText(ValueText(body, "codeText"));
 	task->sCustomText = Sched_CopyText(ValueText(body, "customText"));
 	task->sCronExpr = Sched_CopyText(ValueText(body, "cronExpr"));
-	task->onceAt = ValueInt(body, "onceAt");
+	task->onceAt = Sched_ReadTime(body, "onceAt", "onceAtText");
 	task->intervalValue = ValueInt(body, "intervalValue");
 	text = ValueText(body, "intervalUnit");
 	task->sIntervalUnit = Sched_CopyText(text ? text : "second");
-	task->startAt = ValueInt(body, "startAt");
+	task->startAt = Sched_ReadTime(body, "startAt", "startAtText");
 	task->timeoutSec = (int)ValueInt(body, "timeoutSec");
 	text = ValueText(body, "overlapPolicy");
 	task->sOverlapPolicy = Sched_CopyText(text ? text : "skip");
@@ -1412,14 +1330,22 @@ static bool Sched_SaveTaskRequest(xvalue* body, bool update, str* outMessage, in
 		return false;
 	}
 	Sched_ReadTaskFieldFromBody(body, &task);
-	task.enabled = update ? false : ValueBool(body, "enabled");
-	if (update) id = ValueInt(body, "id");
+	if (!xrtValueGetBool(ValueGet(body, "enabled"), &task.enabled))
+		task.enabled = ValueInt(body, "enabled") == 1;
+	if (update) {
+		id = ValueInt(body, "id");
+		if (!ValueHas(body, "enabled")) {
+			SchedTaskSnapshot previous = {0};
+			if (Sched_LoadTaskSnapshotById(G_DB, id, &previous)) task.enabled = previous.enabled;
+			Sched_FreeTaskSnapshot(&previous);
+		}
+	}
 	if (update && Sched_RejectManagedChange(id, outMessage)) { Sched_FreeTaskSnapshot(&task); return false; }
 	if (!Sched_TaskIsValidForSave(&task, outMessage)) {
 		Sched_FreeTaskSnapshot(&task);
 		return false;
 	}
-	task.nextRunAt = Sched_CalcNextTime(&task, now);
+	task.nextRunAt = task.enabled ? Sched_CalcNextTime(&task, now) : 0;
 
 	if (!update) {
 		if (sqlite3_prepare_v3(G_DB,
@@ -1456,7 +1382,7 @@ static bool Sched_SaveTaskRequest(xvalue* body, bool update, str* outMessage, in
 		}
 	} else {
 		if (sqlite3_prepare_v3(G_DB,
-			"UPDATE sched_task SET name = ?, enabled = ?, scheduleType = ?, execType = ?, shellType = ?, codeText = ?, customText = ?, cronExpr = ?, onceAt = ?, intervalValue = ?, intervalUnit = ?, startAt = ?, nextRunAt = ?, timeoutSec = ?, overlapPolicy = ?, misfirePolicy = ?, workDir = ?, parallelLimit = ?, retryCount = ?, retryDelaySec = ?, retryState = 0, updateTime = ?, isRunning = 0, runningCount = 0, pendingRun = 0 WHERE id = ? AND isDelete = 0",
+			"UPDATE sched_task SET name = ?, enabled = ?, scheduleType = ?, execType = ?, shellType = ?, codeText = ?, customText = ?, cronExpr = ?, onceAt = ?, intervalValue = ?, intervalUnit = ?, startAt = ?, nextRunAt = ?, timeoutSec = ?, overlapPolicy = ?, misfirePolicy = ?, workDir = ?, parallelLimit = ?, retryCount = ?, retryDelaySec = ?, retryState = 0, updateTime = ?, configRevision = configRevision + 1 WHERE id = ? AND isDelete = 0",
 			-1, 0, &stmt, NULL) == SQLITE_OK) {
 			sqlite3_bind_text(stmt, 1, task.sName, -1, SQLITE_TRANSIENT);
 			sqlite3_bind_int(stmt, 2, task.enabled ? 1 : 0);
@@ -1750,20 +1676,34 @@ void Sched_Init(void)
 	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_due ON sched_task(enabled, isDelete, nextRunAt)", NULL, NULL, NULL);
 	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_run_log_task ON sched_run_log(taskId, id)", NULL, NULL, NULL);
 	{
-		sqlite3_stmt* columns = NULL; bool found = false;
+		sqlite3_stmt* columns = NULL; bool found = false, revision = false;
 		if (sqlite3_prepare_v3(G_DB, "PRAGMA table_info(sched_task)", -1, 0, &columns, NULL) == SQLITE_OK)
-			while (sqlite3_step(columns) == SQLITE_ROW) if (!strcmp(Sched_SQLiteTextOrEmpty(columns, 1), "systemKey")) found = true;
+			while (sqlite3_step(columns) == SQLITE_ROW) {
+				const char* name = Sched_SQLiteTextOrEmpty(columns, 1);
+				if (!strcmp(name, "systemKey")) found = true;
+				if (!strcmp(name, "configRevision")) revision = true;
+			}
 		sqlite3_finalize(columns);
+		if (!revision) sqlite3_exec(G_DB, "ALTER TABLE sched_task ADD COLUMN configRevision INTEGER NOT NULL DEFAULT 0", NULL, NULL, NULL);
 		if (!found) sqlite3_exec(G_DB, "ALTER TABLE sched_task ADD COLUMN systemKey TEXT DEFAULT NULL", NULL, NULL, NULL);
 		sqlite3_exec(G_DB, "CREATE UNIQUE INDEX IF NOT EXISTS idx_sched_task_system ON sched_task(systemKey) WHERE systemKey IS NOT NULL", NULL, NULL, NULL);
-		sqlite3_exec(G_DB, "UPDATE sched_task SET isRunning=0,runningCount=0,pendingRun=0 WHERE systemKey='xadmin.admin.logs.cleanup'", NULL, NULL, NULL);
+		if (sqlite3_exec(G_DB,
+			"BEGIN IMMEDIATE;"
+			"UPDATE sched_run_log SET status='interrupted',message='Service stopped before task completion' WHERE status='running';"
+			"UPDATE sched_task SET isRunning=0,runningCount=0,pendingRun=0,lastStatus='interrupted',"
+			"nextRunAt=CASE WHEN enabled=1 AND nextRunAt<=0 AND misfirePolicy='run_once' THEN 1 ELSE nextRunAt END,"
+			"enabled=CASE WHEN scheduleType='once' AND nextRunAt<=0 AND misfirePolicy<>'run_once' THEN 0 ELSE enabled END "
+			"WHERE isRunning<>0 OR runningCount<>0 OR pendingRun<>0;"
+			"COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
+			sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+			printf("[sched][error] could not recover interrupted tasks\n");
+		}
 	}
 
 	G_SchedLock = xrtMutexCreate();
 	G_SchedCond = xrtCondCreate();
 	G_SchedStop = false;
 	G_SchedWorkerCount = 0;
-	memset(G_SchedWorkers, 0, sizeof(G_SchedWorkers));
 }
 static void Sched_Start(void)
 {
@@ -1773,7 +1713,6 @@ static void Sched_Start(void)
 void Sched_Unit(void)
 {
 	printf("        Sched_Unit \n");
-	size_t i;
 
 	if (G_SchedLock && G_SchedCond) {
 		xrtMutexLock(G_SchedLock);
@@ -1786,16 +1725,10 @@ void Sched_Unit(void)
 		xrtThreadDestroy(G_SchedThread);
 		G_SchedThread = NULL;
 	}
-	/* 等待在途 worker 归零：worker 结束时仍会触碰全局锁/条件变量，
-	 * 提前销毁即释放后使用（攻击浸泡 71 分钟崩溃实测）。上限覆盖
-	 * 任务 timeoutSec 上限（默认 300s）并留裕量。 */
-	for (i = 0; i < 660; i++) {
-		int pending;
+	if (G_SchedLock && G_SchedCond) {
 		xrtMutexLock(G_SchedLock);
-		pending = G_SchedWorkerCount;
+		while (G_SchedWorkerCount > 0) xrtCondWait(G_SchedCond, G_SchedLock);
 		xrtMutexUnlock(G_SchedLock);
-		if (pending <= 0) break;
-		xrtSleep(1000);
 	}
 	if (G_SchedCond) { xrtCondDestroy(G_SchedCond); G_SchedCond = NULL; }
 	if (G_SchedLock) { xrtMutexDestroy(G_SchedLock); G_SchedLock = NULL; }

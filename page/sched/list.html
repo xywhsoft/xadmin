@@ -687,7 +687,7 @@ layui.use(['table', 'layer', 'form', 'dropdown'], function(){
 
 		if ( obj.event === 'delete' ) {
 			layer.confirm('确定要删除任务“' + (data.name || data.id) + '”吗？', {icon: 3, title: '删除任务'}, function(index){
-				fetch('/admin/sched/task?id=' + data.id, {
+				fetch('/admin/sched/task/delete?id=' + data.id, {
 					method: 'DELETE'
 				})
 				.then(function(response){ return response.json(); })

@@ -97,6 +97,12 @@ static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "lastExitCode", sqlite3_column_int(stmt, 18));
 	ValueSetOwnedText(row, "nextRunText", TimeText(sqlite3_column_int64(stmt, 9), TIME_TEXT_DATETIME));
 	ValueSetOwnedText(row, "lastRunText", TimeText(sqlite3_column_int64(stmt, 10), TIME_TEXT_DATETIME));
+	int64 onceAt = sqlite3_column_int64(stmt, 19), startAt = sqlite3_column_int64(stmt, 20);
+	if (onceAt > 0) ValueSetOwnedText(row, "onceAtText", TimeText(onceAt, TIME_TEXT_DATETIME));
+	if (startAt > 0) ValueSetOwnedText(row, "startAtText", TimeText(startAt, TIME_TEXT_DATETIME));
+	ValueSetInt(row, "intervalValue", sqlite3_column_int64(stmt, 21));
+	ValueSetText(row, "intervalUnit", Sched_SQLiteTextOrEmpty(stmt, 22));
+	ValueSetText(row, "cronExpr", Sched_SQLiteTextOrEmpty(stmt, 23));
 }
 
 // 任务列表
@@ -126,8 +132,8 @@ void Request_Sched_Tasks(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 
 	if (sqlite3_prepare_v3(G_DB,
 		hasSearch
-		? "SELECT id, name, enabled, scheduleType, execType, shellType, overlapPolicy, misfirePolicy, timeoutSec, nextRunAt, lastRunAt, lastFinishAt, runningCount, pendingRun, retryCount, retryState, lastStatus, lastMessage, lastExitCode FROM sched_task WHERE isDelete = 0 AND name LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?"
-		: "SELECT id, name, enabled, scheduleType, execType, shellType, overlapPolicy, misfirePolicy, timeoutSec, nextRunAt, lastRunAt, lastFinishAt, runningCount, pendingRun, retryCount, retryState, lastStatus, lastMessage, lastExitCode FROM sched_task WHERE isDelete = 0 ORDER BY id DESC LIMIT ? OFFSET ?",
+		? "SELECT id, name, enabled, scheduleType, execType, shellType, overlapPolicy, misfirePolicy, timeoutSec, nextRunAt, lastRunAt, lastFinishAt, runningCount, pendingRun, retryCount, retryState, lastStatus, lastMessage, lastExitCode, onceAt, startAt, intervalValue, intervalUnit, cronExpr FROM sched_task WHERE isDelete = 0 AND name LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?"
+		: "SELECT id, name, enabled, scheduleType, execType, shellType, overlapPolicy, misfirePolicy, timeoutSec, nextRunAt, lastRunAt, lastFinishAt, runningCount, pendingRun, retryCount, retryState, lastStatus, lastMessage, lastExitCode, onceAt, startAt, intervalValue, intervalUnit, cronExpr FROM sched_task WHERE isDelete = 0 ORDER BY id DESC LIMIT ? OFFSET ?",
 		-1, 0, &stmt, NULL) == SQLITE_OK) {
 		int bind = 1;
 		if (hasSearch) {
@@ -189,6 +195,8 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	ValueSetInt(row, "intervalValue", task.intervalValue);
 	ValueSetText(row, "intervalUnit", task.sIntervalUnit);
 	ValueSetInt(row, "startAt", task.startAt);
+	if (task.onceAt > 0) ValueSetOwnedText(row, "onceAtText", TimeText(task.onceAt, TIME_TEXT_DATETIME));
+	if (task.startAt > 0) ValueSetOwnedText(row, "startAtText", TimeText(task.startAt, TIME_TEXT_DATETIME));
 	ValueSetInt(row, "timeoutSec", task.timeoutSec);
 	ValueSetText(row, "overlapPolicy", task.sOverlapPolicy);
 	ValueSetText(row, "misfirePolicy", task.sMisfirePolicy);
@@ -360,6 +368,10 @@ void Request_Sched_Task_Batch(XS_ServerObject objServer, XS_HostObject objHost, 
 		return;
 	}
 	op = ValueText(form, "op");
+	if (!op && !strcmp(objReq->path, "/admin/sched/task/batch_run")) op = "run";
+	if (!op && !strcmp(objReq->path, "/admin/sched/task/batch_delete")) op = "delete";
+	if (!op && !strcmp(objReq->path, "/admin/sched/task/batch_enable") && ValueHas(form, "enabled"))
+		op = ValueBool(form, "enabled") || ValueInt(form, "enabled") == 1 ? "enable" : "disable";
 	{
 		xvalue* ids = ValueGet(form, "ids");
 		int64 affected = 0, queued = 0, skipped = 0, failed = 0;

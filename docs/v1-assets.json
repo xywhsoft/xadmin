@@ -240,13 +240,14 @@
   {
     "source": "dev/v1/hosts/xadmin/data/page/sched/edit.html",
     "target": "page/sched/edit.html",
-    "sha256": "3b8c6fbf322ec97238d91f9d5db5f2bb0b619bd19660022ac03a0a30a25e2fd1"
+    "sha256": "3b8c6fbf322ec97238d91f9d5db5f2bb0b619bd19660022ac03a0a30a25e2fd1",
+    "target_sha256": "0dbac4aa744504c0e28d8bb4c74efd7fe5554b4dc841df6e2254e80ddf4d16b1"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/sched/list.html",
     "target": "page/sched/list.html",
     "sha256": "049ffd35c0bebd08eff579439056ae8be3b94a7c25f3fd11f203193ee037a8e4",
-    "target_sha256": "390931bbde82ea1eabb6f467863ae169383ed3167e46cb98461e44360a96067d"
+    "target_sha256": "3740929424ec36e8696439dd32555381a6ac488d53d034c1aefd748d8742543e"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/sched/log.html",

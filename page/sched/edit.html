@@ -518,7 +518,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 	function collectForm() {
 		syncEditorTextareas();
 		var data = form.val('Form_Sched_Edit');
-		data.enabled = data.enabled ? 1 : 0;
+		data.enabled = Boolean(data.enabled);
 		data.intervalValue = Number(data.intervalValue || 0);
 		data.timeoutSec = Number(data.timeoutSec || 0);
 		data.parallelLimit = Number(data.parallelLimit || 0);
@@ -592,7 +592,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 		var data = collectForm();
 		var method = taskId ? 'PUT' : 'POST';
 
-		fetch('/admin/sched/task', {
+		fetch('/admin/sched/task/save', {
 			method: method,
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(data)
