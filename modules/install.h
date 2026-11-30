@@ -1,8 +1,7 @@
 /* v1 安装向导契约（module/install.h + http.h 拦截）：
  * install.lock 缺失且 db/main.db 缺失 → 向导接管请求（放行必需静态资源）；GET 出 install.html
  * （客户端 SHA-256(用户名+"_xywhsoft_"+密码) 后 POST 到 /），POST 四步：
- * 建库（本代改为执行 install/init.sql 全量脚本，v1 为复制预置库文件）→
- * 业务段启动 → 创建超管（随机 salt + 服务端二次哈希）→ 写 install.lock。
+ * 在临时库执行 install/init.sql 并创建超管 → 发布 main.db → 业务段启动 → 写 install.lock。
  * 加固偏差：db/main.db 已存在而 lock 缺失视为存量部署，不进向导（v1 会复制
  * 预置库覆盖既有数据，本代拒绝覆盖）；密码必须为 64 位小写十六进制客户端哈希。 */
 static bool G_Install;     /* install.lock 存在 */
@@ -12,6 +11,20 @@ static bool G_InstallBusy; /* 安装事务执行中（防并发重复提交） *
 static bool G_BusinessStarted; /* main.c 暂定定义合并：向导据此判断业务段是否已拉起 */
 static bool XAdmin_BusinessStart(XS_HostInfo* host); /* main.c 后段定义 */
 
+/* The previous installer could leave an empty SQLite file before reading
+ * the seed. Only that recognizable empty file is eligible for replacement. */
+static bool Install_IsEmptyDatabase(const char* path)
+{
+	sqlite3* db = NULL;
+	sqlite3_stmt* stmt = NULL;
+	bool empty = sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master LIMIT 1", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE;
+	sqlite3_finalize(stmt);
+	if (db) sqlite3_close(db);
+	return empty;
+}
+
 static void Install_Init(void)
 {
 	char* path = xrtPathJoin(AppPath, "install.lock");
@@ -20,7 +33,7 @@ static void Install_Init(void)
 	G_InstallMode = !G_Install;
 	if (G_InstallMode) {
 		char* db = xrtPathJoin(DBPath, "main.db");
-		if (xrtPathExists(db)) {
+		if (xrtPathExists(db) && !Install_IsEmptyDatabase(db)) {
 			G_InstallMode = false;
 			printf("[xadmin][warn] install.lock missing but db/main.db present; treat as migrated deployment\n");
 		}
@@ -60,42 +73,8 @@ static bool Install_ValidUsername(const char* user)
 	return true;
 }
 
-/* 建库：显式安装动作（全应用唯一允许创建 main.db 的路径），执行 install/init.sql。 */
-static bool Install_CreateDatabase(char* err, size_t errSize)
-{
-	char* script; char* dbPath; sqlite3* db = NULL; char* serr = NULL; bool ok = false;
-	size_t size = 0;
-
-	dbPath = xrtPathJoin(DBPath, "main.db");
-	if (!dbPath) { snprintf(err, errSize, "out of memory"); return false; }
-	xrtDirCreateAll(DBPath);
-	if (sqlite3_open(dbPath, &db) != SQLITE_OK) {
-		snprintf(err, errSize, "sqlite open failed: %s", db ? sqlite3_errmsg(db) : "?");
-		goto done;
-	}
-	script = (char*)xrtFileReadAll(xrtPathJoin(AppPath, "install/init.sql"), &size);
-	/* 兼容 BOM */
-	if (script && size >= 3 && (unsigned char)script[0] == 0xEF && (unsigned char)script[1] == 0xBB && (unsigned char)script[2] == 0xBF) {
-		script += 3; size -= 3;
-	}
-	if (!script || !size) {
-		snprintf(err, errSize, "install/init.sql missing or empty");
-		goto done;
-	}
-	if (sqlite3_exec(db, script, NULL, NULL, &serr) != SQLITE_OK) {
-		snprintf(err, errSize, "init.sql exec failed: %s", serr ? serr : "?");
-		goto done;
-	}
-	ok = true;
-done:
-	if (serr) sqlite3_free(serr);
-	if (db) sqlite3_close(db);
-	xrtFree(dbPath);
-	return ok;
-}
-
 /* 创建超管：role=1 / authLevel=999（v1 同语义），随机 salt + 服务端二次哈希。 */
-static bool Install_CreateAdmin(const char* user, const char* clientHash, char* err, size_t errSize)
+static bool Install_CreateAdmin(sqlite3* db, const char* user, const char* clientHash, char* err, size_t errSize)
 {
 	str salt = Util_Token();
 	str pwd = salt ? ServerHashPassword(user, salt, clientHash) : NULL;
@@ -104,10 +83,10 @@ static bool Install_CreateAdmin(const char* user, const char* clientHash, char* 
 	bool ok = false;
 
 	if (!salt || !pwd) { snprintf(err, errSize, "hash material failed"); goto done; }
-	if (sqlite3_prepare_v2(G_DB,
+	if (sqlite3_prepare_v2(db,
 		"INSERT INTO user (user, salt, pwd, role, authLevel, createTime, updateTime, isDelete) "
 		"VALUES (?, ?, ?, 1, 999, ?, ?, 0);", -1, &stmt, NULL) != SQLITE_OK) {
-		snprintf(err, errSize, "prepare failed: %s", sqlite3_errmsg(G_DB));
+		snprintf(err, errSize, "prepare failed: %s", sqlite3_errmsg(db));
 		goto done;
 	}
 	sqlite3_bind_text(stmt, 1, user, -1, SQLITE_TRANSIENT);
@@ -116,7 +95,7 @@ static bool Install_CreateAdmin(const char* user, const char* clientHash, char* 
 	sqlite3_bind_int64(stmt, 4, now);
 	sqlite3_bind_int64(stmt, 5, now);
 	if (sqlite3_step(stmt) != SQLITE_DONE) {
-		snprintf(err, errSize, "admin insert failed: %s", sqlite3_errmsg(G_DB));
+		snprintf(err, errSize, "admin insert failed: %s", sqlite3_errmsg(db));
 		sqlite3_finalize(stmt);
 		goto done;
 	}
@@ -125,6 +104,54 @@ static bool Install_CreateAdmin(const char* user, const char* clientHash, char* 
 done:
 	xrtFree(salt);
 	xrtFree(pwd);
+	return ok;
+}
+
+/* Publish main.db only after the schema and administrator are durable. */
+static bool Install_CreateDatabase(const char* user, const char* clientHash, char* err, size_t errSize)
+{
+	char* scriptPath = xrtPathJoin(AppPath, "install/init.sql");
+	char* databasePath = xrtPathJoin(DBPath, "main.db");
+	char* token = Util_Token();
+	char* stagingPath = token ? xrtFormat("%s/install-%s.db", DBPath, token) : NULL;
+	sqlite3* db = NULL;
+	char* reason = NULL;
+	size_t size = 0;
+	char* script = scriptPath ? (char*)xrtFileReadAll(scriptPath, &size) : NULL;
+	const char* sql = script;
+	bool ok = false;
+	if (!script || !size) {
+		snprintf(err, errSize, "install/init.sql missing or empty");
+		goto done;
+	}
+	if (!databasePath || !stagingPath) {
+		snprintf(err, errSize, "could not allocate installation paths");
+		goto done;
+	}
+	if (size >= 3 && !memcmp(script, "\xef\xbb\xbf", 3)) sql += 3;
+	xrtDirCreateAll(DBPath);
+	if (sqlite3_open(stagingPath, &db) != SQLITE_OK) {
+		snprintf(err, errSize, "could not open installation database");
+		goto done;
+	}
+	if (sqlite3_exec(db, sql, NULL, NULL, &reason) != SQLITE_OK) {
+		snprintf(err, errSize, "init.sql exec failed: %s", reason ? reason : "?");
+		goto done;
+	}
+	if (!Install_CreateAdmin(db, user, clientHash, err, errSize)) goto done;
+	if (sqlite3_close(db) != SQLITE_OK) {
+		snprintf(err, errSize, "could not close installation database");
+		goto done;
+	}
+	db = NULL;
+	bool replaceEmpty = xrtFileExists(databasePath) && Install_IsEmptyDatabase(databasePath);
+	ok = xrtPathRename(stagingPath, databasePath, replaceEmpty);
+	if (!ok) snprintf(err, errSize, "could not publish main.db");
+done:
+	if (db) sqlite3_close_v2(db);
+	if (!ok && stagingPath && xrtFileExists(stagingPath)) xrtFileDelete(stagingPath);
+	sqlite3_free(reason);
+	xrtFree(script); xrtFree(scriptPath); xrtFree(databasePath); xrtFree(stagingPath); xrtFree(token);
 	return ok;
 }
 
@@ -172,39 +199,27 @@ static void Install_RequestWizard(const XS_HostInfo* host, XAdminRequest* req)
 		Install_ReplyJSON(req, 400, false, "invalid username or password hash");
 		return;
 	}
-	/* step 1：建库（幂等——已存在则跳过，重试路径） */
-	{
-		char* dbFile = xrtPathJoin(DBPath, "main.db");
-		bool exists = xrtPathExists(dbFile);
-		xrtFree(dbFile);
-		if (!exists && !Install_CreateDatabase(err, sizeof(err))) {
-			G_InstallBusy = false;
-			xrtValueRelease(form);
-			Install_ReplyJSON(req, 500, false, err);
-			return;
-		}
-	}
-	/* step 2：业务段启动（幂等——成功过则跳过） */
-	if (!G_BusinessStarted && !XAdmin_BusinessStart((XS_HostInfo*)host)) {
-		G_InstallBusy = false;
-		xrtValueRelease(form);
-		Install_ReplyJSON(req, 500, false, "business start failed after install");
-		return;
-	}
-	/* step 3：创建超管 */
-	if (!Install_CreateAdmin(user, clientHash, err, sizeof(err))) {
+	if (!Install_CreateDatabase(user, clientHash, err, sizeof(err))) {
 		G_InstallBusy = false;
 		xrtValueRelease(form);
 		Install_ReplyJSON(req, 500, false, err);
 		return;
 	}
-	/* step 4：写安装锁并退出向导模式 */
+	/* A restart can resume business initialization from the published database. */
+	G_InstallMode = false;
+	if (!XAdmin_BusinessStart((XS_HostInfo*)host)) {
+		G_InstallBusy = false;
+		xrtValueRelease(form);
+		Install_ReplyJSON(req, 503, false, "database installed; business initialization failed");
+		return;
+	}
 	lockPath = xrtPathJoin(AppPath, "install.lock");
 	if (!xrtFileWriteAtomic(lockPath, (xbytesview){(cbytes)"xadmin installed", 17})) {
 		xrtFree(lockPath);
 		G_InstallBusy = false;
 		xrtValueRelease(form);
-		Install_ReplyJSON(req, 500, false, "write install.lock failed");
+		printf("[xadmin][warn] installed database; could not write install.lock\n");
+		Install_ReplyJSON(req, 200, true, "xadmin 安装完成，安装标记写入失败");
 		return;
 	}
 	xrtFree(lockPath);
