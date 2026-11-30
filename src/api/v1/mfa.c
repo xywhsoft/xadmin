@@ -1,4 +1,4 @@
-#include "../../identity/qr/qrcodegen.c"
+#include "../../identity/qr/xadmin_qrcodegen.h"
 
 static bool XA_MFAPrimaryRecent(const char* realm,xvalue* session)
 {

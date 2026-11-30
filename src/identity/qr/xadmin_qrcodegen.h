@@ -1,0 +1,19 @@
+/* The xs runtime can also export Nayuki's QR encoder. Give our bundled copy
+ * private names so TCC does not collide with those imported runtime symbols. */
+#ifndef XADMIN_QRCODEGEN_H
+#define XADMIN_QRCODEGEN_H
+#define qrcodegen_encodeText xadmin_qrcodegen_encodeText
+#define qrcodegen_encodeBinary xadmin_qrcodegen_encodeBinary
+#define qrcodegen_encodeSegments xadmin_qrcodegen_encodeSegments
+#define qrcodegen_encodeSegmentsAdvanced xadmin_qrcodegen_encodeSegmentsAdvanced
+#define qrcodegen_isNumeric xadmin_qrcodegen_isNumeric
+#define qrcodegen_isAlphanumeric xadmin_qrcodegen_isAlphanumeric
+#define qrcodegen_calcSegmentBufferSize xadmin_qrcodegen_calcSegmentBufferSize
+#define qrcodegen_makeBytes xadmin_qrcodegen_makeBytes
+#define qrcodegen_makeNumeric xadmin_qrcodegen_makeNumeric
+#define qrcodegen_makeAlphanumeric xadmin_qrcodegen_makeAlphanumeric
+#define qrcodegen_makeEci xadmin_qrcodegen_makeEci
+#define qrcodegen_getSize xadmin_qrcodegen_getSize
+#define qrcodegen_getModule xadmin_qrcodegen_getModule
+#include "qrcodegen.c"
+#endif
