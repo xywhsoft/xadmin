@@ -26,11 +26,12 @@ static xvalue* XA_SessionRead(const char* sid,const char* cookie)
 {
     sqlite3_stmt* s;char hash[65];xvalue* session=NULL;XAAccount a;char session_id[65],csrf[65];int64 expiry,reauth,created,mfa_version,mfa_verified;
     if(cookie){if(!XA_IsHex(cookie,64)||!XA_Hash(cookie,hash))return NULL;
-        s=XA_SQL("SELECT sid,member_id,csrf_hash,expires_at,reauth_until,created_at,mfa_version,mfa_verified_at FROM member_session WHERE cookie_hash=? AND revoked_at=0 AND expires_at>?");XA_BindText(s,1,hash);}
+        s=XA_SQL("SELECT sid,member_id,csrf_hash,expires_at,reauth_until,created_at,mfa_version,mfa_verified_at,persistent_refresh FROM member_session WHERE cookie_hash=? AND revoked_at=0 AND expires_at>?");XA_BindText(s,1,hash);}
     else {if(!XA_IsHex(sid,64))return NULL;
-        s=XA_SQL("SELECT sid,member_id,csrf_hash,expires_at,reauth_until,created_at,mfa_version,mfa_verified_at FROM member_session WHERE sid=? AND revoked_at=0 AND expires_at>?");XA_BindText(s,1,sid);}
+        s=XA_SQL("SELECT sid,member_id,csrf_hash,expires_at,reauth_until,created_at,mfa_version,mfa_verified_at,persistent_refresh FROM member_session WHERE sid=? AND revoked_at=0 AND expires_at>?");XA_BindText(s,1,sid);}
     if(s)sqlite3_bind_int64(s,2,XA_Now());
     if(s&&sqlite3_step(s)==SQLITE_ROW&&XA_CopyColumn(s,0,session_id,sizeof(session_id))&&XA_CopyColumn(s,2,csrf,sizeof(csrf))){
+        bool persistent=sqlite3_column_int(s,8)!=0;
         int64 owner=sqlite3_column_int64(s,1);expiry=sqlite3_column_int64(s,3);reauth=sqlite3_column_int64(s,4);created=sqlite3_column_int64(s,5);mfa_version=sqlite3_column_int64(s,6);mfa_verified=sqlite3_column_int64(s,7);
         sqlite3_finalize(s);s=NULL;
         int64 group_level=-1;
@@ -40,7 +41,7 @@ static xvalue* XA_SessionRead(const char* sid,const char* cookie)
                 ValueSetInt(session,"balance",a.balance)&&ValueSetText(session,"username",a.username)&&ValueSetText(session,"nickname",a.nickname)&&
                 ValueSetText(session,"csrf_hash",csrf)&&ValueSetText(session,"msid",cookie?cookie:"")&&
                 ValueSetInt(session,"_expireTime",expiry*1000000)&&ValueSetInt(session,"_createTime",created*1000000)&&
-                ValueSetInt(session,"mfa_version",mfa_version)&&ValueSetInt(session,"mfa_verified_at",mfa_verified)&&ValueSetInt(session,"reauth_until",reauth)&&ValueSetText(session,"source",cookie?"cookie":"bearer");
+                ValueSetInt(session,"mfa_version",mfa_version)&&ValueSetInt(session,"mfa_verified_at",mfa_verified)&&ValueSetInt(session,"reauth_until",reauth)&&ValueSetBool(session,"persistent_refresh",persistent)&&ValueSetText(session,"source",cookie?"cookie":"bearer");
             if(!ok){xrtValueRelease(session);session=NULL;}
         }
     }
@@ -120,7 +121,7 @@ typedef struct XATokenSet {
     char sid[65],cookie[65],refresh[65],csrf[65],mfa_challenge[65];char* access;int64 owner;int error_status;
 } XATokenSet;
 static void XA_TokensUnit(XATokenSet* t) { if(t->access){xrtSecureZero(t->access,strlen(t->access));xrtFree(t->access);}xrtSecureZero(t,sizeof(*t)); }
-static bool XA_SessionIssueVerified(XAdminRequest* req,int64 owner,XATokenSet* t,int64 version,int64 verified)
+static bool XA_SessionIssueVerified(XAdminRequest* req,int64 owner,XATokenSet* t,int64 version,int64 verified,bool persistent)
 {
     XAAccount a;int64 group_level;char cookie_hash[65],csrf_hash[65],refresh_hash[65];sqlite3_stmt* s;
     memset(t,0,sizeof(*t));t->owner=owner;
@@ -132,10 +133,10 @@ static bool XA_SessionIssueVerified(XAdminRequest* req,int64 owner,XATokenSet* t
     bool bad=false;const xhttpfield* ua=XA_Header(req,"User-Agent",&bad);char agent[257]={0};
     if(ua&&!bad){size_t n=ua->Value.Size<256?ua->Value.Size:256;memcpy(agent,ua->Value.Data,n);}
     int64 now=XA_Now();
-    s=XA_SQL("INSERT INTO member_session(sid,member_id,cookie_hash,csrf_hash,created_at,last_used,expires_at,reauth_until,ip,user_agent,mfa_version,mfa_verified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
+    s=XA_SQL("INSERT INTO member_session(sid,member_id,cookie_hash,csrf_hash,created_at,last_used,expires_at,reauth_until,ip,user_agent,mfa_version,mfa_verified_at,persistent_refresh) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
     XA_BindText(s,1,t->sid);if(s)sqlite3_bind_int64(s,2,owner);XA_BindText(s,3,cookie_hash);XA_BindText(s,4,csrf_hash);
     if(s){sqlite3_bind_int64(s,5,now);sqlite3_bind_int64(s,6,now);sqlite3_bind_int64(s,7,XA_SessionDeadline(now,now));sqlite3_bind_int64(s,8,now+300);}
-    XA_BindText(s,9,req->remote);XA_BindText(s,10,agent);if(s){sqlite3_bind_int64(s,11,version);sqlite3_bind_int64(s,12,verified);}bool ok=XA_Done(s,true);
+    XA_BindText(s,9,req->remote);XA_BindText(s,10,agent);if(s){sqlite3_bind_int64(s,11,version);sqlite3_bind_int64(s,12,verified);sqlite3_bind_int(s,13,persistent);}bool ok=XA_Done(s,true);
     if(ok){s=XA_SQL("INSERT INTO member_refresh(hash,sid)VALUES(?,?)");XA_BindText(s,1,refresh_hash);XA_BindText(s,2,t->sid);ok=XA_Done(s,true);}
     if(ok){ /* Bounded live sessions; expired/revoked rows remain manageable. */
         s=XA_SQL("UPDATE member_session SET revoked_at=? WHERE member_id=? AND revoked_at=0 AND expires_at>? AND sid NOT IN(SELECT sid FROM member_session WHERE member_id=? AND revoked_at=0 AND expires_at>? ORDER BY created_at DESC,rowid DESC LIMIT 5)");
@@ -143,13 +144,13 @@ static bool XA_SessionIssueVerified(XAdminRequest* req,int64 owner,XATokenSet* t
     }
     return XA_End(ok);
 }
-static bool XA_SessionIssue(XAdminRequest* req,int64 owner,XATokenSet* t)
+static bool XA_SessionIssue(XAdminRequest* req,int64 owner,XATokenSet* t,bool persistent)
 {
     memset(t,0,sizeof(*t));t->owner=owner;t->error_status=500;
     XAMFAFactor f;if(!XA_MFAFactorRead("member",owner,&f))return false;
     if(f.enabled&&f.locked_until>XA_Now()){t->error_status=429;return false;}
-    if(!f.enabled)return XA_SessionIssueVerified(req,owner,t,f.version,0);
-    return XA_MFAChallengeCreate(req,"member",owner,false,t->mfa_challenge);
+    if(!f.enabled)return XA_SessionIssueVerified(req,owner,t,f.version,0,persistent);
+    return XA_MFAChallengeCreate(req,"member",owner,persistent,t->mfa_challenge);
 }
 static xvalue* XA_TokenData(const XATokenSet* t)
 {
@@ -174,17 +175,29 @@ static char* XA_TokenHeaders(XAdminRequest* req,const XATokenSet* t)
     char* headers=cookies?xrtFormat("%sSet-Cookie: MMFA=; Path=/api/v1/auth/mfa/; HttpOnly; SameSite=Lax; Max-Age=0%s\r\n",cookies,(req->raw->tls||G_Identity.secure_cookie)?"; Secure":""):NULL;
     xrtFree(cookies);return headers;
 }
-static bool XA_SessionRefresh(const char* refresh,XATokenSet* t,int* status)
+static bool XA_SessionRefresh(const char* refresh,XATokenSet* t,int* status,bool requirePersistent)
 {
-    char hash[65],sid[65],newhash[65];sqlite3_stmt* s;bool ok=false;int64 used=0;
+    char hash[65],sid[65],newhash[65];sqlite3_stmt* s;bool ok=false,persistent=false;int64 used=0;
     memset(t,0,sizeof(*t));*status=401;
     if(!XA_IsHex(refresh,64)||!XA_Hash(refresh,hash))return false;
-    s=XA_SQL("SELECT sid,used_at FROM member_refresh WHERE hash=?");XA_BindText(s,1,hash);
-    if(s&&sqlite3_step(s)==SQLITE_ROW&&XA_CopyColumn(s,0,sid,sizeof(sid))){used=sqlite3_column_int64(s,1);ok=true;}sqlite3_finalize(s);
+    s=XA_SQL("SELECT r.sid,r.used_at,m.persistent_refresh FROM member_refresh r JOIN member_session m ON m.sid=r.sid WHERE r.hash=?");
+    XA_BindText(s,1,hash);
+    if(s&&sqlite3_step(s)==SQLITE_ROW&&XA_CopyColumn(s,0,sid,sizeof(sid))){
+        used=sqlite3_column_int64(s,1);persistent=sqlite3_column_int(s,2)!=0;ok=true;}
+    sqlite3_finalize(s);
     if(!ok)return false;
     if(used){if(!XA_SessionRevoke(sid))*status=500;return false;}
+    if(requirePersistent&&!persistent){*status=400;return false;}
     xvalue* session=XA_SessionRead(sid,NULL);if(!session)return false;
     t->owner=ValueInt(session,"id");strcpy(t->sid,sid);xrtValueRelease(session);
+    if(persistent){
+        /* A remembered native device uses the same opaque credential for its
+         * sliding session. Retrying after an offline start, cancellation or
+         * lost reply cannot consume it. Revocation, expiry and account/MFA
+         * checks still run through XA_SessionRead on every renewal. */
+        strcpy(t->refresh,refresh);t->access=XA_AccessToken(sid,t->owner);
+        if(!t->access){*status=500;return false;}return true;
+    }
     if(!XA_Random(t->refresh)||!XA_Hash(t->refresh,newhash)||!(t->access=XA_AccessToken(sid,t->owner))||!XA_Begin()){*status=500;return false;}
     s=XA_SQL("UPDATE member_refresh SET used_at=? WHERE hash=? AND used_at=0");
     if(s)sqlite3_bind_int64(s,1,XA_Now());XA_BindText(s,2,hash);ok=XA_Done(s,true);

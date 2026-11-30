@@ -51,7 +51,7 @@ GitHub 注册自己的 OAuth App，callback 固定 `public_origin + /api/v1/auth
 | 方法与路径 | JSON / 返回 |
 | --- | --- |
 | `POST /api/v1/register` | `{username,password,nickname?}`；201 `{id}`；不接受联系方式 |
-| `POST /api/v1/login` | `{identifier,password}`；Token 集及会员 Cookie |
+| `POST /api/v1/login` | `{identifier,password,persistent?}`；Token 集及会员 Cookie。原生客户端可在登录时设置 `persistent:true` |
 | `GET /api/v1/session` | `{id,session_id,reauth_until,access_token,token_type,expires_in,csrf_token?}`；不返回 refresh token |
 | `GET /api/v1/profile` | 自己资料、联系方式、验证布尔状态、组/余额 |
 | `PUT /api/v1/profile` | 只允许 `{nickname?,avatar?}`，省略保留原值 |
@@ -61,11 +61,13 @@ GitHub 注册自己的 OAuth App，callback 固定 `public_origin + /api/v1/auth
 | `POST /api/v1/logout` | 无需正文；撤销当前会话并清 Cookie |
 | `GET /api/v1/sessions` | 自己最多 5 个活跃会话，`id,current,created_at,last_used,expires_at,ip,user_agent` |
 | `DELETE /api/v1/sessions` | `{session_id}` 或 `{others:true}` |
-| `POST /api/v1/token/refresh` | `{refresh_token}`；新 access/refresh，有效会话按闲置期限自动续期，总期限上限仍生效 |
+| `POST /api/v1/token/refresh` | `{refresh_token,persistent?}`；签发新 access token，刷新令牌按签发时确定的会话模式处理 |
 
 Token 集：`id,access_token,refresh_token,token_type:"Bearer",expires_in:900,csrf_token`。JWT 固定 HS256，校验 issuer/audience/member realm/subject/sid/jti/iat/exp/kid；每次请求仍检查数据库撤销及最新会员/用户组状态。无效或重复 Authorization 不回退到 Cookie。
 
-会话默认闲置 30 天，认证成功的访问会自动延长到访问时间后 30 天，每分钟最多写入一次。有效刷新也续期；过期、撤销和无效凭据不能续期或恢复会话。`db/identity.json` 的 `session_idle_days` 可设为 1–3650 天；`session_max_days` 为 0–3650 天，默认 0（活跃时不设总期限），非零时以登录创建时间计算绝对上限。后台「账户与登录设置」可修改，两项为所有会员客户端通用配置，保存后重载生效。已有未过期会话在下次有效访问时应用新策略，已过期会话仍需重新登录。refresh 随机生成、摘要落库、单次轮换；旧 refresh 重放撤销整个会话族。客户端必须协调串行刷新。退出、禁用/删除、密码重置、设备撤销跨进程重启/重载保持失效。
+会话默认闲置 30 天，认证成功的访问会自动延长到访问时间后 30 天，每分钟最多写入一次。有效刷新也续期；过期、撤销和无效凭据不能续期或恢复会话。`db/identity.json` 的 `session_idle_days` 可设为 1–3650 天；`session_max_days` 为 0–3650 天，默认 0（活跃时不设总期限），非零时以登录创建时间计算绝对上限。后台「账户与登录设置」可修改，两项为所有会员客户端通用配置，保存后重载生效。已有未过期会话在下次有效访问时应用新策略，已过期会话仍需重新登录。刷新令牌随机生成并以摘要落库。退出、禁用或删除、密码重置、设备撤销跨进程重启和重载保持失效。
+
+默认会话使用单次轮换，旧令牌重放会撤销整个会话族，客户端须协调串行刷新。原生客户端可在密码登录或应用授权码交换时提交布尔值 `persistent:true`，服务端在签发时保存模式，两步验证完成后沿用此模式。持久会话刷新时保留原刷新令牌，允许在响应丢失后重试，同样受会话期限和撤销检查约束。刷新请求中的 `persistent:true` 仅用于要求已签发的持久模式，普通会话会返回 400，需要重新登录才能选择该模式。
 
 浏览器使用 HttpOnly `MSID` 和可读 `MCSRF`，均 SameSite=Lax，写请求每次读取当前 MCSRF 作为 `X-CSRF-Token`，不把 Token 存 localStorage。`GET /session` 在 MCSRF 丢失时补发/更新，匹配时不轮换，可多标签共享。原生客户端使用 Bearer，无 Cookie CSRF。Cookie 写只允许本站 origin；Bearer CORS 采用 `cors_origins` 精确列表、最多 8 项，不允许 `*`，不开放 credentialed CORS。
 
@@ -124,7 +126,7 @@ userinfo、查询串、fragment 或通配路径。原生客户端无内嵌 clien
 - `POST /api/v1/auth/authorize`：JSON `{request_id,approve}`。批准必须是当前会员和有效 CSRF；
   网站显示当前账号并明确确认，取消也需浏览器绑定和同源。返回已登记的 `redirect_uri`，
   只携带一次性 `code,state`，或 `error=access_denied,state`。
-- `POST /api/v1/auth/token`：JSON `{grant_type:"authorization_code",client_id,redirect_uri,code,code_verifier}`，
+- `POST /api/v1/auth/token`：JSON `{grant_type:"authorization_code",client_id,redirect_uri,code,code_verifier,persistent?}`，
   返回现有会员 Token 集，不返回网站 Cookie。本接口是 xadmin v1 JSON 契约的登录交接接口，
   不宣称实现完整 OAuth 授权服务器/OIDC。
 

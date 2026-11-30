@@ -143,7 +143,8 @@ def run(args):
 
         login = Client(args.port)
         before = sql('SELECT count(*) FROM member_session')[0][0]
-        pending, _ = login.api('POST', '/api/v1/login', {'identifier': 'mfa_member', 'password': PASSWORD})
+        pending, _ = login.api('POST', '/api/v1/login', {
+            'identifier': 'mfa_member', 'password': PASSWORD, 'persistent': True})
         assert pending['mfa_required'] and not any(key in pending for key in ('access_token','refresh_token','balance','username','nickname')) and 'MSID' not in login.cookies
         assert sql('SELECT count(*) FROM member_session')[0][0] == before
         wrong_realm = Client(args.port)
@@ -156,6 +157,7 @@ def run(args):
         claims = json.loads(base64.urlsafe_b64decode(signed_in['access_token'].split('.')[1] + '=='))
         verified_at = sql('SELECT mfa_verified_at FROM member_session WHERE sid=?', (claims['sid'],))[0][0]
         refreshed, _ = login.api('POST', '/api/v1/token/refresh', {'refresh_token': signed_in['refresh_token']})
+        assert refreshed['refresh_token'] == signed_in['refresh_token']
         assert sql('SELECT mfa_verified_at FROM member_session WHERE sid=?', (claims['sid'],))[0][0] == verified_at
         recovery = Client(args.port)
         pending2, _ = recovery.api('POST', '/api/v1/login', {'identifier': 'mfa_member', 'password': PASSWORD})

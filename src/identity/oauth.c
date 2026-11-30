@@ -152,7 +152,7 @@ static void XA_OAuthCallback(XAdminRequest* req,const char* provider)
             int64 existing=ok?XA_ExternalOwner(provider,config->id,subject,&lookup_error):0;
             if(ok&&!existing)ok=XA_ExternalInsert(member,provider,config->id,subject,!strcmp(provider,"wechat")?XA_Text(info,"unionid",128):NULL);
             if(lookup_error)ok=false;
-            if(ok&&login)ok=XA_SessionIssue(req,member,&tokens);
+            if(ok&&login)ok=XA_SessionIssue(req,member,&tokens,false);
             else if(ok&&reauth){s=XA_SQL("UPDATE member_session SET reauth_until=? WHERE sid=? AND member_id=? AND revoked_at=0 AND expires_at>?");
                 if(s){sqlite3_bind_int64(s,1,XA_Now()+300);sqlite3_bind_int64(s,3,member);sqlite3_bind_int64(s,4,XA_Now());}XA_BindText(s,2,local.sid);ok=XA_Done(s,true);}
             else if(ok)ok=XA_SessionRevokeAccount(member,local.sid);

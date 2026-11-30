@@ -88,14 +88,16 @@ static void XA_ApplicationDecision(XAdminRequest* req, xvalue* body, xvalue* ses
 }
 static void XA_ApplicationToken(XAdminRequest* req, xvalue* body)
 {
-    const char* const fields[] = {"grant_type", "client_id", "redirect_uri", "code", "code_verifier"};
+    const char* const fields[] = {"grant_type", "client_id", "redirect_uri", "code", "code_verifier", "persistent"};
     const char* type = XA_Text(body, "grant_type", 32);
     const char* client = XA_Text(body, "client_id", 64);
     const char* redirect = XA_Text(body, "redirect_uri", 512);
     const char* code = XA_Text(body, "code", 64);
     const char* verifier = XA_Text(body, "code_verifier", 128);
     char hash[65], challenge[44]; XAApplicationRequest pending; XATokenSet tokens = {0};
-    if (!body || !XA_ConfigFields(body, fields, 5) || !type || strcmp(type, "authorization_code") ||
+    bool persistent = false;
+    if (!body || !XA_ConfigFields(body, fields, 6) ||
+        (ValueHas(body, "persistent") && !xrtValueGetBool(ValueGet(body, "persistent"), &persistent)) || !type || strcmp(type, "authorization_code") ||
         !XA_IsHex(code, 64) || !XA_Hash(code, hash) || !XA_ApplicationChallenge(verifier, challenge) ||
         !XA_ApplicationRedirect(XA_ApplicationFind(client), redirect)) {
         XA_Reply(req, 400, "invalid application token request", NULL, NULL); return;
@@ -116,7 +118,7 @@ static void XA_ApplicationToken(XAdminRequest* req, xvalue* body)
     }
     sqlite3_stmt* s = XA_SQL("UPDATE identity_application SET consumed_at=? WHERE request_id=? AND consumed_at=0 AND decision=1 AND expires_at>?");
     if (s) { sqlite3_bind_int64(s, 1, XA_Now()); sqlite3_bind_int64(s, 3, XA_Now()); } XA_BindText(s, 2, pending.id);
-    bool ok = XA_Done(s, true) && XA_SessionIssueVerified(req, owner, &tokens,mfa_version,mfa_verified);
+    bool ok = XA_Done(s, true) && XA_SessionIssueVerified(req, owner, &tokens,mfa_version,mfa_verified,persistent);
     if (ok) {
         /* An old browser cookie does not establish fresh identity proof. */
         s = XA_SQL("UPDATE member_session SET reauth_until=? WHERE sid=?");

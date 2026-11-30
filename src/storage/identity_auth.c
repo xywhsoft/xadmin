@@ -6,6 +6,9 @@ static const char XA_AuthSchema1[] =
     "CREATE TABLE member_refresh(hash TEXT PRIMARY KEY,sid TEXT NOT NULL REFERENCES member_session(sid),used_at INTEGER NOT NULL DEFAULT 0);"
     "CREATE INDEX member_refresh_session ON member_refresh(sid);";
 
+static const char XA_SessionModeSchema1[] =
+    "ALTER TABLE member_session ADD COLUMN persistent_refresh INTEGER NOT NULL DEFAULT 0 CHECK(persistent_refresh IN (0,1));";
+
 /* Checksummed one-version components. Later schema changes append a new
  * component/version; changing installed SQL must never be silently accepted. */
 static bool XA_MigrateComponent(const char* component,const char* sql)

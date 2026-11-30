@@ -129,9 +129,9 @@ static void XA_MFASetup(XAdminRequest* req,const char* realm,xvalue* session)
 }
 /* Rotate the current credential as well: previously copied Bearer/Cookie
  * credentials must not become MFA-authenticated just because enrollment did. */
-static bool XA_MFARotateMember(XAdminRequest* req,int64 owner,int64 version,int64 verified,XATokenSet* tokens)
+static bool XA_MFARotateMember(XAdminRequest* req,int64 owner,int64 version,int64 verified,bool persistent,XATokenSet* tokens)
 {
-    return XA_SessionIssueVerified(req,owner,tokens,version,verified)&&XA_SessionRevokeAccount(owner,tokens->sid);
+    return XA_SessionIssueVerified(req,owner,tokens,version,verified,persistent)&&XA_SessionRevokeAccount(owner,tokens->sid);
 }
 static void XA_MFAChange(XAdminRequest* req,const char* realm,xvalue* session,xvalue* body,const char* action)
 {
@@ -166,7 +166,7 @@ static void XA_MFAChange(XAdminRequest* req,const char* realm,xvalue* session,xv
     if(ok&&(confirm||disable)){s=XA_SQL("DELETE FROM mfa_setup WHERE realm=? AND owner=?");XA_BindText(s,1,realm);if(s)sqlite3_bind_int64(s,2,owner);ok=XA_Done(s,false);}
     if(ok)ok=XA_MFACancel(realm,owner)&&XA_MFAAudit(realm,owner,confirm?"enabled":disable?"disabled":"recovery_regenerated",req->remote);
     XATokenSet tokens={0};char* headers=NULL;xvalue* data=NULL; xvalue* renewed=NULL;
-    if(ok&&!admin)ok=XA_MFARotateMember(req,owner,version,disable?0:XA_Now(),&tokens);
+    if(ok&&!admin)ok=XA_MFARotateMember(req,owner,version,disable?0:XA_Now(),ValueBool(session,"persistent_refresh"),&tokens);
     if(ok){data=admin?ValueObject():XA_TokenData(&tokens);ok=data&&ValueSetBool(data,"enabled",!disable)&&(!codes||ValueSetRef(data,"recovery_codes",codes));}
     if(ok&&!admin){headers=XA_TokenHeaders(req,&tokens);ok=headers!=NULL;}
     if(ok&&admin)ok=XA_MFAAdminSession(req,owner,version,disable?0:XA_Now(),ValueBool(session,"_remember"),&renewed,&headers);
@@ -200,7 +200,7 @@ static void XA_MFALoginComplete(XAdminRequest* req,const char* realm,xvalue* bod
     if(!XA_Begin()){XA_Reply(req,500,"MFA unavailable",NULL,NULL);return;}
     s=XA_SQL("UPDATE mfa_challenge SET consumed_at=? WHERE hash=? AND consumed_at=0 AND expires_at>?");
     if(s){sqlite3_bind_int64(s,1,XA_Now());sqlite3_bind_int64(s,3,XA_Now());}XA_BindText(s,2,hash);ok=XA_Done(s,true);
-    if(ok&&!admin)ok=XA_SessionIssueVerified(req,owner,&tokens,version,XA_Now());
+    if(ok&&!admin)ok=XA_SessionIssueVerified(req,owner,&tokens,version,XA_Now(),remember);
     if(ok&&!admin){data=XA_TokenData(&tokens);headers=XA_TokenHeaders(req,&tokens);ok=data&&headers;}
     xvalue* new_session=NULL;
     if(ok&&admin)ok=XA_MFAAdminSession(req,owner,version,XA_Now(),remember,&new_session,&headers);

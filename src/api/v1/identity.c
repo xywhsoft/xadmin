@@ -5,6 +5,9 @@ static void XA_LoginAPI(XAdminRequest* req,xvalue* body)
 {
     const char* identifier=XA_Text(body,"identifier",254);const char* password=XA_Text(body,"password",128);
     XAIdentifier parsed;XAAccount account;XATokenSet tokens={0};char upgrade[257]={0};
+    bool persistent=false;
+    if(ValueHas(body,"persistent")&&!xrtValueGetBool(ValueGet(body,"persistent"),&persistent)){
+        XA_Reply(req,400,"persistent must be a boolean",NULL,NULL);return;}
     if(!identifier||!password||!XA_IdentifierParse(identifier,strlen(identifier),G_Identity.country,&parsed)){
         XA_Reply(req,400,"identifier or password is invalid",NULL,NULL);return;}
     if(Guard_Check(G_GuardMember,req->remote)){XA_Reply(req,429,"too many login attempts",NULL,NULL);return;}
@@ -19,7 +22,7 @@ static void XA_LoginAPI(XAdminRequest* req,xvalue* body)
         if(!ok||!XA_PasswordCurrent(&account)||!XA_SetPassword(account.id,upgrade)){xrtSecureZero(upgrade,sizeof(upgrade));XA_Reply(req,500,"password upgrade unavailable",NULL,NULL);return;}
         xrtSecureZero(upgrade,sizeof(upgrade));
     }
-    if(!XA_SessionIssue(req,account.id,&tokens)){int status=tokens.error_status==429?429:500;XA_TokensUnit(&tokens);XA_Reply(req,status,status==429?"too many MFA attempts":"session unavailable",NULL,NULL);return;}
+    if(!XA_SessionIssue(req,account.id,&tokens,persistent)){int status=tokens.error_status==429?429:500;XA_TokensUnit(&tokens);XA_Reply(req,status,status==429?"too many MFA attempts":"session unavailable",NULL,NULL);return;}
     xvalue* data=XA_TokenData(&tokens);char* headers=XA_TokenHeaders(req,&tokens);
     if(data&&headers){if(!tokens.mfa_challenge[0]){ValueSetText(data,"username",account.username);ValueSetText(data,"nickname",account.nickname);Member_SetBalance(data,account.id,account.balance);}
         Guard_Reset(G_GuardMember,req->remote);XA_Reply(req,200,"signed in",data,headers);}
@@ -214,8 +217,12 @@ static void XA_IdentityHandler(XS_ServerObject server,XS_HostObject host,XAdminR
         XA_Reply(req,ok?200:500,ok?"signed out":"logout unavailable",NULL,ok?header:NULL);xrtFree(header);
     }else if(!strcmp(path,"/api/v1/token/refresh")){
         const char* refresh=XA_Text(body,"refresh_token",64);XATokenSet tokens={0};int status=401;
-        bool ok=XA_SessionRefresh(refresh,&tokens,&status);xvalue* data=ok?XA_TokenData(&tokens):NULL;
-        XA_Reply(req,ok&&data?200:(ok?500:status),ok?"refreshed":"refresh token invalid",data,NULL);xrtValueRelease(data);XA_TokensUnit(&tokens);
+        bool persistent=false;
+        if(ValueHas(body,"persistent")&&!xrtValueGetBool(ValueGet(body,"persistent"),&persistent)){
+            XA_Reply(req,400,"persistent must be a boolean",NULL,NULL);xrtValueRelease(body);return;}
+        bool ok=XA_SessionRefresh(refresh,&tokens,&status,persistent);
+        xvalue* data=ok?XA_TokenData(&tokens):NULL;
+        XA_Reply(req,ok&&data?200:(ok?500:status),ok?"refreshed":status==400?"persistent mode was not selected when signing in":"refresh token invalid",data,NULL);xrtValueRelease(data);XA_TokensUnit(&tokens);
     }else XA_Reply(req,404,"not found",NULL,NULL);
     xrtValueRelease(body);
 }

@@ -150,6 +150,7 @@ static bool XAdmin_BusinessStart(XS_HostInfo* host)
 		printf("[xadmin][error] identity configuration or auth storage initialization failed\n"); return false;
 	}
 	if (!XA_MigrateComponent("mfa",XA_MFASchema1) || !XA_MFAKeyInit()) return false;
+	if (!XA_MigrateComponent("session-mode",XA_SessionModeSchema1)) return false;
 	if (!XA_MigrateComponent("challenge",XA_ChallengeSchema1)) {
 		printf("[xadmin][error] identity challenge storage initialization failed\n"); return false;
 	}
