@@ -1,0 +1,142 @@
+#include "workflow_internal.h"
+
+WorkflowStore Workflow;
+
+#define WORKFLOW_ROUND "COALESCE((SELECT id FROM content_workflow_log WHERE content_id=?1 " \
+	"AND action IN ('submit','reject','offline','schedule','publish','scheduled-publish') ORDER BY id DESC LIMIT 1),0)"
+
+static const char* const WorkflowWriteSql[] = {
+	[WORKFLOW_ITEM] = "SELECT status,is_draft,category_id FROM content_item WHERE id=?1 AND delete_time=0",
+	[WORKFLOW_LOG_ADD] = "INSERT INTO content_workflow_log(content_id,action,from_status,to_status,from_draft,to_draft,"
+		"reason,operator_id,assignee_id,create_time) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+	[WORKFLOW_NOTIFY_ADD] = "INSERT INTO content_workflow_notification(content_id,action,message,assignee_id,create_time) "
+		"VALUES(?1,?2,?3,?4,?5)",
+	[WORKFLOW_APPROVAL_COUNT] = "SELECT count(*) FROM content_workflow_log WHERE content_id=?1 AND action='approve' "
+		"AND id>" WORKFLOW_ROUND,
+	[WORKFLOW_APPROVED_BY] = "SELECT 1 FROM content_workflow_log WHERE content_id=?1 AND action='approve' "
+		"AND id>" WORKFLOW_ROUND " AND operator_id=?2 LIMIT 1"
+};
+
+static bool Workflow_Prepare(WorkflowQuery index, const char* sql)
+{
+	return sql && sqlite3_prepare_v3(Workflow.db, sql, -1, SQLITE_PREPARE_PERSISTENT, &Workflow.sql[index], NULL) == SQLITE_OK;
+}
+
+bool Workflow_Configure(const xvalue* config)
+{
+	Workflow.options = (WorkflowOptions){
+		.runLimit = Pack_Limit(ValueInt(config, "defaultScheduledLimit"), 100, 1000),
+		.listLimit = Pack_Limit(ValueInt(config, "maxListRows"), 200, 1000),
+		.reasonLimit = Pack_Limit(ValueInt(config, "maxReasonLength"), 1000, 5000),
+		.bodyLimit = Pack_Limit(ValueInt(config, "maxRequestBytes"), 65536, 262144),
+		.approvals = Pack_Limit(ValueInt(config, "requiredApprovals"), 1, 10),
+		.pollSeconds = Pack_Limit(ValueInt(config, "schedulePollSeconds"), 0, 3600),
+		.distinctApprovers = ValueBool(config, "requireDistinctApprovers")
+	};
+	if (Workflow.options.bodyLimit < 512) Workflow.options.bodyLimit = 512;
+	return true;
+}
+
+static bool Workflow_PrepareColumnSchedule(const ContentModelColumn* field)
+{
+	const char* drafts = "delete_time=0 AND is_draft=1";
+	char* timestamp = field->storage == CONTENT_VALUE_INTEGER ? sqlite3_mprintf("\"%w\"", field->column) :
+		sqlite3_mprintf("CAST(\"%w\" AS INTEGER)", field->column);
+	/* The index name changes when the model maps the date to a new storage
+	 * column. Existing columns, indexes and payloads remain readable. */
+	char* index = sqlite3_mprintf("idx_content_due_%s", field->column);
+	char* create = timestamp && index ? sqlite3_mprintf("CREATE INDEX IF NOT EXISTS \"%w\" ON content_item(%s,id) "
+		"WHERE %s AND %s>0", index, timestamp, drafts, timestamp) : NULL;
+	char* due = timestamp && index ? sqlite3_mprintf("SELECT id FROM content_item INDEXED BY \"%w\" "
+		"WHERE %s AND %s>0 AND %s<=?1 ORDER BY %s,id LIMIT ?2",
+		index, drafts, timestamp, timestamp, timestamp) : NULL;
+	bool ok = create && Pack_Exec(Workflow.db, create) && Workflow_Prepare(WORKFLOW_DUE, due) &&
+		Content_PrepareStateWrite(&Workflow.scheduledState, field->name);
+	sqlite3_free(due);
+	sqlite3_free(create);
+	sqlite3_free(index);
+	sqlite3_free(timestamp);
+	return ok;
+}
+
+static bool Workflow_PrepareSchedule(void)
+{
+	const ContentModelColumn* field = NULL, *defaultField = NULL;
+	xvalue* metadata = JsonParseN(Content_ModelMetadata(), 0);
+	if (!metadata) return false;
+	const char* name = ValueText(ValueGet(ValueGet(ValueGet(metadata, "data"), "spec"), "entity"), "publishedAtField");
+	for (const ContentModelColumn* column = Content_ModelColumns(); column->name; column++) {
+		if (name && *name && !strcmp(column->name, name)) { field = column; break; }
+		if (!strcmp(column->role, "publishedAt")) field = column;
+		if (!strcmp(column->name, "publishedAt") || !strcmp(column->name, "published_at")) defaultField = column;
+	}
+	xrtValueRelease(metadata);
+	if (!field) field = defaultField;
+	if (field && !strncmp(field->column, "f_", 2) &&
+		(field->storage == CONTENT_VALUE_INTEGER || field->storage == CONTENT_VALUE_TEXT))
+		return Workflow_PrepareColumnSchedule(field);
+	return Workflow_Prepare(WORKFLOW_DUE, "SELECT q.content_id FROM content_workflow_schedule q "
+			"JOIN content_item c ON c.id=q.content_id WHERE q.publish_at<=?1 AND c.delete_time=0 AND c.is_draft=1 "
+			"ORDER BY q.publish_at,q.content_id LIMIT ?2") &&
+		Workflow_Prepare(WORKFLOW_SCHEDULE_ADD, "INSERT INTO content_workflow_schedule VALUES(?1,?2) "
+			"ON CONFLICT(content_id) DO UPDATE SET publish_at=excluded.publish_at") &&
+		Workflow_Prepare(WORKFLOW_SCHEDULE_REMOVE, "DELETE FROM content_workflow_schedule WHERE content_id=?1");
+}
+
+bool Workflow_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
+{
+	Workflow.db = db;
+	/* Archived versions of the existing log predate assignee tracking. */
+	if (sqlite3_table_column_metadata(db, NULL, "content_workflow_log", "assignee_id", NULL, NULL, NULL, NULL, NULL) != SQLITE_OK &&
+		!Pack_Exec(db, "ALTER TABLE content_workflow_log ADD COLUMN assignee_id INTEGER NOT NULL DEFAULT 0")) return false;
+	for (size_t i = 0; i < sizeof(WorkflowWriteSql) / sizeof(*WorkflowWriteSql); i++)
+		if (!Workflow_Prepare((WorkflowQuery)i, WorkflowWriteSql[i])) return false;
+	if (Workflow.options.distinctApprovers) {
+		sqlite3_finalize(Workflow.sql[WORKFLOW_APPROVAL_COUNT]);
+		Workflow.sql[WORKFLOW_APPROVAL_COUNT] = NULL;
+		if (!Workflow_Prepare(WORKFLOW_APPROVAL_COUNT, "SELECT count(DISTINCT operator_id) FROM content_workflow_log "
+			"WHERE content_id=?1 AND action='approve' AND id>" WORKFLOW_ROUND " AND operator_id>0")) return false;
+	}
+	if (!Content_PrepareStateWrite(&Workflow.state, NULL) || !Workflow_PrepareSchedule() || !Workflow_PrepareReads()) return false;
+	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_workflow", xid);
+	XAdminMenuDecl menu = {.key = "content.workflow", .parent_id = Content_PackMenuParent(), .title = "审核流程",
+		.type = 1, .open_type = "_component", .href = href, .sort = 260, .visible = true};
+	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	xrtFree(href);
+	return ok && (!Workflow.options.pollSeconds ||
+		XAdmin_RegisterPeriodicTask(handle, Workflow.options.pollSeconds, Workflow_RunPeriodic) == 0);
+}
+
+void Workflow_Stop(void)
+{
+	for (size_t i = 0; i < WORKFLOW_QUERY_COUNT; i++) sqlite3_finalize(Workflow.sql[i]);
+	sqlite3_finalize(Workflow.state.statement);
+	sqlite3_finalize(Workflow.scheduledState.statement);
+	memset(&Workflow, 0, sizeof(Workflow));
+}
+
+const char* Workflow_AfterWrite(sqlite3* db, const ContentMutation* mutation)
+{
+	sqlite3_stmt* wipe = Workflow.sql[WORKFLOW_SCHEDULE_REMOVE];
+	if (db != Workflow.db || (wipe && (mutation->kind == CONTENT_REMOVE_ITEM || !mutation->draft) &&
+		!Pack_Done(wipe, Pack_BindInt(wipe, 1, mutation->id)))) return "could not clear workflow schedule";
+	return NULL;
+}
+
+bool Workflow_CollectDue(int64 now, int limit, int64* due, int* count)
+{
+	sqlite3_stmt* stmt = Workflow.sql[WORKFLOW_DUE];
+	int rc = SQLITE_ERROR;
+	*count = 0;
+	if (Pack_BindInt(stmt, 1, now) && Pack_BindInt(stmt, 2, limit))
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) due[(*count)++] = sqlite3_column_int64(stmt, 0);
+	Pack_Reset(stmt);
+	return rc == SQLITE_DONE;
+}
+
+int64 Workflow_NativeTime(int64 unixTimeUs)
+{
+	int64 value = 0;
+	if (unixTimeUs > 0) xrtTimeFromUnixMs(unixTimeUs / 1000, &value);
+	return value;
+}

@@ -22,7 +22,7 @@
     "operatorTracking": "workflow log records operatorId from admin/member session when available",
     "multiApproval": "requiredApprovals controls how many approve actions are required before review content is published",
     "distinctApprovers": "requireDistinctApprovers rejects repeated approval by the same operator in one workflow round",
-    "configKeys": ["defaultScheduledLimit", "maxListRows", "maxReasonLength", "maxRequestBytes", "requiredApprovals", "requireDistinctApprovers"],
+    "configKeys": ["defaultScheduledLimit", "schedulePollSeconds", "maxListRows", "maxReasonLength", "maxRequestBytes", "requiredApprovals", "requireDistinctApprovers"],
     "listLimit": "maxListRows",
     "adminStats": "workflow.stats returns todo, notification and log action aggregates for the moderation dashboard",
     "adminStatsUi": "ability page renders workflow.stats as overview, approval diagnostics, scheduled due diagnostics and action aggregate tables while retaining raw JSON diagnostics",

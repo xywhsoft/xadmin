@@ -1,0 +1,213 @@
+"""Verify native import/export, upgrades, typed projection and transaction boundaries."""
+
+from contextlib import closing
+import json
+import sqlite3
+from urllib.parse import urlencode
+
+from mainline_recovery_e2e import server, spare_port
+from smoke import CONTENT_COMPAT_PACK, PASSWORD, ROOT, USER, client_hash, fixture, request
+
+
+def main():
+    port = spare_port()
+    site = fixture(port, legacy_static_pack=True)
+    xid = 'qa.transfer'
+    folder = site / 'plugin' / xid
+    database = site / 'db/plugin' / xid / 'plugin.db'
+    admin = f'/admin/api/plugin/{xid}'
+    transfer = admin + '/import-export'
+    public = f'/api/plugin/{xid}'
+    model = {'xid': xid, 'title': 'Transfer migration',
+             'fields': [{'name': 'title', 'type': 'text', 'required': True},
+                        {'name': 'score', 'type': 'number', 'storage': {'type': 'integer', 'key': 'points'}, 'defaultValue': 7},
+                        {'name': 'summary', 'type': 'textarea'}, {'name': 'hidden', 'type': 'text'}],
+             'capabilities': [{'key': 'content.category'}, {'key': 'content.search'}, {'key': 'content.slug'},
+                              {'key': 'content.audit-log'},
+                              {'key': 'content.sensitive', 'config': {'strategy': 'block', 'fields': ['title']}},
+                              {'key': 'content.import-export', 'config': {'maxBatchRows': 5, 'maxExportRows': 2, 'maxRequestBytes': 8192}},
+                              {'key': CONTENT_COMPAT_PACK}]}
+
+    def rows(sql, params=()):
+        with closing(sqlite3.connect(database)) as db:
+            return db.execute(sql, params).fetchall()
+
+    def change(sql, params=()):
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute(sql, params)
+
+    with server(site, port):
+        def login(user):
+            _, headers, raw = request(port, 'POST', '/admin/login', {'username': user, 'password': client_hash(user, PASSWORD)})
+            assert json.loads(raw)['result']
+            return headers['Set-Cookie'].split(';')[0]
+
+        cookie = login(USER)
+
+        def api(method, path, data=None, *, who=cookie, ok=True):
+            status, _, raw = request(port, method, path, data, who)
+            assert status == 200, (path, status, raw[:600])
+            reply = json.loads(raw)
+            assert reply['result'] is ok, (path, reply)
+            return reply
+
+        def build(engine):
+            api('POST', '/admin/content/save', model)
+            api('POST', '/admin/content/generate', {'xid': xid})
+            manifest = json.loads((folder / 'plugin.json').read_bytes())
+            assert manifest['runtime']['contentEngine'] == engine
+            return manifest
+
+        def batch(items, *, mode='insert', preview=False, ok=True, **extra):
+            return api('POST', transfer + ('/import/preview' if preview else '/import/commit'),
+                       {'items': items, 'conflictMode': mode, 'confirm': not preview, **extra}, ok=ok)
+
+        def search(q):
+            return api('GET', public + '/search/query?' + urlencode({'q': q}), who=None)['data']
+
+        build('managed-compat')
+        api('POST', '/admin/plugin/enable', {'name': xid})
+        category = api('POST', admin + '/category/save', {'title': 'Archive', 'slug': 'archive', 'status': 1})['id']
+        original = batch([{'title': 'Legacy alpha', 'slug': 'legacy-alpha', 'categoryId': category, 'score': 9}])
+        item = original['data'][0]['contentId']
+        assert item > 0
+        legacy_export = api('POST', transfer + '/export/json', {})
+        legacy_stage = api('POST', transfer + '/import/stage', {'items': [{'title': 'Legacy staged'}]})
+        old_path = folder / 'static' / legacy_stage['stagedPath']
+        raw_stage = old_path.read_bytes()
+        with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            view = db.execute('SELECT id FROM auth WHERE name=? AND isDelete=0', (xid + '.import_export.view',)).fetchone()[0]
+            db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([1, view]),))
+        reader = login(USER + '_denied')
+
+        model['capabilities'].pop()
+        model['fields'][-1]['public'] = False
+        manifest = build('native-core')
+        generated = folder / 'generated'
+        rel = 'packs/content.import-export/native/'
+        for name in ('transfer.h', 'transfer_internal.h', 'transfer_store.c', 'transfer_import.c', 'transfer_export.c',
+                     'transfer_fields.c', 'transfer_jobs.c', 'transfer_stage.c', 'transfer.sql', 'workbench.html.tpl'):
+            assert (generated / (rel + name)).read_bytes() == (ROOT / 'capability-pack/content.import-export/native' / name).read_bytes()
+            if name.endswith('.c'):
+                assert 'generated/' + rel + name in manifest['build']['sources']
+        main = generated / 'main.c'
+        entry = main.read_text(encoding='utf-8')
+        assert '#include "packs/content.import-export/native/transfer.h"' in entry
+        before_mutation = '#include "mutation.h"'
+        probe = '''
+#undef CONTENT_PACK_AFTER_COMMIT
+#define CONTENT_PACK_AFTER_COMMIT 1
+static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
+{
+    if (change->origin != CONTENT_MUTATION_IMPORT || !sqlite3_get_autocommit(db) || !change->after ||
+        !ValueText(change->data, "title")) return;
+    sqlite3_stmt* stmt = NULL;
+    if (sqlite3_prepare_v2(db, "INSERT INTO transfer_probe(content_id,title) VALUES(?1,?2)", -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, change->id);
+        sqlite3_bind_text(stmt, 2, ValueText(change->after, "title"), -1, SQLITE_STATIC);
+        sqlite3_step(stmt);
+    }
+    sqlite3_finalize(stmt);
+}
+'''
+        main.write_text(entry.replace(before_mutation, probe + before_mutation), encoding='utf-8')
+        change('CREATE TABLE transfer_probe(content_id INTEGER,title TEXT)')
+        api('POST', '/admin/plugin/reload', {'name': xid})
+
+        assert not old_path.exists()
+        static_path = f'/plugin-static/{xid}/' + legacy_stage['stagedPath']
+        assert request(port, 'GET', static_path)[0] == 404
+        s, _, r = request(port, 'GET', transfer + f'/import/staged/download?id={legacy_stage["jobId"]}', cookie=cookie)
+        assert s == 200 and r == raw_stage
+        new_bytes = b'{"sourceName":"new \\"upload\\"", "items":[{"title":"new staged"}] }'
+        staged = api('POST', transfer + '/import/stage', new_bytes)
+        assert rows('SELECT payload FROM content_import_payload WHERE job_id=?', (staged['jobId'],)) == [(new_bytes,)]
+        assert request(port, 'GET', f'/plugin-static/{xid}/' + staged['stagedPath'])[0] == 404
+        assert request(port, 'GET', transfer + f'/import/staged/download?id={staged["jobId"]}', cookie=cookie)[2] == new_bytes
+        assert request(port, 'GET', transfer + f'/import/staged/download?id={staged["jobId"]}', cookie=reader)[0] == 403
+        assert api('GET', transfer + '/import/jobs?status=imported', who=reader)['data'][0]['id'] == original['jobId']
+        assert request(port, 'GET', transfer + '/export/jobs', cookie=reader)[0] == 403
+        assert request(port, 'POST', transfer + '/import/commit', {'items': [], 'confirm': True}, reader)[0] == 403
+        assert request(port, 'GET', transfer + '/stats')[0] == 302
+        page = f'/admin/view/plugin/{xid}/pack/content_import_export'
+        assert b'data-transfer-workbench' in request(port, 'GET', page, cookie=reader)[2]
+
+        _, headers, raw = request(port, 'GET', transfer + f'/export/download?id={legacy_export["jobId"]}', cookie=cookie)
+        assert 'attachment;' in headers['Content-Disposition'] and json.loads(raw) == legacy_export['data']
+        assert rows('SELECT f_points FROM content_item WHERE id=?', (item,)) == [(9,)]
+        preview = batch([{'title': 'typed', 'score': '19', 'unknown': 12}, {'score': 2}, {'title': 'bad', 'score': 'invalid'}],
+                        preview=True)
+        assert (preview['successCount'], preview['failCount']) == (1, 2)
+        assert preview['data'][0]['data']['score'] == 19 and 'unknown' not in preview['data'][0]['data']
+        assert rows('SELECT title FROM content_item ORDER BY id') == [('Legacy alpha',)]
+        assert batch([{'title': 'row'}] * 6, ok=False)['message'].endswith('<= 5 rows')
+        api('POST', transfer + '/import/commit', {'items': []}, ok=False)
+        api('POST', transfer + '/export/json', b'{"ignored":"' + b'x' * 9000 + b'"}', ok=False)
+        api('POST', admin + '/sensitive/word/save', {'word': 'unwanted', 'status': 1})
+        change("CREATE TRIGGER test_late_row BEFORE INSERT ON content_search_index "
+               "WHEN NEW.title='derived rollback' BEGIN SELECT RAISE(ABORT,'test row'); END")
+        partial = batch([{'title': 'native beta', 'score': '42', 'categoryId': category, 'slug': 'beta', 'hidden': 'internal only'},
+                         {'title': 'derived rollback', 'score': 5, 'slug': 'broken'},
+                         {'title': 'unwanted word', 'slug': 'blocked'}, {'title': 'native gamma', 'slug': 'gamma'}],
+                        sourceName='source "quotes"')
+        assert (partial['successCount'], partial['failCount'], partial['jobStatus']) == (2, 2, 'partial_failed')
+        beta, gamma = [row['contentId'] for row in partial['data'] if row['ok']]
+        assert rows('SELECT content_id,title FROM transfer_probe ORDER BY content_id') == [(beta, 'native beta'), (gamma, 'native gamma')]
+        assert [row['id'] for row in search('native')] == [gamma, beta]
+        assert rows('SELECT category_id FROM content_category_bind WHERE content_id=?', (beta,)) == [(category,)]
+        assert rows("SELECT action FROM content_audit_log WHERE target_id=? AND target_type='content' AND action='content.import'", (beta,))
+        assert rows('SELECT COUNT(*) FROM sensitive_hit_log')[0][0] == 1
+        task = api('GET', admin + f'/task/detail?id={partial["backgroundTaskId"]}')['rows'][0]
+        assert task['status'] == -1 and json.loads(task['payload'])['sourceName'] == 'source "quotes"'
+        replay = api('POST', transfer + '/import/replay', {'id': partial['jobId']})
+        assert [row['slug'] for row in replay['items']] == ['broken', 'blocked']
+        assert any(row['id'] == partial['jobId'] for row in api('GET', transfer + '/stats')['data']['importFailureSamples'])
+        change('DROP TRIGGER test_late_row')
+        assert batch([{'id': beta, 'title': 'ignored'}], mode='skip')['data'][0]['message'] == 'skipped existing'
+        modified = batch([{'contentId': beta, 'title': 'edited beta', 'slug': 'beta', 'categoryId': category,
+                           'score': 55, 'hidden': 'internal only'}], mode='update')
+        assert modified['data'][0]['contentId'] == beta
+        assert [row['id'] for row in search('edited beta')] == [beta]
+
+        export = api('POST', transfer + '/export/json', {'fields': ['title', 'score', 'hidden', 'unknown'], 'limit': 50})
+        assert export['hasMore'] and export['nextOffset'] == 2 and export['limit'] == 2
+        assert export['fieldPlan']['ignoredFields'] == ['unknown']
+        assert export['data'][1] == {'id': beta, 'title': 'edited beta', 'score': 55, 'hidden': 'internal only',
+                                     'categoryId': category, 'status': 1, 'isDraft': False}
+        later = api('POST', transfer + '/export/json', {'fields': ['score'], 'offset': export['nextOffset']})
+        assert later['data'][0]['id'] == gamma and later['data'][0]['score'] == 7 and 'title' not in later['data'][0]
+        assert 'hidden' not in api('GET', public + f'/detail?id={beta}', who=None)['data']['data']
+        baseline = [rows('SELECT COUNT(*) FROM ' + table) for table in
+                    ('content_item', 'content_import_job', 'content_export_job', 'content_import_payload', 'transfer_probe')]
+        change("CREATE TRIGGER test_task BEFORE INSERT ON content_background_task BEGIN SELECT RAISE(ABORT,'test task'); END")
+        batch([{'title': 'rolled back'}], ok=False)
+        api('POST', transfer + '/import/stage', {'items': []}, ok=False)
+        api('POST', transfer + '/export/json', {'fields': ['title']}, ok=False)
+        assert baseline == [rows('SELECT COUNT(*) FROM ' + table) for table in
+                            ('content_item', 'content_import_job', 'content_export_job', 'content_import_payload', 'transfer_probe')]
+        assert search('rolled back') == []
+        change('DROP TRIGGER test_task')
+        change("CREATE TRIGGER test_abort_batch BEFORE INSERT ON content_item "
+               "WHEN NEW.title='force rollback' BEGIN SELECT RAISE(ROLLBACK,'test transaction'); END")
+        batch([{'title': 'first fatal row'}, {'title': 'force rollback'}], ok=False)
+        assert search('first fatal row') == [] and rows("SELECT title FROM transfer_probe WHERE title='first fatal row'") == []
+        change('DROP TRIGGER test_abort_batch')
+
+        model['fields'][-1].pop('public')
+        model['capabilities'].append({'key': CONTENT_COMPAT_PACK})
+        build('managed-compat')
+        api('POST', '/admin/plugin/reload', {'name': xid})
+        assert any(row['id'] == partial['jobId'] for row in api('GET', transfer + '/import/jobs?status=partial_failed')['data'])
+        assert rows('SELECT f_points FROM content_item WHERE id=?', (beta,)) == [(55,)]
+        model['capabilities'].pop()
+        model['fields'][-1]['public'] = False
+        build('native-core')
+        api('POST', '/admin/plugin/reload', {'name': xid})
+        assert request(port, 'GET', transfer + f'/import/staged/download?id={staged["jobId"]}', cookie=cookie)[2] == new_bytes
+        assert json.loads(request(port, 'GET', transfer + f'/export/download?id={export["jobId"]}', cookie=cookie)[2]) == export['data']
+
+    print('native transfer upgrade, private staging, typed export, batch rollback and post-commit callbacks passed')
+
+
+if __name__ == '__main__':
+    main()

@@ -18,5 +18,45 @@
   },
   "advisorMessage": "能力包 content.media：会跟踪媒体资源和内容引用，请规划上传存储、删除保护和图片处理策略。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/media/ref/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_media"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_media",
+  "config": {"instanceForm": "instance.xform.json"},
+  "effects": "effects.json",
+  "contracts": "contracts.json",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/media.h"],
+    "sources": ["native/media_store.c", "native/media_refs.c", "native/media_read.c", "native/media_metadata.c", "native/media_admin.c"],
+    "files": ["native/media_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "MediaWorkbench", "domSuffix": "Media"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/references.sql"}
+    ],
+    "fields": [
+      {"name": "cover_media_id", "title": "封面媒体 ID", "type": "number", "storage": {"type": "integer"}, "allowExisting": true, "searchable": false, "public": false},
+      {"name": "media_ids", "title": "正文媒体 ID（逗号分隔）", "type": "text", "allowExisting": true, "searchable": false, "public": false}
+    ],
+    "readFields": [
+      {"name": "mediaList", "type": "record", "columns": 1, "scoped": true, "expression": "MEDIA_HAS_REFS_SQL", "read": "Media_ReadProjection"}
+    ],
+    "detail": {"body": "native/detail.html.tpl"},
+    "adminPermission": "media.view",
+    "configure": "Media_Configure",
+    "start": "Media_Start",
+    "stop": "Media_Stop",
+    "prepareWrite": "Media_PrepareWrite",
+    "afterWrite": "Media_AfterWrite",
+    "routes": [
+      {"scope": "public", "path": "/media/list", "handler": "Media_List"},
+      {"scope": "public", "path": "/media/detail", "handler": "Media_Detail"},
+      {"scope": "admin", "path": "/media/list", "handler": "Media_AdminList"},
+      {"scope": "admin", "path": "/media/ref/list", "handler": "Media_RefList"},
+      {"scope": "admin", "path": "/media/save", "handler": "Media_Save", "permission": "media.manage"},
+      {"scope": "admin", "path": "/media/delete", "handler": "Media_Delete", "permission": "media.manage"},
+      {"scope": "admin", "path": "/media/batch", "handler": "Media_Batch", "permission": "media.manage"},
+      {"scope": "view", "path": "/pack/content_media", "handler": "Media_Page"}
+    ]
+  }
 }

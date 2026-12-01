@@ -59,7 +59,7 @@
     "source": "dev/v1/hosts/xadmin/data/page/attachment/upload.html",
     "target": "page/attachment/upload.html",
     "sha256": "03f37ebb955d2a478d0e0676ab535100e136323431914648fb40919435e52bd5",
-    "target_sha256": "de3ef3a9a32c32690051bd61e740295b4456ee0cf2d46ee14b68bcfe6fbef339"
+    "target_sha256": "02c28bed9f650259a7cd57ca3c72c80d0d9e2929eaceafdb30261cb4f73fb384"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/auth/auth.html",

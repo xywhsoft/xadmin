@@ -18,5 +18,41 @@
   },
   "advisorMessage": "能力包 content.form：会接收公开提交，请配置校验、通知、保留周期和防刷策略。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/form/submission/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_form"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_form",
+  "config": {"instanceForm": "instance.xform.json"},
+  "effects": "effects.json",
+  "contracts": "contracts.json",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "completedTasks": true,
+    "headers": ["native/form.h"],
+    "sources": ["native/form_store.c", "native/form_schema.c", "native/form_submit.c", "native/form_admin.c", "native/form_notification.c"],
+    "files": ["native/form_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "FormWorkbench", "domSuffix": "Forms"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/queries.sql"}
+    ],
+    "adminPermission": "form.view",
+    "configure": "Form_Configure",
+    "start": "Form_Start",
+    "stop": "Form_Stop",
+    "routes": [
+      {"scope": "public", "path": "/form/submit", "handler": "Form_Submit"},
+      {"scope": "admin", "path": "/form/list", "handler": "Form_List"},
+      {"scope": "admin", "path": "/form/save", "handler": "Form_Save", "permission": "form.manage"},
+      {"scope": "admin", "path": "/form/delete", "handler": "Form_Delete", "permission": "form.manage"},
+      {"scope": "admin", "path": "/form/submission/list", "handler": "Form_SubmissionList"},
+      {"scope": "admin", "path": "/form/submission/export", "handler": "Form_SubmissionExport", "permission": "form.export"},
+      {"scope": "admin", "path": "/form/submission/status", "handler": "Form_SubmissionStatus", "permission": "form.manage"},
+      {"scope": "admin", "path": "/form/submission/stats", "handler": "Form_SubmissionStats"},
+      {"scope": "admin", "path": "/form/notification/list", "handler": "Form_NotificationList"},
+      {"scope": "admin", "path": "/form/notification/status", "handler": "Form_NotificationStatus", "permission": "form.manage"},
+      {"scope": "admin", "path": "/form/notification/stats", "handler": "Form_NotificationStats"},
+      {"scope": "admin", "path": "/form/notification/replay", "handler": "Form_NotificationReplay", "permission": "form.manage"},
+      {"scope": "view", "path": "/pack/content_form", "handler": "Form_Page"}
+    ]
+  }
 }

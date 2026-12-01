@@ -109,9 +109,11 @@ layui.use(['form', 'upload'], function(){
 	var upload = layui.upload;
 	var layer = layui.layer;
 	var $ = layui.$;
+	var mediaPicker = window.opener && new URLSearchParams(window.location.search).get('picker') === 'media';
 	
 	// 取消按钮
 	document.getElementById('btnCancel').onclick = function(){
+		if (mediaPicker) { window.close(); return; }
 		var index = parent.layer.getFrameIndex(window.name);
 		parent.layer.close(index);
 	};
@@ -156,6 +158,9 @@ layui.use(['form', 'upload'], function(){
 					'文件名：' + res.data.filename + '<br>' +
 					'大小：' + formatSize(res.data.size)
 				).show();
+				if (mediaPicker) {
+					window.opener.postMessage({type: 'xadminAttachmentUploaded', data: res.data}, window.location.origin);
+				}
 				// 刷新父窗口列表
 				if ( parent.layui && parent.layui.table ) {
 					parent.layui.table.reloadData('Table_Attachment_List');

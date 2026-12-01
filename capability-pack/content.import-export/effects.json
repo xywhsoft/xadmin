@@ -1,10 +1,10 @@
 {
-  "tables": ["content_import_job", "content_export_job"],
+  "tables": ["content_import_job", "content_import_payload", "content_export_job"],
   "fields": [],
   "adminPages": ["import_export"],
   "publicApis": [],
-  "adminApis": ["import/preview", "import/commit", "import/jobs", "import/replay", "export/json", "export/jobs", "export/download"],
-  "permissions": ["import_export.view", "import_export.import", "import_export.export"],
+  "adminApis": ["import/preview", "import/stage", "import/staged/download", "import/commit", "import/jobs", "import/replay", "export/json", "field-plan", "export/jobs", "export/download", "stats"],
+  "permissions": ["import_export.view", "import_export.import", "import_export.export", "import_export.manage"],
   "events": ["import.afterFinish", "export.afterFinish"],
   "runtime": {
     "conflictMode": ["insert", "update", "skip"],

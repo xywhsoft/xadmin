@@ -24,5 +24,40 @@
   ],
   "includeFiles": [
     "include/content_import_export_pack.h"
-  ]
+  ],
+  "config": {"instanceForm": "instance.xform.json"},
+  "contracts": "contracts.json",
+  "effects": "effects.json",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "backgroundTasks": true,
+    "headers": ["native/transfer.h"],
+    "sources": ["native/transfer_store.c", "native/transfer_fields.c", "native/transfer_import.c", "native/transfer_export.c", "native/transfer_jobs.c", "native/transfer_stage.c"],
+    "files": ["native/transfer_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "TransferWorkbench", "domSuffix": "Transfer"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/transfer.sql"}
+    ],
+    "adminPermission": "import_export.view",
+    "configure": "Transfer_Configure",
+    "start": "Transfer_Start",
+    "stop": "Transfer_Stop",
+    "routes": [
+      {"scope": "admin", "path": "/import-export/import/preview", "handler": "Transfer_Preview", "permission": "import_export.import"},
+      {"scope": "admin", "path": "/import-export/import/commit", "handler": "Transfer_Import", "permission": "import_export.import"},
+      {"scope": "admin", "path": "/import-export/import/stage", "handler": "Transfer_Stage", "permission": "import_export.import"},
+      {"scope": "admin", "path": "/import-export/import/staged/download", "handler": "Transfer_StageDownload", "permission": "import_export.import"},
+      {"scope": "admin", "path": "/import-export/import/jobs", "handler": "Transfer_ImportJobs"},
+      {"scope": "admin", "path": "/import-export/import/replay", "handler": "Transfer_Replay", "permission": "import_export.import"},
+      {"scope": "admin", "path": "/import-export/export/json", "handler": "Transfer_Export", "permission": "import_export.export"},
+      {"scope": "admin", "path": "/import-export/field-plan", "handler": "Transfer_FieldPlan"},
+      {"scope": "admin", "path": "/import-export/export/jobs", "handler": "Transfer_ExportJobs", "permission": "import_export.export"},
+      {"scope": "admin", "path": "/import-export/export/download", "handler": "Transfer_Download", "permission": "import_export.export"},
+      {"scope": "admin", "path": "/import-export/stats", "handler": "Transfer_Stats"},
+      {"scope": "view", "path": "/pack/content_import_export", "handler": "Transfer_Page"}
+    ]
+  }
 }

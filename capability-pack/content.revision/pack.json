@@ -18,5 +18,36 @@
   },
   "advisorMessage": "能力包 content.revision：会在写入时保存内容快照，请评估数据库增长和版本保留策略。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/revision/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_revision"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_revision",
+  "config": {"instanceForm": "instance.xform.json"},
+  "contracts": "contracts.json",
+  "effects": "effects.json",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/revision.h"],
+    "sources": ["native/revision_store.c", "native/revision_diff.c", "native/revision_admin.c"],
+    "files": ["native/revision_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "RevisionWorkbench", "domSuffix": "Revisions"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/lookup.sql"}
+    ],
+    "writeSnapshots": "after",
+    "adminPermission": "revision.view",
+    "configure": "Revision_Configure",
+    "start": "Revision_Start",
+    "stop": "Revision_Stop",
+    "afterWrite": "Revision_AfterWrite",
+    "routes": [
+      {"scope": "admin", "path": "/revision/list", "handler": "Revision_List"},
+      {"scope": "admin", "path": "/revision/detail", "handler": "Revision_Detail"},
+      {"scope": "admin", "path": "/revision/diff", "handler": "Revision_Diff"},
+      {"scope": "admin", "path": "/revision/restore-preview", "handler": "Revision_RestorePreview"},
+      {"scope": "admin", "path": "/revision/restore", "handler": "Revision_Restore", "permission": "revision.restore"},
+      {"scope": "admin", "path": "/revision/stats", "handler": "Revision_Stats"},
+      {"scope": "view", "path": "/pack/content_revision", "handler": "Revision_Page"}
+    ]
+  }
 }

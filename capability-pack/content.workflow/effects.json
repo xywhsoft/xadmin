@@ -5,8 +5,8 @@
   ],
   "adminPages": ["workflow"],
   "publicApis": [],
-  "adminApis": ["workflow.action", "workflow.log.list", "workflow.todo.list", "workflow.notification.list", "workflow.scheduled-publish"],
-  "permissions": ["workflow.view", "workflow.submit", "workflow.review", "workflow.publish"],
+  "adminApis": ["workflow.action", "workflow.log.list", "workflow.todo.list", "workflow.notification.list", "workflow.scheduled-publish", "workflow.stats"],
+  "permissions": ["workflow.view", "workflow.submit", "workflow.review", "workflow.publish", "workflow.manage"],
   "events": ["workflow.afterSubmit", "workflow.afterReview", "workflow.afterPublish", "workflow.notification"],
   "runtime": {
     "actionPanel": true,

@@ -3,8 +3,8 @@
   "fields": [],
   "adminPages": ["revisions"],
   "publicApis": [],
-  "adminApis": ["revision.list", "revision.detail", "revision.diff", "revision.restore", "revision.restore-preview"],
-  "permissions": ["revision.view", "revision.restore"],
+  "adminApis": ["revision.list", "revision.detail", "revision.diff", "revision.restore", "revision.restore-preview", "revision.stats"],
+  "permissions": ["revision.view", "revision.restore", "revision.manage"],
   "events": ["content.beforeSave", "revision.beforeRestore", "revision.afterRestore"],
   "runtime": {
     "editorVersionDialog": true,

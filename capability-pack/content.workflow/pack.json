@@ -18,5 +18,33 @@
   },
   "advisorMessage": "能力包 content.workflow：会改变发布流和状态流转，请确认角色、审核动作和回滚策略。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/workflow/log/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_workflow"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_workflow",
+  "config": {"instanceForm": "instance.xform.json"},
+  "contracts": "contracts.json",
+  "effects": "effects.json",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/workflow.h"],
+    "sources": ["native/workflow_store.c", "native/workflow_actions.c", "native/workflow_admin.c"],
+    "files": ["native/workflow_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "WorkflowWorkbench", "domSuffix": "Workflow"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/schedule.sql"}],
+    "configure": "Workflow_Configure",
+    "start": "Workflow_Start",
+    "stop": "Workflow_Stop",
+    "afterWrite": "Workflow_AfterWrite",
+    "stateWrites": true,
+    "completedTasks": true,
+    "routes": [
+      {"scope": "admin", "path": "/workflow/action", "handler": "Workflow_Action"},
+      {"scope": "admin", "path": "/workflow/log/list", "handler": "Workflow_Log", "permission": "workflow.view"},
+      {"scope": "admin", "path": "/workflow/todo/list", "handler": "Workflow_Todo", "permission": "workflow.view"},
+      {"scope": "admin", "path": "/workflow/notification/list", "handler": "Workflow_Notifications", "permission": "workflow.view"},
+      {"scope": "admin", "path": "/workflow/stats", "handler": "Workflow_Stats", "permission": "workflow.view"},
+      {"scope": "admin", "path": "/workflow/scheduled-publish", "handler": "Workflow_RunDue"},
+      {"scope": "view", "path": "/pack/content_workflow", "handler": "Workflow_Page", "permission": "workflow.view"}
+    ]
+  }
 }

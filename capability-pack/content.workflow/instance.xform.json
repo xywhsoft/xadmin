@@ -11,6 +11,14 @@
           "value": 100
         },
         {
+          "name": "schedulePollSeconds",
+          "type": "number",
+          "label": "定时发布检查间隔（秒，0 为手动）",
+          "value": 60,
+          "min": 0,
+          "max": 3600
+        },
+        {
           "name": "maxListRows",
           "type": "number",
           "label": "列表最大行数",
