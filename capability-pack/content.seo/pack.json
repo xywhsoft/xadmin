@@ -18,5 +18,33 @@
   },
   "advisorMessage": "能力包 content.seo：会启用 SEO 字段和公开 meta 接口，请确认标题、关键词、描述与主题的职责边界。",
   "acceptanceApiPath": "/api/plugin/{pluginXid}/seo/meta?id=1",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_seo"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_seo",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "fields": [
+      {"name": "seo_title", "title": "SEO 标题", "type": "text", "allowExisting": true, "searchable": false, "showInList": false},
+      {"name": "seo_keywords", "title": "SEO 关键词", "type": "text", "allowExisting": true, "searchable": false, "showInList": false},
+      {"name": "seo_description", "title": "SEO 描述", "type": "text", "allowExisting": true, "searchable": false, "showInList": false}
+    ],
+    "headers": ["native/seo.h"],
+    "sources": ["native/seo_meta.c", "native/seo_store.c", "native/seo_routes.c"],
+    "files": ["native/seo_internal.h"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "SeoWorkbench", "domSuffix": "Seo"}],
+    "detail": {"head": "native/detail.html.tpl", "data": "Seo_DetailPage"},
+    "readFields": [{"name": "seoMeta", "type": "record", "columns": 4, "expression": "SEO_PROJECTION_SQL",
+                    "join": "SEO_JOIN_SQL", "read": "Seo_ReadMeta"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/indexes.sql"}],
+    "configure": "Seo_Configure",
+    "start": "Seo_Start",
+    "stop": "Seo_Stop",
+    "afterWrite": "Seo_AfterWrite",
+    "routes": [
+      {"scope": "public", "path": "/seo/meta", "handler": "Seo_PublicMeta"},
+      {"scope": "admin", "path": "/seo/list", "handler": "Seo_AdminList"},
+      {"scope": "admin", "path": "/seo/save", "handler": "Seo_Save"},
+      {"scope": "admin", "path": "/seo/delete", "handler": "Seo_Delete"},
+      {"scope": "view", "path": "/pack/content_seo", "handler": "Seo_Workbench", "permission": "seo.view"}
+    ]
+  }
 }

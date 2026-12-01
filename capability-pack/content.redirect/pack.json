@@ -18,5 +18,28 @@
   },
   "advisorMessage": "能力包 content.redirect：会启用跳转规则和命中统计，请在规则提交时检查跳转环和静态资源路径冲突。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/redirect/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_redirect"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_redirect",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "sharedRouteRules": true,
+    "headers": ["native/redirect.h"],
+    "sources": ["native/redirect_store.c", "native/redirect_routes.c", "native/redirect_admin.c"],
+    "files": ["native/redirect_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "RedirectWorkbench", "domSuffix": "Redirect"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/ownership.sql"}],
+    "configure": "Redirect_Configure",
+    "start": "Redirect_Start",
+    "stop": "Redirect_Stop",
+    "detailMissing": "Redirect_TryMissingDetail",
+    "routes": [
+      {"scope": "public", "path": "/redirect/resolve", "handler": "Redirect_Resolve"},
+      {"scope": "admin", "path": "/redirect/list", "handler": "Redirect_List"},
+      {"scope": "admin", "path": "/redirect/save", "handler": "Redirect_Save"},
+      {"scope": "admin", "path": "/redirect/import", "handler": "Redirect_Import"},
+      {"scope": "admin", "path": "/redirect/delete", "handler": "Redirect_Delete"},
+      {"scope": "view", "path": "/pack/content_redirect", "handler": "Redirect_Workbench", "permission": "redirect.view"}
+    ]
+  }
 }

@@ -24,5 +24,39 @@
     "readonly": true,
     "disableAllowed": true,
     "deleteAllowed": false
+  },
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "fields": [
+      {
+        "name": "slug",
+        "title": "固定链接",
+        "type": "text",
+        "allowExisting": true,
+        "semantic": {"role": "slug"}
+      }
+    ],
+    "detailKey": {"field": "slug", "role": "slug", "legacyColumn": "slug_value", "parameter": "slug"},
+    "headers": ["native/slug.h"],
+    "sources": ["native/slug_store.c", "native/slug_routes.c", "native/slug_repair.c"],
+    "files": ["native/slug_internal.h"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "SlugWorkbench", "domSuffix": "Slug"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}],
+    "configure": "Slug_Configure",
+    "start": "Slug_Start",
+    "stop": "Slug_Stop",
+    "beforeWrite": "Slug_BeforeWrite",
+    "afterWrite": "Slug_AfterWrite",
+    "completedTasks": true,
+    "sharedRouteRules": true,
+    "routes": [
+      {"scope": "public", "path": "/slug/resolve", "handler": "Slug_Resolve"},
+      {"scope": "admin", "path": "/slug/check", "handler": "Slug_Check"},
+      {"scope": "admin", "path": "/slug/preview", "handler": "Slug_Preview"},
+      {"scope": "admin", "path": "/slug/history", "handler": "Slug_History"},
+      {"scope": "admin", "path": "/slug/repair", "handler": "Slug_Repair"},
+      {"scope": "view", "path": "/pack/content_slug", "handler": "Slug_Workbench", "permission": "slug.view"}
+    ]
   }
 }

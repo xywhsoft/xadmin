@@ -18,5 +18,27 @@
   },
   "advisorMessage": "能力包 content.search：会启用前台和后台搜索，请确认可搜索字段、索引重建成本和结果可见性。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/search/stats",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_search"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_search",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "completedTasks": true,
+    "headers": ["native/search.h"],
+    "sources": ["native/search_index.c", "native/search_query.c", "native/search_rank.c", "native/search_admin.c"],
+    "files": ["native/search_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "SearchWorkbench", "domSuffix": "Search"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/postings.sql"}],
+    "configure": "Search_Configure",
+    "start": "Search_Start",
+    "stop": "Search_Stop",
+    "afterWrite": "Search_AfterWrite",
+    "routes": [
+      {"scope": "public", "path": "/search/query", "handler": "Search_PublicQuery"},
+      {"scope": "admin", "path": "/search/query", "handler": "Search_AdminQuery"},
+      {"scope": "admin", "path": "/search/rebuild", "handler": "Search_Rebuild"},
+      {"scope": "admin", "path": "/search/stats", "handler": "Search_Stats"},
+      {"scope": "view", "path": "/pack/content_search", "handler": "Search_Page", "permission": "search.view"}
+    ]
+  }
 }

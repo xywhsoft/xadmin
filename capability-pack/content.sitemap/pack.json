@@ -18,5 +18,31 @@
   },
   "advisorMessage": "能力包 content.sitemap：会启用 sitemap、RSS 和 robots 输出，请确认公开站点根地址和缓存策略。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/sitemap/stats",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_sitemap"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_sitemap",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "backgroundTasks": true,
+    "headers": ["native/sitemap.h"],
+    "sources": ["native/sitemap_store.c", "native/sitemap_document.c", "native/sitemap_admin.c"],
+    "files": ["native/sitemap_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "SitemapWorkbench", "domSuffix": "Sitemap"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/cache.sql"}],
+    "configure": "Sitemap_Configure",
+    "start": "Sitemap_Start",
+    "stop": "Sitemap_Stop",
+    "afterWrite": "Sitemap_AfterWrite",
+    "routes": [
+      {"scope": "public", "path": "/sitemap.xml", "handler": "Sitemap_Xml"},
+      {"scope": "public", "path": "/sitemap-index.xml", "handler": "Sitemap_Index"},
+      {"scope": "public", "path": "/rss.xml", "handler": "Sitemap_Rss"},
+      {"scope": "public", "path": "/robots.txt", "handler": "Sitemap_Robots"},
+      {"scope": "admin", "path": "/sitemap/entry/list", "handler": "Sitemap_Entries"},
+      {"scope": "admin", "path": "/sitemap/refresh-plan", "handler": "Sitemap_RefreshPlan"},
+      {"scope": "admin", "path": "/sitemap/refresh", "handler": "Sitemap_Refresh"},
+      {"scope": "admin", "path": "/sitemap/stats", "handler": "Sitemap_Stats"},
+      {"scope": "view", "path": "/pack/content_sitemap", "handler": "Sitemap_Page", "permission": "sitemap.view"}
+    ]
+  }
 }
