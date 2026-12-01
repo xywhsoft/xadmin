@@ -34,6 +34,10 @@
 | `forms/`、`uploads/`、`install/` | 已导入的表单、受控附件和安装资产，处理模块待接入 |
 | `plugin/`、`plugin_data/` | 原插件包与其他私有数据，插件运行时待适配 |
 
+基础内容模型的原生 C 插件、私有 SQLite、页面模板和兼容迁移见[内容系统原生核心](docs/content-native-core.md)。
+
+Windows 发布前运行 `python tools/check_release.py`。脚本校验仓库内 `xs.exe`、锁定的 xserver 提交及该提交的 XRT 来源清单，然后执行主线恢复、插件装卸、内容升级、21 包合装和读写并发回归。xserver 源码默认取相邻工作区，也可用 `--xserver-source` 指定。
+
 ## 已跑通的第一条链路
 
 HTTP 请求 → 静态/动态路由 → 方法槽 → 会话与权限 → 原业务 SQL → 原页面/模板或 JSON 响应。
