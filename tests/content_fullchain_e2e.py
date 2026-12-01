@@ -51,16 +51,18 @@ try:
     r = json.loads(body)
     check('generate ok', r.get('result') is True and r.get('data', {}).get('generated') is True, body[:250])
     gen_main = target / 'plugin/news.post/generated/main.c'
-    check('generated main.c on disk', gen_main.exists() and gen_main.stat().st_size > 500000,
+    check('generated native entry on disk', gen_main.exists() and gen_main.stat().st_size < 20000,
           'size=%s' % (gen_main.stat().st_size if gen_main.exists() else 'missing'))
     manifest = json.loads((target / 'plugin/news.post/plugin.json').read_text(encoding='utf-8'))
     check('manifest defines include CAP category', any('XADMIN_CAP_CONTENT_CATEGORY' in d for d in manifest['build']['defines']),
           str(manifest['build']['defines']))
-    check('manifest sources include pack stub', any('category' in s for s in manifest['build']['sources']) or manifest['build']['sources'] == ['generated/main.c'],
+    check('manifest compiles native category modules', manifest['runtime']['contentEngine'] == 'native-core'
+          and {'generated/packs/content.category/native/category.c',
+               'generated/packs/content.category/native/category_tree.c'}.issubset(manifest['build']['sources']),
           str(manifest['build']['sources']))
     check('contracts.json produced', (target / 'plugin/news.post/runtime/contracts.json').exists())
 
-    # 2. 启用（30k 行编译，给足时间）
+    # 2. 启用生成的原生插件
     t0 = time.time()
     st, _, body = smoke.request(PORT, 'POST', '/admin/plugin/enable', {'name': 'news.post'}, cookie=cookie)
     enable_secs = time.time() - t0

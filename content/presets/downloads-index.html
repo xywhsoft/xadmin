@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{$documentTitle}}</title>{{PACK_INDEX_HEAD}}
+<style>body{margin:0;background:#f5f8fa;color:#1d2935;font:16px/1.6 system-ui,sans-serif}main{max-width:68rem;margin:auto;padding:2.5rem 1.5rem}h1{font-size:clamp(2.4rem,6vw,4rem);line-height:1.1}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr));gap:1rem;margin:1.5rem 0}article{background:#fff;border:1px solid #cad9e5;border-radius:.8rem;padding:1.2rem}a{color:#08558f}input,button{font:inherit}</style>
+</head><body><main data-site-preset="downloads-v1"><h1>{{$title}}</h1>{{PACK_INDEX_BODY}}
+<form method="get">{{#if:categoryId}}<input type="hidden" name="categoryId" value="{{$categoryId}}">{{#end}}<label>搜索资源 <input name="q" value="{{$query}}"></label> <button>搜索</button></form>
+<section>{{#foreach:data}}<article><h2><a href="{{CONTENT_DETAIL_PATH}}?id={{$id}}">{{$title}}</a></h2><p>{{$data.summary}}</p><span>{{$data.version}}</span></article>{{#end}}</section>
+<form method="get"><input type="hidden" name="q" value="{{$query}}">{{#if:categoryId}}<input type="hidden" name="categoryId" value="{{$categoryId}}">{{#end}}{{#if:previousPage}}<button name="page" value="{{$previousPage}}">上一页</button>{{#end}}{{#if:nextPage}}<button name="page" value="{{$nextPage}}">下一页</button>{{#end}}</form>
+</main></body></html>

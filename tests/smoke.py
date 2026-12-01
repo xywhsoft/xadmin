@@ -2,6 +2,7 @@
 
 The fixture contains disposable credentials only and listens on loopback.
 --keep-running retains a preview server; its PID and directory are printed.
+XADMIN_TEST_RUNTIME_ROOT can place the fixture on a different volume.
 """
 from pathlib import Path
 import argparse
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_EXECUTABLE = ROOT / ('xs.exe' if os.name == 'nt' else 'xs')
 USER = 'migration_smoke'
 PASSWORD = 'Temporary-test-only-9081'
+CONTENT_COMPAT_PACK = 'content.static'
 
 
 def client_hash(user, password):
@@ -45,12 +47,18 @@ def verify_assets():
     print('PASS', len(entries), 'unchanged v1 UI/plugin assets')
 
 
-def fixture(port, protected=False, register_interval=0, source_db=None):
-    base = ROOT / 'tests/.runtime'
+def fixture(port, protected=False, register_interval=0, source_db=None, *, legacy_static_pack=False):
+    base = Path(os.environ.get('XADMIN_TEST_RUNTIME_ROOT') or ROOT / 'tests/.runtime').resolve()
     base.mkdir(parents=True, exist_ok=True)
     target = Path(tempfile.mkdtemp(prefix='smoke-', dir=base))
     for name in ('wwwroot', 'page', 'template', 'options', 'forms', 'plugin_sdk', 'install', 'capability-pack', 'content', 'site'):
         shutil.copytree(ROOT / name, target / name)
+    if legacy_static_pack:
+        # Exercise the legacy generator even when all shipped packs are native.
+        manifest = target / 'capability-pack' / CONTENT_COMPAT_PACK / 'pack.json'
+        package = json.loads(manifest.read_bytes())
+        package.pop('native', None)
+        manifest.write_text(json.dumps(package, ensure_ascii=False), encoding='utf-8')
     shutil.copytree(ROOT / 'plugin', target / 'plugin')
     shutil.copytree(ROOT / 'tests/plugins/hello-sdk', target / 'plugin/hello-sdk')
     # Current xs application VFS keeps hosted code inside the application root.
@@ -139,10 +147,11 @@ def fixture(port, protected=False, register_interval=0, source_db=None):
 
 
 CSRF = {}
+HTTP_TIMEOUT = float(os.environ.get('XADMIN_TEST_HTTP_TIMEOUT', '5'))
 
 def request(port, method, path, data=None, cookie=None, extra_headers=None, *, tls_context=None):
-    conn = (http.client.HTTPSConnection('127.0.0.1', port, timeout=5, context=tls_context)
-            if tls_context else http.client.HTTPConnection('127.0.0.1', port, timeout=5))
+    conn = (http.client.HTTPSConnection('127.0.0.1', port, timeout=HTTP_TIMEOUT, context=tls_context)
+            if tls_context else http.client.HTTPConnection('127.0.0.1', port, timeout=HTTP_TIMEOUT))
     headers = {}
     if data is not None:
         data = json.dumps(data).encode() if not isinstance(data, bytes) else data

@@ -24,5 +24,25 @@
   ],
   "includeFiles": [
     "include/content_audit_log_pack.h"
-  ]
+  ],
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/audit_log.h"],
+    "sources": ["native/audit_log.c"],
+    "embed": [{"file": "native/audit.html", "symbol": "AuditLogPageSource"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}],
+    "configure": "AuditLog_Configure",
+    "start": "AuditLog_Start",
+    "stop": "AuditLog_Stop",
+    "writeSnapshots": true,
+    "afterWrite": "AuditLog_AfterWrite",
+    "completedTasks": true,
+    "routes": [
+      {"scope": "admin", "path": "/audit-log/list", "handler": "AuditLog_List"},
+      {"scope": "admin", "path": "/audit-log/detail", "handler": "AuditLog_Detail"},
+      {"scope": "admin", "path": "/audit-log/stats", "handler": "AuditLog_Stats"},
+      {"scope": "admin", "path": "/audit-log/cleanup", "handler": "AuditLog_Cleanup"}
+    ]
+  }
 }

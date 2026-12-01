@@ -1,0 +1,45 @@
+[
+  {
+    "id": "blog-v1",
+    "version": 1,
+    "title": "博客",
+    "model": {
+      "xid": "site.blog", "title": "博客", "description": "带栏目、永久链接和评论的博客",
+      "fields": [
+        {"name": "title", "type": "text", "title": "标题", "required": true, "validation": {"maxLength": 120}},
+        {"name": "summary", "type": "textarea", "title": "摘要"},
+        {"name": "content", "type": "textarea", "title": "正文"},
+        {"name": "slug", "type": "text", "title": "永久链接"}
+      ],
+      "pages": {"sitePreset": "blog-v1", "publicListFields": "title,summary,slug", "defaultSort": "update_time_desc"},
+      "capabilities": [
+        {"key": "content.category", "config": {"maxDepth": 1}},
+        {"key": "content.slug"},
+        {"key": "content.comment"},
+        {"key": "content.seo"},
+        {"key": "content.static", "config": {"backgroundPublish": true}}
+      ]
+    }
+  },
+  {
+    "id": "downloads-v1",
+    "version": 1,
+    "title": "下载站",
+    "model": {
+      "xid": "site.downloads", "title": "下载站", "description": "带栏目树、版本号和附件列表的下载站",
+      "fields": [
+        {"name": "title", "type": "text", "title": "资源名称", "required": true},
+        {"name": "summary", "type": "textarea", "title": "资源简介"},
+        {"name": "version", "type": "text", "title": "版本", "sortable": true, "sortIndex": true},
+        {"name": "files", "type": "files", "title": "附件", "required": true, "storage": {"type": "json"}, "validation": {"minItems": 1, "maxItems": 20}},
+        {"name": "featured", "type": "switch", "title": "推荐"}
+      ],
+      "pages": {"sitePreset": "downloads-v1", "publicListFields": "title,summary,version,featured", "defaultSort": "update_time_desc"},
+      "capabilities": [
+        {"key": "content.category", "config": {"maxDepth": 8}},
+        {"key": "content.search"},
+        {"key": "content.media"}
+      ]
+    }
+  }
+]

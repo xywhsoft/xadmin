@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{$documentTitle}}</title>{{PACK_INDEX_HEAD}}
+<style>body{margin:0;background:#fcfaf6;color:#26221d;font:17px/1.65 system-ui,sans-serif}main{max-width:52rem;margin:auto;padding:3rem 1.5rem}h1,h2{line-height:1.2}h1{font-size:clamp(2.4rem,7vw,4.5rem)}a{color:#7a4024}article{border-top:1px solid #d9d1c6;padding-block:1rem}input,button{font:inherit}</style>
+</head><body><main data-site-preset="blog-v1"><h1>{{$title}}</h1>
+{{PACK_INDEX_BODY}}
+<form method="get">{{#if:categoryId}}<input type="hidden" name="categoryId" value="{{$categoryId}}">{{#end}}<label>搜索文章 <input name="q" value="{{$query}}"></label> <button>搜索</button></form>
+{{#foreach:data}}<article><h2><a href="{{CONTENT_DETAIL_PATH}}?id={{$id}}">{{$title}}</a></h2><p>{{$data.summary}}</p></article>{{#end}}
+<form method="get"><input type="hidden" name="q" value="{{$query}}">{{#if:categoryId}}<input type="hidden" name="categoryId" value="{{$categoryId}}">{{#end}}{{#if:previousPage}}<button name="page" value="{{$previousPage}}">上一页</button>{{#end}}{{#if:nextPage}}<button name="page" value="{{$nextPage}}">下一页</button>{{#end}}</form>
+</main></body></html>

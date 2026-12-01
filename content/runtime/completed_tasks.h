@@ -1,0 +1,142 @@
+#ifndef XADMIN_CONTENT_COMPLETED_TASKS_H
+#define XADMIN_CONTENT_COMPLETED_TASKS_H
+
+typedef struct ContentCompletedTasks {
+	sqlite3_stmt* insert;
+	sqlite3_stmt* list;
+	sqlite3_stmt* detail;
+} ContentCompletedTasks;
+
+static ContentCompletedTasks G_CompletedTasks;
+
+#define CONTENT_TASK_ROW "SELECT id,task_type,target_type,target_id,status,progress,payload_json,result_json," \
+	"error_message,retry_count,create_time,update_time,finish_time FROM content_background_task"
+
+static bool Content_StartCompletedTasks(sqlite3* db)
+{
+	return Core_Exec(db, "CREATE TABLE IF NOT EXISTS content_background_task("
+		"id INTEGER PRIMARY KEY AUTOINCREMENT,task_type TEXT NOT NULL DEFAULT '',target_type TEXT NOT NULL DEFAULT '',"
+		"target_id INTEGER NOT NULL DEFAULT 0,status INTEGER NOT NULL DEFAULT 0,progress INTEGER NOT NULL DEFAULT 0,"
+		"payload_json TEXT NOT NULL DEFAULT '{}',result_json TEXT NOT NULL DEFAULT '{}',error_message TEXT NOT NULL DEFAULT '',"
+		"retry_count INTEGER NOT NULL DEFAULT 0,create_time INTEGER NOT NULL DEFAULT 0,update_time INTEGER NOT NULL DEFAULT 0,"
+		"finish_time INTEGER NOT NULL DEFAULT 0);"
+		"CREATE INDEX IF NOT EXISTS idx_content_background_task_status ON content_background_task(task_type,status,update_time DESC);"
+		"CREATE INDEX IF NOT EXISTS idx_content_background_task_target ON content_background_task(target_type,target_id,update_time DESC);") &&
+		Core_Prepare(db, &G_CompletedTasks.insert, "INSERT INTO content_background_task("
+			"task_type,target_type,target_id,status,progress,payload_json,result_json,create_time,update_time,finish_time,error_message) "
+			"VALUES(?1,?2,?3,?7,?8,?4,?5,?6,?6,?6,?9)") &&
+		Core_Prepare(db, &G_CompletedTasks.list, CONTENT_TASK_ROW " WHERE (?1='' OR task_type=?1) "
+			"AND (?2='' OR target_type=?2) AND (?3=999 OR status=?3) ORDER BY update_time DESC,id DESC LIMIT ?4") &&
+		Core_Prepare(db, &G_CompletedTasks.detail, CONTENT_TASK_ROW " WHERE id=?1");
+}
+
+#undef CONTENT_TASK_ROW
+
+static void Content_StopCompletedTasks(void)
+{
+	sqlite3_finalize(G_CompletedTasks.insert);
+	sqlite3_finalize(G_CompletedTasks.list);
+	sqlite3_finalize(G_CompletedTasks.detail);
+	memset(&G_CompletedTasks, 0, sizeof(G_CompletedTasks));
+}
+
+int64 Content_RecordCompletedTask(const char* type, const char* target, int64 targetId,
+	const char* payload, const char* result)
+{
+	return Content_RecordTaskResult(type, target, targetId, payload, result, NULL);
+}
+
+int64 Content_RecordTaskResult(const char* type, const char* target, int64 targetId,
+	const char* payload, const char* result, const char* error)
+{
+	sqlite3_stmt* stmt = G_CompletedTasks.insert;
+	if (!stmt || !type || !*type || !target || !*target) return 0;
+	bool ok = sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, target, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 3, targetId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 4, payload ? payload : "{}", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, result ? result : "{}", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 6, xrtNow()) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 7, error ? -1 : 2) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 8, error ? 0 : 100) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 9, error ? error : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(G_Content.db) == 1;
+	int64 id = ok ? sqlite3_last_insert_rowid(G_Content.db) : 0;
+	Core_Reset(stmt);
+	return id;
+}
+
+static bool Content_TaskTime(xvalue* row, const char* key, int64 time)
+{
+	int64 unixMs;
+	return Core_SetDate(row, key, time > 0 && xrtTimeToUnixMs(time, &unixMs) && unixMs >= 0 && unixMs <= INT64_MAX / 1000 ? unixMs * 1000 : 0);
+}
+
+static bool Content_AppendTask(xvalue* rows, sqlite3_stmt* stmt)
+{
+	xvalue* row = ValueObject();
+	bool ok = row && Core_ReadInteger(row, "id", stmt, 0) && Core_ReadText(row, "taskType", stmt, 1) &&
+		Core_ReadText(row, "targetType", stmt, 2) && Core_ReadInteger(row, "targetId", stmt, 3) &&
+		Core_ReadInteger(row, "status", stmt, 4) && Core_ReadInteger(row, "progress", stmt, 5) &&
+		Core_ReadText(row, "payload", stmt, 6) && Core_ReadText(row, "result", stmt, 7) &&
+		Core_ReadText(row, "error", stmt, 8) && Core_ReadInteger(row, "retryCount", stmt, 9) &&
+		Content_TaskTime(row, "createTimeText", sqlite3_column_int64(stmt, 10)) &&
+		Content_TaskTime(row, "updateTimeText", sqlite3_column_int64(stmt, 11)) &&
+		Content_TaskTime(row, "finishTimeText", sqlite3_column_int64(stmt, 12)) && ValueArrayRef(rows, row);
+	xrtValueRelease(row);
+	return ok;
+}
+
+static void Content_TaskRead(XS_RequestObject req, XS_ResponseObject resp, bool detail)
+{
+	if (xsReqMethodID(req) != XHTTP_METHOD_GET && xsReqMethodID(req) != XHTTP_METHOD_HEAD) {
+		Core_Reply(resp, 405, Core_Result("method not allowed"));
+		return;
+	}
+	sqlite3_stmt* stmt = detail ? G_CompletedTasks.detail : G_CompletedTasks.list;
+	int64 limit = 500;
+	bool bound;
+	char type[96] = {0}, target[96] = {0};
+	if (detail) {
+		int64 id = Core_QueryInteger(req, "id", 0);
+		if (id <= 0) { Core_Reply(resp, 200, Core_Result("id is required")); return; }
+		bound = sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK;
+	} else {
+		xsReqQueryValue(req, "taskType", type, sizeof(type));
+		xsReqQueryValue(req, "targetType", target, sizeof(target));
+		limit = Core_QueryInteger(req, "limit", 500);
+		if (limit <= 0 || limit > 500) limit = 500;
+		bound = sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC) == SQLITE_OK &&
+			sqlite3_bind_text(stmt, 2, target, -1, SQLITE_STATIC) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 3, Core_QueryInteger(req, "status", 999)) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 4, limit) == SQLITE_OK;
+	}
+	xvalue* rows = ValueArray();
+	bool ok = bound && rows;
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) ok = Content_AppendTask(rows, stmt);
+	Core_Reset(stmt);
+	xvalue* reply = Core_Result(ok && rc == SQLITE_DONE ? NULL : "could not read tasks");
+	if (reply && ok && rc == SQLITE_DONE) {
+		ValueSetRef(reply, detail ? "rows" : "data", rows);
+		if (!detail) ValueSetInt(reply, "limit", limit);
+	}
+	xrtValueRelease(rows);
+	Core_Reply(resp, 200, reply);
+}
+
+static void Content_TaskList(XS_ServerObject server, XS_HostObject host, XS_RequestObject req,
+	XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)session;
+	Content_TaskRead(req, resp, false);
+}
+
+static void Content_TaskDetail(XS_ServerObject server, XS_HostObject host, XS_RequestObject req,
+	XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)session;
+	Content_TaskRead(req, resp, true);
+}
+
+#endif

@@ -38,7 +38,61 @@
   "symbols": "symbols.json",
   "patches": "patches.json",
   "contracts": "contracts.json",
+  "sourceFiles": ["compat/static_compat.c", "native/static_files.c"],
+  "includeFiles": ["compat/static_compat.h", "native/static_files.h"],
   "advisorMessage": "能力包 content.static：会写入静态化产物，请确认输出目录、清理策略和刷新触发条件。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/static/rule/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_static"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_static",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/static_pack.h"],
+    "sources": [
+      "native/static_pack.c", "native/static_rules.c", "native/static_jobs.c",
+      "native/static_publish.c", "native/static_artifact.c", "native/static_files.c",
+      "native/static_paths.c", "native/static_render.c", "native/static_markup.c", "native/static_legacy.c"
+    ],
+    "files": [
+      "native/static_internal.h", "native/static_publish.h", "native/static_artifact.h",
+      "native/static_files.h", "native/static_paths.h", "native/static_render.h", "native/static_legacy.h"
+    ],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [
+      {"file": "native/detail.html.tpl", "symbol": "StaticDefaultPage"},
+      {"file": "native/workbench.html.tpl", "symbol": "StaticWorkbench", "domSuffix": "Static"}
+    ],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/artifacts.sql"},
+      {"version": 3, "file": "native/legacy.sql"},
+      {"version": 4, "file": "native/compat_edits.sql"},
+      {"version": 5, "file": "native/retire_legacy.sql"}
+    ],
+    "configure": "StaticPack_Configure",
+    "start": "StaticPack_Start",
+    "ready": "StaticPack_Ready",
+    "stop": "StaticPack_Stop",
+    "afterWrite": "StaticPack_AfterWrite",
+    "afterCommit": "StaticPack_AfterCommit",
+    "sharedRouteRules": true,
+    "backgroundTasks": true,
+    "routes": [
+      {"scope": "admin", "path": "/static/rule/list", "handler": "StaticRules_List"},
+      {"scope": "admin", "path": "/static/rule/preview", "handler": "StaticRules_Preview"},
+      {"scope": "admin", "path": "/static/rule/save", "handler": "StaticRules_Save", "permission": "static.manage"},
+      {"scope": "admin", "path": "/static/rule/delete", "handler": "StaticRules_Delete", "permission": "static.manage"},
+      {"scope": "admin", "path": "/static/generate", "handler": "StaticPack_Generate"},
+      {"scope": "admin", "path": "/static/task/list", "handler": "StaticJobs_List"},
+      {"scope": "admin", "path": "/static/task/status", "handler": "StaticJobs_Detail"},
+      {"scope": "admin", "path": "/static/task/retry", "handler": "StaticJobs_Retry"},
+      {"scope": "admin", "path": "/static/task/retry-failed", "handler": "StaticJobs_RetryFailed"},
+      {"scope": "admin", "path": "/static/artifact/list", "handler": "StaticJobs_Artifacts"},
+      {"scope": "admin", "path": "/static/artifact/clean", "handler": "StaticJobs_Clean", "permission": "static.manage"},
+      {"scope": "admin", "path": "/static/clean", "handler": "StaticJobs_Clean", "permission": "static.manage"},
+      {"scope": "admin", "path": "/static/stats", "handler": "StaticJobs_Stats"},
+      {"scope": "public", "path": "/static/generate", "handler": "StaticPack_PublicGenerate"},
+      {"scope": "public", "path": "/static/preview", "handler": "StaticPack_PublicPreview"},
+      {"scope": "view", "path": "/pack/content_static", "handler": "StaticPack_Page"}
+    ]
+  }
 }

@@ -158,7 +158,8 @@ def main():
         manifest = target / 'plugin.json'
         original_manifest = manifest.read_bytes()
         entry = target / 'generated/main.c'
-        source = entry.read_bytes()
+        model_source = entry.parent / 'model.inc'
+        source = model_source.read_bytes()
         temporary_entry = entry.with_suffix('.old')
         entry.rename(temporary_entry)
         entry.mkdir()  # Block one staged file while allowing the manifest write.
@@ -172,10 +173,10 @@ def main():
         entry.write_bytes(b'#error deliberate compile failure\n')
         admin('POST', '/admin/plugin/reload', {'name': model}, result=False)
         assert applied() == 1 and request(port, 'GET', public_list)[0] == 200
-        start = b'int Managed_OnStart(XAdminPluginHandle handle)'
+        start = b'static int Content_OnStart(XAdminPluginHandle handle)'
         assert start in next_source
-        broken = next_source.replace(start, b'int FailedCandidateOriginalStart(XAdminPluginHandle handle)', 1)
-        marker = b'int FailedCandidateOriginalStart(XAdminPluginHandle handle)'
+        marker = b'static int FailedCandidateOriginalStart(XAdminPluginHandle handle)'
+        broken = next_source.replace(start, marker, 1)
         broken = broken.replace(marker, start + b' { (void)handle; return -1; }\n' + marker, 1)
         entry.write_bytes(broken)
         admin('POST', '/admin/plugin/reload', {'name': model}, result=False)
@@ -183,7 +184,7 @@ def main():
         entry.write_bytes(next_source)
         admin('POST', '/admin/plugin/reload', {'name': model})
         assert applied() == 2 and request(port, 'GET', public_list)[0] == 200
-        assert source != next_source
+        assert source != model_source.read_bytes()
         print('PASS unique CMS target, atomic generation and compile/start reload recovery')
 
         sql("CREATE TRIGGER reject_upload BEFORE INSERT ON attachment BEGIN SELECT RAISE(ABORT,'test'); END")

@@ -18,5 +18,41 @@
   },
   "advisorMessage": "能力包 content.category：会注册栏目路由、菜单和编辑字段，请确认该内容模型确实需要栏目树。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/category/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/categories"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/categories",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "categoryProvider": true,
+    "headers": ["native/category.h"],
+    "sources": ["native/category.c", "native/category_tree.c"],
+    "files": ["native/category_internal.h"],
+    "embed": [{"file": "native/category.html.tpl", "symbol": "CategoryPage", "domSuffix": "Categories"}],
+    "index": {
+      "data": "Category_IndexData",
+      "head": "native/index_head.html.tpl",
+      "body": "native/index_body.html.tpl"
+    },
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/category_indexes.sql"}
+    ],
+    "configure": "Category_Configure",
+    "start": "Category_Start",
+    "stop": "Category_Stop",
+    "beforeWrite": "Category_BeforeWrite",
+    "afterWrite": "Category_AfterWrite",
+    "routes": [
+      {"scope": "public", "path": "/category/list", "handler": "Category_PublicList"},
+      {"scope": "public", "path": "/category/detail", "handler": "Category_PublicDetail"},
+      {"scope": "public", "path": "/category/contents", "handler": "Category_Contents"},
+      {"scope": "admin", "path": "/category/list", "handler": "Category_AdminList"},
+      {"scope": "admin", "path": "/category/tree", "handler": "Category_AdminList"},
+      {"scope": "admin", "path": "/category/get", "handler": "Category_AdminGet"},
+      {"scope": "admin", "path": "/category/save", "handler": "Category_Save"},
+      {"scope": "admin", "path": "/category/delete", "handler": "Category_Delete"},
+      {"scope": "admin", "path": "/category/sort", "handler": "Category_Sort"},
+      {"scope": "admin", "path": "/category/bind/status", "handler": "Category_BindStatus"},
+      {"scope": "admin", "path": "/category/bind/backfill", "handler": "Category_BindBackfill"}
+    ]
+  }
 }

@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#ifdef XADMIN_CAP_CONTENT_STATIC
+#include "static_compat.h"
+#endif
 
 /* v1 兼容封装（v3 原生等价） */
 static str Managed_CopyStrN(const char* s, size_t n)
@@ -175,6 +178,9 @@ typedef struct {
 static XAdminPluginHandle G_Handle = NULL;
 static const char* G_RootPath = NULL;
 static const char* G_PrivateDbPath = NULL;
+#ifdef XADMIN_CAP_CONTENT_STATIC
+static const char* G_PluginDataPath = NULL;
+#endif
 static ManagedConfigState G_Config = {
 	20
 };
@@ -279,6 +285,10 @@ XADMIN_EXPORT void XAdmin_PluginSetGlobalData(int idx, void* ptr)
 		G_RootPath = (const char*)ptr;
 	} else if ( idx == XADMIN_GLOBAL_PLUGIN_PRIVATE_DB_PATH ) {
 		G_PrivateDbPath = (const char*)ptr;
+#ifdef XADMIN_CAP_CONTENT_STATIC
+	} else if ( idx == XADMIN_GLOBAL_PLUGIN_DATA_PATH ) {
+		G_PluginDataPath = (const char*)ptr;
+#endif
 	}
 }
 
@@ -2480,8 +2490,7 @@ void Managed_CoerceFieldValue(xvalue* tblData, xvalue* tblField)
 	if ( strcmp(sType, "text") == 0 ) {
 		if ( xrtValueType(objValue) != XVALUE_STRING ) {
 			str sText = Managed_ValueToTextDup(objValue);
-			ValueSetOwnedText(tblData, sName, sText ? sText : (str)"");
-			if ( sText ) xrtFree(sText);
+			ValueSetOwnedText(tblData, sName, sText);
 		}
 		return;
 	}
@@ -9902,6 +9911,12 @@ void Managed_RequestStaticPreviewPublic(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "static ability pack is not enabled");
 		return;
 	}
+#ifdef XADMIN_CAP_CONTENT_STATIC
+	if (!StaticCompat_CanPreview(iTargetId)) {
+		Managed_SendJsonValue(objResp, Managed_CreateResult(true, "ok"));
+		return;
+	}
+#endif
 	if ( !Managed_OpenDb(&pDb) ) {
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
@@ -26387,6 +26402,40 @@ int Managed_OnLoad(XAdminPluginHandle* out_handle)
 	return 0;
 }
 
+{{CONTENT_LEGACY_PAYLOAD_BRIDGE}}
+
+static bool Managed_MigrateNativePayload(void)
+{
+	sqlite3* db = NULL;
+	sqlite3_stmt* state = NULL;
+	if (!Managed_OpenDb(&db)) return false;
+	bool ok = sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_core_state'",
+		-1, &state, NULL) == SQLITE_OK;
+	int rc = ok ? sqlite3_step(state) : SQLITE_ERROR;
+	sqlite3_finalize(state);
+	if (rc == SQLITE_DONE) { sqlite3_close(db); return true; }
+	ok = rc == SQLITE_ROW && Managed_ExecSql(db, "BEGIN IMMEDIATE");
+	state = NULL;
+	ok = ok && sqlite3_prepare_v2(db, "SELECT native_active FROM content_core_state", -1, &state, NULL) == SQLITE_OK &&
+		sqlite3_step(state) == SQLITE_ROW;
+	bool sync = ok && sqlite3_column_int(state, 0) != 0;
+	sqlite3_finalize(state);
+	if (sync) {
+		for (size_t i = 0; ok && CONTENT_LEGACY_PAYLOAD_SQL[i]; i++)
+			ok = Managed_ExecSql(db, CONTENT_LEGACY_PAYLOAD_SQL[i]);
+		if (ok && Managed_AbilityPackMounted("content.slug")) {
+			if (CONTENT_LEGACY_DEFAULT_SLUG && Managed_TableColumnExists(db, "content_item", "f_slug"))
+				ok = Managed_ExecSql(db, "UPDATE content_item SET payload_json=json_set(payload_json,'$.slug',f_slug)");
+			ok = ok && Managed_ExecSql(db, CONTENT_LEGACY_SLUG_SQL);
+		}
+		ok = ok && Managed_ExecSql(db, "UPDATE content_core_state SET native_active=0");
+	}
+	ok = ok && Managed_ExecSql(db, "COMMIT");
+	if (!ok) Managed_ExecSql(db, "ROLLBACK");
+	sqlite3_close(db);
+	return ok;
+}
+
 int Managed_OnStart(XAdminPluginHandle handle)
 {
 	XAdminRouteDecl route;
@@ -26430,11 +26479,15 @@ int Managed_OnStart(XAdminPluginHandle handle)
 	bool bTaskPack = bStaticPack || bSitemapPack || bImportExportPack || bSearchPack || bFormPack || bAuditLogPack;
 
 	Managed_LinkDeclaredCapabilitySources();
-	if ( !Managed_EnsureSchema() ) {
+	if ( !Managed_EnsureSchema() || !Managed_MigrateNativePayload() ) {
 		printf("        [ManagedPlugin] start failed during schema ensure: xid={{PLUGIN_XID}}\n");
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		return -1;
 	}
+#ifdef XADMIN_CAP_CONTENT_STATIC
+	if (bStaticPack && !StaticCompat_Start(handle, G_PrivateDbPath, G_PluginDataPath,
+			MANAGED_STATIC_URL_PREFIX, Managed_PublicStatusThreshold(tblSpec))) goto failed;
+#endif
 
 {{ABILITY_PACK_AUTH_REGISTRATIONS}}
 
@@ -28873,6 +28926,9 @@ int Managed_OnConfigChanged(XAdminPluginHandle handle, xvalue* new_cfg)
 void Managed_OnStop(XAdminPluginHandle handle)
 {
 	(void)handle;
+#ifdef XADMIN_CAP_CONTENT_STATIC
+	StaticCompat_Stop();
+#endif
 }
 
 void Managed_OnUnload(XAdminPluginHandle handle)

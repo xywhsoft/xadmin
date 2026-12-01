@@ -1,0 +1,87 @@
+<section id="content-audit-{{$xid}}" class="layui-card" data-xid="{{$xid}}">
+  <h2 class="layui-card-header">操作审计</h2>
+  <div class="layui-card-body">
+    <form data-filter>
+      <label>对象类型 <input name="targetType" placeholder="content"></label>
+      <label>操作 <input name="action" placeholder="content.update"></label>
+      <label>对象 ID <input name="targetId" type="number" min="1"></label>
+      <button class="layui-btn layui-btn-sm" type="submit">查询</button>
+      <button class="layui-btn layui-btn-sm" type="button" data-stats>统计</button>
+    </form>
+    <table class="layui-table">
+      <thead><tr><th>时间</th><th>对象</th><th>操作</th><th>操作者</th><th>摘要</th><th>详情</th></tr></thead>
+      <tbody data-rows></tbody>
+    </table>
+    <form data-cleanup>
+      <label>保留天数 <input name="keepDays" type="number" min="1" placeholder="使用包设置"></label>
+      <label>本次最多删除 <input name="limit" type="number" min="1" placeholder="使用包设置"></label>
+      <button class="layui-btn layui-btn-sm" type="submit">清理过期日志</button>
+    </form>
+    <p data-status role="status"></p>
+    <pre data-output hidden></pre>
+  </div>
+</section>
+<script>
+(function () {
+  const page = document.getElementById('content-audit-{{$xid}}');
+  if (!page) return;
+  const api = '/admin/api/plugin/' + encodeURIComponent(page.dataset.xid) + '/audit-log/';
+  const rows = page.querySelector('[data-rows]');
+  const status = page.querySelector('[data-status]');
+  const output = page.querySelector('[data-output]');
+  const filter = page.querySelector('[data-filter]');
+
+  async function request(path, options) {
+    const reply = await fetch(api + path, options);
+    const body = await reply.json();
+    if (!reply.ok || !body.result) throw new Error(body.message || '请求失败');
+    return body;
+  }
+
+  async function load() {
+    const query = new URLSearchParams(new FormData(filter));
+    const body = await request('list?' + query);
+    rows.replaceChildren();
+    for (const item of body.data) {
+      const row = rows.insertRow();
+      for (const value of [item.createTimeText, item.targetType + ' #' + item.targetId,
+                          item.action, item.operatorType + ' #' + item.operatorId, item.summary]) {
+        row.insertCell().textContent = value;
+      }
+      const detail = document.createElement('button');
+      detail.type = 'button';
+      detail.textContent = '查看';
+      detail.onclick = () => run(async () => show((await request('detail?id=' + item.id)).data));
+      row.insertCell().append(detail);
+    }
+    status.textContent = body.data.length ? '显示 ' + body.data.length + ' 条日志' : '没有符合条件的日志';
+  }
+
+  function show(data) {
+    output.textContent = JSON.stringify(data, null, 2);
+    output.hidden = false;
+  }
+
+  async function run(action) {
+    try { await action(); }
+    catch (error) { status.textContent = error.message; }
+  }
+
+  filter.onsubmit = (event) => { event.preventDefault(); run(load); };
+  page.querySelector('[data-stats]').onclick = () => run(async () => show((await request('stats')).data));
+  page.querySelector('[data-cleanup]').onsubmit = (event) => {
+    event.preventDefault();
+    if (!window.confirm('清理超出保留期限的审计日志？')) return;
+    const form = new FormData(event.currentTarget);
+    run(async () => {
+      const body = await request('cleanup', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({keepDays: Number(form.get('keepDays')), limit: Number(form.get('limit'))})
+      });
+      await load();
+      show(body);
+    });
+  };
+  run(load);
+})();
+</script>

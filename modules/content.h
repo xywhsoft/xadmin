@@ -490,6 +490,12 @@ static bool Content_IsValidXid(const char* xid)
 	return Content_SpecIsValidIdent(xid, true);
 }
 
+static const char* Content_FieldStorageKey(xvalue* field)
+{
+	const char* key = ValueText(ValueGet(field, "storage"), "key");
+	return key && *key ? key : ValueText(field, "name");
+}
+
 static bool Content_TargetAvailable(const char* xid, const char* pluginXid)
 {
 	sqlite3_stmt* stmt = NULL;
@@ -542,11 +548,26 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 				if (error) *error = xrtFormat("fields[%u].name: invalid field name", i);
 				return false;
 			}
+			xvalue* storageKey = ValueGet(ValueGet(field, "storage"), "key");
+			if (storageKey && !Content_SpecIsValidIdent(ValueTextOf(storageKey), false)) {
+				if (error) *error = xrtFormat("fields[%u].storage.key: invalid storage key", i);
+				return false;
+			}
+			xvalue* visibility = ValueGet(field, "public");
+			if (visibility && xrtValueType(visibility) != XVALUE_BOOL) {
+				if (error) *error = xrtFormat("fields[%u].public: expected a boolean", i);
+				return false;
+			}
 			for (j = i + 1; j < ValueCount(fields); j++) {
 				xvalue* other = xrtValueArrayGet(fields, j);
 				str otherName = (other && xrtValueType(other) == XVALUE_OBJECT) ? ValueText(other, "name") : NULL;
 				if (otherName && !strcmp(name, otherName)) {
 					if (error) *error = xrtFormat("fields[%u].name: duplicate field name '%s'", j, name);
+					return false;
+				}
+				if (otherName && xrtStrCaseEqual(xrtStrView(Content_FieldStorageKey(field)),
+					xrtStrView(Content_FieldStorageKey(other)))) {
+					if (error) *error = xrtFormat("fields[%u].storage.key: duplicate SQLite column key", j);
 					return false;
 				}
 			}
@@ -601,6 +622,11 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 		return false;
 	}
 	if (pages) {
+		const char* preset = ValueText(pages, "sitePreset");
+		if (preset && *preset && strcmp(preset, "blog-v1") && strcmp(preset, "downloads-v1")) {
+			if (error) *error = xrtStrDup("pages.sitePreset: unknown site preset");
+			return false;
+		}
 		xvalue* displayGroups = ValueGet(pages, "displayGroups");
 		xvalue* fieldGroups = ValueGet(pages, "fieldGroups");
 		if (displayGroups && xrtValueType(displayGroups) != XVALUE_ARRAY) {
@@ -1096,6 +1122,39 @@ static void Content_AppendCapabilityAdvisorItems(xvalue* items, xvalue* capabili
 	}
 }
 
+static bool ContentCore_ArrayType(const char* type)
+{
+	return type && (!strcmp(type, "images") || !strcmp(type, "files") || !strcmp(type, "checklist"));
+}
+
+static const char* ContentCore_FieldIssue(const xvalue* field)
+{
+	const xvalue* rules = ValueGet(field, "validation");
+	if (!rules || xrtValueType(rules) == XVALUE_NULL) return NULL;
+	if (xrtValueType(rules) != XVALUE_OBJECT) return "validation must be an object";
+	for (size_t i = 0; i < ValueCount(rules); i++) {
+		xstrview key;
+		const xvalue* rule = xrtValueObjectAt(rules, i, &key);
+		if (xrtStrEqual(key, XRT_STR_LITERAL("pattern"))) {
+			xstrview text;
+			if (!xrtValueGetString(rule, &text) || !text.Size || text.Size > 4096 || memchr(text.Data, 0, text.Size))
+				return "validation.pattern must be nonempty text";
+			xregex* regex = xrtRegexCompile(text);
+			if (!regex) return "validation.pattern is invalid";
+			xrtRegexRelease(regex);
+		} else if (xrtStrEqual(key, XRT_STR_LITERAL("min")) || xrtStrEqual(key, XRT_STR_LITERAL("max"))) {
+			double real;
+			int64 integer;
+			if (!xrtValueGetFloat(rule, &real) && !xrtValueGetInt(rule, &integer)) return "validation.min/max must be numeric";
+		} else if (xrtStrEqual(key, XRT_STR_LITERAL("minLength")) || xrtStrEqual(key, XRT_STR_LITERAL("maxLength")) ||
+			xrtStrEqual(key, XRT_STR_LITERAL("minItems")) || xrtStrEqual(key, XRT_STR_LITERAL("maxItems"))) {
+			int64 number;
+			if (!xrtValueGetInt(rule, &number) || number < 0 || number > 1073741824) return "validation size must be a nonnegative integer";
+		} else return "validation contains an unsupported rule";
+	}
+	return NULL;
+}
+
 static xvalue* Content_BuildAdvisor(xvalue* spec)
 {
 	xvalue* ret = ValueObject();
@@ -1103,6 +1162,7 @@ static xvalue* Content_BuildAdvisor(xvalue* spec)
 	xvalue* fields = NULL; xvalue* pages = NULL; xvalue* capabilities = NULL;
 	str xid = NULL, title = NULL;
 	int errorCount = 0;
+	bool legacyFields = false, privateFields = false;
 	if (spec && xrtValueType(spec) == XVALUE_OBJECT) {
 		xid = ValueText(spec, "xid");
 		title = ValueText(spec, "title");
@@ -1131,6 +1191,14 @@ static xvalue* Content_BuildAdvisor(xvalue* spec)
 				errorCount++;
 				continue;
 			}
+			const char* issue = ContentCore_FieldIssue(field);
+			if (issue) {
+				legacyFields = true;
+				char* message = xrtFormat("字段 %s 需要兼容引擎：%s", name, issue);
+				ValueArrayOwn(items, Content_CreateAdvisorItem("warning", message, name));
+				xrtFree(message);
+			}
+			privateFields |= ValueHas(field, "public") && !ValueBool(field, "public");
 			for (j = i + 1; j < ValueCount(fields); j++) {
 				xvalue* other = xrtValueArrayGet(fields, j);
 				str otherName = (other && xrtValueType(other) == XVALUE_OBJECT) ? ValueText(other, "name") : NULL;
@@ -1140,6 +1208,10 @@ static xvalue* Content_BuildAdvisor(xvalue* spec)
 				}
 			}
 		}
+	}
+	if (legacyFields && privateFields) {
+		ValueArrayOwn(items, Content_CreateAdvisorItem("error", "模型包含私有字段，必须使用原生引擎", "fields"));
+		errorCount++;
 	}
 	if (fields && xrtValueType(fields) == XVALUE_ARRAY) {
 		char* message = xrtFormat("字段：%u 个字段会生成到 payload 和后台视图中", (unsigned)ValueCount(fields));

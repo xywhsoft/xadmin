@@ -1,0 +1,118 @@
+"""Upgrade a populated audit-enabled site and exercise the native audit package."""
+
+from contextlib import closing
+import json
+import sqlite3
+
+from mainline_recovery_e2e import server, spare_port
+from smoke import CONTENT_COMPAT_PACK, PASSWORD, USER, client_hash, fixture, request
+
+
+def main():
+    port = spare_port()
+    site = fixture(port, legacy_static_pack=True)
+    xid = 'qa.native_audit'
+    package = site / 'plugin' / xid
+    database = site / 'db/plugin' / xid / 'plugin.db'
+    api = f'/admin/api/plugin/{xid}'
+    audit = api + '/audit-log'
+    model = {
+        'xid': xid, 'title': 'Audit migration',
+        'fields': [{'name': 'title', 'type': 'text'}, {'name': 'score', 'type': 'integer'}],
+        'capabilities': [{'key': CONTENT_COMPAT_PACK},
+                         {'key': 'content.audit-log', 'config': {'maxListRows': 50, 'maxCleanupRows': 100}}],
+    }
+    log = site / 'mainline-recovery.log'
+
+    try:
+        with server(site, port):
+            _, headers, _ = request(port, 'POST', '/admin/login', {
+                'username': USER, 'password': client_hash(USER, PASSWORD)})
+            cookie = headers['Set-Cookie'].split(';')[0]
+
+            def call(method, path, body=None, success=True):
+                status, _, raw = request(port, method, path, body, cookie)
+                data = json.loads(raw)
+                assert status == 200 and data['result'] is success, (path, status, data)
+                return data
+
+            def build(expected):
+                call('POST', '/admin/content/save', model)
+                call('POST', '/admin/content/generate', {'xid': xid})
+                manifest = json.loads((package / 'plugin.json').read_bytes())
+                assert manifest['runtime']['contentEngine'] == expected
+                return manifest
+
+            build('managed-compat')
+            call('POST', '/admin/plugin/enable', {'name': xid})
+            old = call('POST', api + '/save', {'data': {'title': 'Legacy record', 'score': 2}})['id']
+            legacy_row = call('GET', audit + '/list?action=content.create')['data'][0]
+            assert legacy_row['targetId'] == old and legacy_row['summary'] == 'Legacy record'
+
+            model['capabilities'].pop(0)
+            manifest = build('native-core')
+            sources = manifest['build']['sources']
+            assert 'generated/packs/content.audit-log/native/audit_log.c' in sources
+            generated = (package / 'generated/main.c').read_text(encoding='utf-8')
+            assert '#include "packs/content.audit-log/native/audit_log.h"' in generated
+            assert 'INSERT INTO content_audit_log' not in generated
+            call('POST', '/admin/plugin/reload', {'name': xid})
+
+            preserved = call('GET', audit + f'/detail?id={legacy_row["id"]}')['data']
+            assert preserved['targetId'] == old and preserved['detail']['score'] == 2
+            page = f'/admin/view/plugin/{xid}/pack/content_audit_log'
+            status, _, view = request(port, 'GET', page, cookie=cookie)
+            assert status == 200 and f'data-xid="{xid}"'.encode() in view
+            denied, _, unauthenticated = request(port, 'GET', audit + '/list')
+            assert denied in (301, 302, 303, 401, 403, 404) and b'Legacy record' not in unauthenticated
+
+            new = call('POST', api + '/save', {'isDraft': True, 'data': {'title': 'Native record', 'score': 4}})['id']
+            call('POST', api + '/save', {'id': new, 'data': {'title': 'Native revised', 'score': 8}})
+            updated = call('GET', audit + f'/list?action=content.update&targetId={new}&limit=999')['data']
+            assert len(updated) == 1 and updated[0]['operatorType'] == 'admin' and updated[0]['ip']
+            response = call('GET', audit + f'/detail?id={updated[0]["id"]}')['data']
+            fields = {change['field']: change for change in response['detail']}
+            assert fields['score']['beforeValue'] == 4 and fields['score']['afterValue'] == 8
+            assert fields['title']['before'] == 'Native record' and fields['title']['after'] == 'Native revised'
+            assert call('GET', audit + f'/list?action=content.publish&targetId={new}')['data']
+            call('POST', api + '/delete', {'id': new})
+            assert call('GET', audit + f'/list?action=content.delete&targetId={new}')['data']
+            stats = call('GET', audit + '/stats')['data']
+            assert stats['statLimit'] == 50 and stats['totalCount'] == 5 and stats['operatorCount'] == 1
+            assert {'content.create', 'content.update', 'content.delete', 'content.publish'} == {
+                row['action'] for row in stats['actionStats']}
+
+            with closing(sqlite3.connect(database)) as db:
+                with db:
+                    db.execute("CREATE TRIGGER reject_audit BEFORE INSERT ON content_audit_log BEGIN SELECT RAISE(ABORT,'test'); END")
+                call('POST', api + '/save', {'data': {'title': 'Must roll back'}}, success=False)
+                assert db.execute("SELECT count(*) FROM content_item WHERE title='Must roll back'").fetchone()[0] == 0
+                with db:
+                    db.execute('DROP TRIGGER reject_audit')
+                    db.execute("INSERT INTO content_audit_log(action,create_time) VALUES('old',1)")
+                    db.execute("CREATE TRIGGER reject_task BEFORE INSERT ON content_background_task BEGIN SELECT RAISE(ABORT,'test'); END")
+                call('POST', audit + '/cleanup', {'beforeTime': 2, 'limit': 1}, success=False)
+                assert db.execute("SELECT count(*) FROM content_audit_log WHERE action='old'").fetchone()[0] == 1
+                with db:
+                    db.execute('DROP TRIGGER reject_task')
+
+            cleaned = call('POST', audit + '/cleanup', {'beforeTime': 2, 'limit': 1})
+            assert cleaned['deletedCount'] == 1 and cleaned['queued'] and cleaned['backgroundTaskId'] > 0
+            tasks = call('GET', api + '/task/list?taskType=content.audit.cleanup&status=2')['data']
+            assert len(tasks) == 1 and tasks[0]['id'] == cleaned['backgroundTaskId']
+            task = call('GET', api + f'/task/detail?id={tasks[0]["id"]}')['rows'][0]
+            assert json.loads(task['result']) == {'deleted': 1, 'beforeTime': 2, 'limit': 1}
+            status, _, dashboard = request(port, 'GET', f'/admin/view/plugin/{xid}/tasks', cookie=cookie)
+            assert status == 200 and b'data-filters' in dashboard and b'/task/' in dashboard
+            assert call('GET', audit + '/list?action=audit.cleanup')['data'][0]['targetType'] == 'audit_log'
+
+            call('POST', '/admin/plugin/reload', {'name': xid})
+            assert call('GET', audit + f'/detail?id={legacy_row["id"]}')['data']['summary'] == 'Legacy record'
+    except Exception:
+        print(log.read_text(encoding='utf-8', errors='replace')[-8500:])
+        raise
+    print('PASS imported audit history, native write snapshots, admin APIs and atomic cleanup')
+
+
+if __name__ == '__main__':
+    main()

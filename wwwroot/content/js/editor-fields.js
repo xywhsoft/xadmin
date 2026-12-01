@@ -205,6 +205,7 @@ function commitFieldForm() {
 	syncOptionText();
 	try {
 	var data = formData('content_field_form');
+	var previous = contentState.fields[contentState.selectedField] || {};
 	var componentType = data.type || 'text';
 	var storageType = data.storageType || defaultStorageType(componentType);
 	var componentProps = parseJsonField(data.componentPropsJson, {}, '组件属性 JSON 必须是合法对象');
@@ -226,7 +227,7 @@ function commitFieldForm() {
 		name: data.name,
 		title: data.title,
 		type: componentType,
-		storage: {type: storageType},
+		storage: Object.assign({}, previous.storage, {type: storageType}),
 		component: {type: componentType},
 		defaultValue: defaultValue,
 		options: data.options,
@@ -244,6 +245,10 @@ function commitFieldForm() {
 		searchable: !!data.searchable,
 		description: data.description
 	};
+	if (!field.storage.key && previous.name && previous.name !== field.name) field.storage.key = previous.name;
+	if (typeof previous.public === 'boolean') field.public = previous.public;
+	if (previous.validation) field.validation = previous.validation;
+	if (previous.sortIndex && field.sortable) field.sortIndex = true;
 	componentProps = cleanProps(componentProps);
 	if (Object.keys(componentProps).length) field.component.props = componentProps;
 	if (optionList) {

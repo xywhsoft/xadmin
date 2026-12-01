@@ -17,6 +17,12 @@
           "value": true
         },
         {
+          "name": "backgroundPublish",
+          "type": "switch",
+          "label": "后台执行自动生成",
+          "value": false
+        },
+        {
           "name": "autoClean",
           "type": "switch",
           "label": "删除后自动清理",

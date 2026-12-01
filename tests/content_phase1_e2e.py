@@ -10,7 +10,7 @@ spec.loader.exec_module(smoke)
 
 ROOT = smoke.ROOT
 PORT = 18246
-target = smoke.fixture(PORT)
+target = smoke.fixture(PORT, legacy_static_pack=True)
 proc = subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
                         stdout=open(target / 'server.log', 'ab'), stderr=subprocess.STDOUT,
                         creationflags=subprocess.CREATE_NO_WINDOW)
@@ -144,6 +144,10 @@ try:
     check('editor page 200', st == 200, 'status=%d' % st)
     st, _, body = smoke.request(PORT, 'GET', '/admin/view/content/packs', cookie=cookie)
     check('packs page 200', st == 200, 'status=%d' % st)
+    # The baking assertions below still exercise the compatibility generator.
+    compat = dict(spec3, capabilities=[*spec3['capabilities'], {'key': smoke.CONTENT_COMPAT_PACK}])
+    st, _, body = smoke.request(PORT, 'POST', '/admin/content/save', compat, cookie=cookie)
+    assert st == 200 and json.loads(body)['result'], body
     st, _, body = smoke.request(PORT, 'POST', '/admin/content/generate', {'xid': 'demo.article'}, cookie=cookie)
     r = json.loads(body)
     check('generate succeeds (phase 2 wired)', r.get('result') is True and r.get('data', {}).get('generated') is True, body[:200])
@@ -163,7 +167,7 @@ try:
     check('R3 helpers emitted', 'Managed_BakedSeoTemplateText(const char* sKey)' in gen_main, 'seo value table missing')
     check('R2 baked field table', 'Managed_BakedField MANAGED_BAKED_FIELDS[]' in gen_main
           and 'Managed_ApplyMissingBakedFieldDefault' in gen_main, 'static field table missing')
-    check('R1 typed columns ddl', 'ADD COLUMN f_body' in gen_main
+    check('R1 typed columns ddl', r'ADD COLUMN \"f_body\"' in gen_main
           and 'json_extract(payload_json' in gen_main, 'field column DDL missing')
     check('R1 dual-write binds', 'Managed_BindFieldColumns(stmt, 8, tblData)' in gen_main, 'column binds missing')
 

@@ -65,7 +65,10 @@ static char* Content_SanitizeSqlIdent(const char* text, const char* fallback)
 static char* Content_TemplatePath(const char* name)
 {
 	if (!AppPath || !name || !name[0]) return NULL;
-	return xrtPathJoin(xrtPathJoin(xrtPathJoin(AppPath, "content"), "templates"), name);
+	char* directory = xrtPathJoin(AppPath, "content/templates");
+	char* path = directory ? xrtPathJoin(directory, name) : NULL;
+	xrtFree(directory);
+	return path;
 }
 
 /* 读模板 + 去 UTF-8 BOM；失败返回 NULL（v1 Content_LoadGeneratorTemplate 同语义） */
@@ -138,7 +141,7 @@ static char* Content_TemplateSet(char* template, const char* needle, const char*
 	return next;
 }
 
-static char* Content_StringifyJson(xvalue* value, bool pretty)
+static char* Content_StringifyJson(const xvalue* value, bool pretty)
 {
 	size_t size = 0;
 	return value ? xrtJsonStringify(value, pretty, &size) : NULL;
@@ -1204,8 +1207,7 @@ static void Content_ApplyR2Baking(char** pTemplate, xvalue* spec)
 			"\tif (strcmp(sType, \"text\") == 0) {\n"
 			"\t\tif (xrtValueType(objValue) != XVALUE_STRING) {\n"
 			"\t\t\tstr sText = Managed_ValueToTextDup(objValue);\n"
-			"\t\t\tValueSetOwnedText(tblData, fld->name, sText ? sText : (str)\"\");\n"
-			"\t\t\tif (sText) xrtFree(sText);\n"
+			"\t\t\tValueSetOwnedText(tblData, fld->name, sText);\n"
 			"\t\t}\n"
 			"\t\treturn;\n"
 			"\t}\n"
@@ -1565,27 +1567,27 @@ static void Content_ApplyR1Baking(char** pTemplate, xvalue* spec)
 			xvalue* f = xrtValueArrayGet(fields, i);
 			str name = f ? ValueText(f, "name") : NULL;
 			xvalue* storage = f ? ValueGet(f, "storage") : NULL;
-			str st = storage ? ValueText(storage, "type") : (f ? ValueText(f, "type") : NULL);
+			str st = ValueText(storage, "type");
 			str sNorm;
 			char col[160];
-			char block[640];
+			char block[1440];
 			if (!name || !name[0]) continue;
 			if (sRoleTitle && strcmp(sRoleTitle, name) == 0) continue;
 			if (sRoleStatus && strcmp(sRoleStatus, name) == 0) continue;
-			sNorm = Content_R2NormalizeStorage(st);
-			snprintf(col, sizeof(col), "f_%s", name);
+			sNorm = Content_R2NormalizeStorage(Content_TextOr(st, ValueText(f, "type")));
+			snprintf(col, sizeof(col), "f_%s", Content_FieldStorageKey(f));
 			snprintf(block, sizeof(block),
 				"\tif ( bOK && !Managed_TableColumnExists(pDb, \"content_item\", \"%s\") ) {\n"
-				"\t\tbOK = Managed_ExecSql(pDb, \"ALTER TABLE content_item ADD COLUMN %s %s\");\n"
-				"\t\tif ( bOK ) bOK = Managed_ExecSql(pDb, \"UPDATE content_item SET %s = json_extract(payload_json, '$.%s') WHERE %s IS NULL AND json_extract(payload_json, '$.%s') IS NOT NULL\");\n"
+				"\t\tbOK = Managed_ExecSql(pDb, \"ALTER TABLE content_item ADD COLUMN \\\"%s\\\" %s\");\n"
+				"\t\tif ( bOK ) bOK = Managed_ExecSql(pDb, \"UPDATE content_item SET \\\"%s\\\" = json_extract(payload_json, '$.\\\"%s\\\"') WHERE \\\"%s\\\" IS NULL AND CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.\\\"%s\\\"') END IS NOT NULL\");\n"
 				"\t}\n",
 				col, col, Content_R1ColumnType(sNorm), col, name, col, name);
 			xrtBufferAppend(ddl, (xbytesview){(cbytes)block, strlen(block)});
 			{
 				char seg[160];
-				snprintf(seg, sizeof(seg), ",%s=?", col);
+				snprintf(seg, sizeof(seg), ",\\\"%s\\\"=?", col);
 				xrtBufferAppend(sets, (xbytesview){(cbytes)seg, strlen(seg)});
-				snprintf(seg, sizeof(seg), ",%s", col);
+				snprintf(seg, sizeof(seg), ",\\\"%s\\\"", col);
 				xrtBufferAppend(cols, (xbytesview){(cbytes)seg, strlen(seg)});
 				snprintf(seg, sizeof(seg), ",?");
 				xrtBufferAppend(vals, (xbytesview){(cbytes)seg, 2});
@@ -1617,7 +1619,7 @@ static void Content_ApplyR1Baking(char** pTemplate, xvalue* spec)
 			if (!name || !name[0]) continue;
 			if (sRoleTitle && strcmp(sRoleTitle, name) == 0) continue;
 			if (sRoleStatus && strcmp(sRoleStatus, name) == 0) continue;
-			snprintf(seg, sizeof(seg), ",f_%s", name);
+			snprintf(seg, sizeof(seg), ",\\\"f_%s\\\"", Content_FieldStorageKey(f));
 			if (selc) xrtBufferAppend(selc, (xbytesview){(cbytes)seg, strlen(seg)});
 			nColumnar++;
 		}
@@ -1910,21 +1912,23 @@ static char* Content_BuildManagedEditorHtml(const char* pluginXid, xvalue* spec)
 	return template;
 }
 
-static char* Content_BuildManagedCategoryHtml(const char* pluginXid)
+static char* Content_FillPluginPageTokens(char* page, const char* pluginXid, const char* suffix)
 {
-	char* template = Content_LoadGeneratorTemplate("managed_category.html.tpl");
+	if (!page) return NULL;
 	char* domIdBase = Content_BuildPluginDomIdBase(pluginXid);
-	char* pageDomIdBase = NULL;
-	if (!template) {
-		xrtFree(domIdBase);
-		return NULL;
-	}
-	pageDomIdBase = xrtFormat("%s_Categories", domIdBase ? domIdBase : "Content_MakePlugin");
-	template = Content_TemplateSet(template, "{{PLUGIN_XID}}", pluginXid ? pluginXid : "");
-	template = Content_TemplateSet(template, "{{PLUGIN_DOM_ID_BASE}}", pageDomIdBase ? pageDomIdBase : (domIdBase ? domIdBase : "Content_MakePlugin_Category"));
+	char* pageDomIdBase = domIdBase ? xrtFormat("%s_%s", domIdBase, suffix) : NULL;
+	if (pageDomIdBase) page = Content_TemplateSet(page, "{{PLUGIN_XID}}", pluginXid);
+	if (pageDomIdBase && page) page = Content_TemplateSet(page, "{{PLUGIN_DOM_ID_BASE}}", pageDomIdBase);
+	if (!pageDomIdBase) { xrtFree(page); page = NULL; }
 	xrtFree(pageDomIdBase);
 	xrtFree(domIdBase);
-	return template;
+	return page;
+}
+
+static char* Content_BuildManagedCategoryHtml(const char* pluginXid)
+{
+	return Content_FillPluginPageTokens(Content_LoadGeneratorTemplate("../../capability-pack/content.category/native/category.html.tpl"),
+		pluginXid, "Categories");
 }
 
 static char* Content_BuildManagedPublicHtml(const char* pluginXid)
@@ -2523,7 +2527,8 @@ static void Content_BuildCapabilityDefines(xvalue* defines, xvalue* capabilities
 }
 
 static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char* title, const char* description,
-	xvalue* capabilities, xvalue* sources, xvalue* includeDirs, int modelId, int revision, sqlite3_int64 record)
+	xvalue* capabilities, xvalue* sources, xvalue* includeDirs, int modelId, int revision, sqlite3_int64 record,
+	bool nativeCore)
 {
 	xvalue* m = ValueObject();
 	xvalue* runtime = ValueObject();
@@ -2547,6 +2552,7 @@ static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char*
 	ValueSetText(runtime, "compiler", "tcc");
 	ValueSetText(runtime, "language", "c");
 	ValueSetText(runtime, "xadminManaged", "content");
+	ValueSetText(runtime, "contentEngine", nativeCore ? "native-core" : "managed-compat");
 	ValueSetInt(runtime, "contentModelId", modelId);
 	ValueSetInt(runtime, "contentRevision", revision);
 	ValueSetInt(runtime, "contentGenerationId", record);
@@ -2571,11 +2577,10 @@ static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char*
 		ValueSetOwn(build, "sources", sourceList);
 	}
 	ValueSetOwn(build, "includeDirs", includeDirs ? xrtValueDeepClone(includeDirs) : ValueArray());
-	ValueSetOwn(build, "includeDirs", includeDirs ? xrtValueDeepClone(includeDirs) : ValueArray());
 	Content_BuildCapabilityDefines(defines, capabilities);
 	ValueSetOwn(build, "defines", defines);
 	ValueSetOwn(m, "build", build);
-	ValueSetText(compat, "minHostVersion", "4.0.0");
+	ValueSetText(compat, "minHostVersion", nativeCore ? "4.5.0" : "4.0.0");
 	ValueSetText(compat, "maxHostVersion", "5.0.0");
 	ValueSetInt(compat, "abiVersion", XADMIN_ABI_VERSION);
 	ValueSetOwn(m, "compat", compat);
@@ -2898,6 +2903,38 @@ static bool Content_RefreshGeneratedPackageRow(const char* xid, const char* mani
 	return ok;
 }
 
+/* A staged package inherits user files. Remove only the native package files
+ * recorded by the preceding successful generation before adding the new set. */
+static bool Content_RemovePreviousNativeFiles(const char* stage, const char* plugin, sqlite3_int64 record)
+{
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB, "SELECT output_json FROM content_generation WHERE plugin_xid=? "
+		"AND status='success' AND id<? ORDER BY id DESC LIMIT 1", -1, &stmt, NULL) != SQLITE_OK) return false;
+	Content_BindText(stmt, 1, plugin);
+	sqlite3_bind_int64(stmt, 2, record);
+	int rc = sqlite3_step(stmt);
+	const char* text = rc == SQLITE_ROW ? (const char*)sqlite3_column_text(stmt, 0) : NULL;
+	xvalue* output = text ? JsonParseN(text, 0) : NULL;
+	sqlite3_finalize(stmt);
+	if (rc == SQLITE_DONE) return true;
+	if (!output) return false;
+	xvalue* files = ValueGet(output, "files");
+	xroot root = xrtRootOpen(stage);
+	bool ok = root != NULL;
+	for (size_t i = 0; ok && i < ValueCount(files); i++) {
+		const char* path = ValueArrayText(files, i);
+		if (!Content_GeneratedRelativePathSafe(path) ||
+			(strncmp(path, "generated/packs/", sizeof("generated/packs/") - 1) &&
+			 strncmp(path, "page/content-packs/", sizeof("page/content-packs/") - 1) &&
+			 strncmp(path, "static/content-packs/", sizeof("static/content-packs/") - 1))) continue;
+		xfileinfo info;
+		if (xrtRootStat(root, path, false, &info)) ok = info.Type == XFILE_TYPE_FILE && xrtRootRemove(root, path);
+	}
+	if (root) xrtRootClose(root);
+	xrtValueRelease(output);
+	return ok;
+}
+
 static bool Content_RunPluginGeneration(const XAdminGeneratedPluginSpec* spec, const char* modelXid,
 	sqlite3_int64 record, const char* manifest, const char* output, const char* advisor, bool* restored)
 {
@@ -2915,6 +2952,7 @@ static bool Content_RunPluginGeneration(const XAdminGeneratedPluginSpec* spec, c
 	xrtFree(stageParent); xrtFree(previousParent);
 	if (!directories) goto done;
 	if (!(replacing ? xrtDirCopy(paths.root, paths.staged, false) : xrtDirCreateAll(paths.staged))) goto done;
+	if (replacing && !Content_RemovePreviousNativeFiles(paths.staged, spec->xid, record)) goto done;
 	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
 		char* sub = xrtPathJoin(paths.staged, dirs[i]);
 		bool created = sub && xrtDirCreateAll(sub);
@@ -2957,6 +2995,9 @@ done:
 #define CONTENT_GEN_FILES_MAX  128
 #define CONTENT_GEN_OWNED_MAX  96
 
+#include "content_native_packs.h"
+#include "content_core_generator.h"
+
 /* 全流程：按 xid 读库内 spec → 复校验 + advisor 门禁 → 组装产物 → 落盘 → 台账。
  * 返回 data 对象（v1 契约）：{pluginXid, revision, generated, outputJson}；失败置 *error。 */
 static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
@@ -2968,7 +3009,10 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	xvalue* sources = ValueArray();
 	xvalue* includeDirs = ValueArray();
 	xvalue* outputFiles = ValueArray();
+	xvalue* migrationItems = NULL;
 	xvalue* ret = NULL;
+	ContentNativePlan nativePlan = {0};
+	xarray publication = {0};
 	XAdminGeneratedFile files[CONTENT_GEN_FILES_MAX];
 	XAdminGeneratedPluginSpec genSpec;
 	char* ownedPaths[CONTENT_GEN_OWNED_MAX];
@@ -3009,6 +3053,31 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	int fileCount = 0;
 	int ownedCount = 0;
 	uint32 i;
+	ContentCoreFile coreFiles[] = {
+		{"generated/main.c", "core_main.c.tpl", NULL},
+		{"generated/core.h", "../runtime/core.h", NULL},
+		{"generated/content_pack.h", "../runtime/content_pack.h", NULL},
+		{"generated/pack_http.h", "../runtime/pack_http.h", NULL},
+		{"generated/taxonomy.h", "../runtime/taxonomy.h", NULL},
+		{"generated/content_api.h", "../runtime/content_api.h", NULL},
+		{"generated/mutation.h", "../runtime/mutation.h", NULL},
+		{"generated/completed_tasks.h", "../runtime/completed_tasks.h", NULL},
+		{"generated/task_mutations.h", "../runtime/task_mutations.h", NULL},
+		{"generated/job_queue.h", "../runtime/job_queue.h", NULL},
+		{"generated/route_rules.h", "../runtime/route_rules.h", NULL},
+		{"generated/route_rules_internal.h", "../runtime/route_rules_internal.h", NULL},
+		{"generated/route_rules.c", "../runtime/route_rules.c", NULL},
+		{"generated/route_rules_admin.c", "../runtime/route_rules_admin.c", NULL},
+		{"static/content-packs/route-rules.js", "../runtime/route-rules.js", NULL},
+		{"generated/queries.h", "../runtime/queries.h", NULL},
+		{"generated/detail.inc", "core_detail.inc.tpl", NULL},
+		{"generated/list.inc", "core_list.inc.tpl", NULL},
+		{"generated/write.inc", "core_write.inc.tpl", NULL},
+		{"generated/model.inc", NULL, NULL},
+		{"generated/assets.inc", NULL, NULL},
+	};
+	const size_t coreFileCount = sizeof(coreFiles) / sizeof(coreFiles[0]);
+	bool buildCore = false;
 
 	if (error) *error = NULL;
 	if (!Content_IsValidXid(xid)) {
@@ -3061,6 +3130,28 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	menuTitle = ValueText(spec, "menuTitle");
 	pluginDescription = ValueText(spec, "description");
 	capabilities = ValueGet(spec, "capabilities");
+	if (!ContentNative_Collect(&nativePlan, capabilities, &validateError)) goto invalid_native;
+	buildCore = !nativePlan.hasLegacy && ContentCore_Eligible(spec);
+	if (buildCore && nativePlan.packs.Count) {
+		if (!ContentNative_AppendFields(&nativePlan, spec, &validateError) || !Content_SpecValidate(spec, &validateError))
+			goto invalid_native;
+		if (!ContentCore_Eligible(spec)) {
+			validateError = xrtStrDup("native capability declares an unsupported field storage or control");
+			goto invalid_native;
+		}
+		if (!ContentNative_Assemble(&nativePlan, pluginXid, sources, &validateError) ||
+			!ValueArrayOwn(includeDirs, xrtValueString(XRT_STR_LITERAL("generated")))) goto invalid_native;
+	}
+	if (!buildCore && nativePlan.hasNativeOnly) {
+		validateError = xrtStrDup("native-only capability requires a native content model and native dependencies");
+		goto invalid_native;
+	}
+	if (!buildCore && ContentCore_PrivateField(spec)) {
+		const char* message = "private fields require the native content core";
+		if (error) *error = xrtStrDup(message);
+		Content_FinishGenerationFailure(genRowId, advisorJson, message, now);
+		goto cleanup;
+	}
 	categoryPack = Content_SpecHasCapability(spec, "content.category");
 	metricPack = Content_SpecHasCapability(spec, "content.like") || Content_SpecHasCapability(spec, "content.view-stat");
 	taskPack = Content_SpecHasCapability(spec, "content.static") || Content_SpecHasCapability(spec, "content.sitemap")
@@ -3068,7 +3159,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 		|| Content_SpecHasCapability(spec, "content.form") || Content_SpecHasCapability(spec, "content.audit-log");
 
 	/* build 声明收集（sources/includeDirs 去重） */
-	if (capabilities && xrtValueType(capabilities) == XVALUE_ARRAY) {
+	if (!buildCore && capabilities && xrtValueType(capabilities) == XVALUE_ARRAY) {
 		for (i = 0; i < ValueCount(capabilities); i++) {
 			xvalue* cap = xrtValueArrayGet(capabilities, i);
 			str capKey = (cap && xrtValueType(cap) == XVALUE_OBJECT) ? ValueText(cap, "key") : NULL;
@@ -3083,38 +3174,84 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 
 	managedSpecJson = Content_BuildManagedSpecJson(spec, xid, modelTitle, pluginDescription);
 	pluginJson = Content_BuildGeneratedPluginJson(pluginXid,
-		Content_TextOr(pluginTitle, modelTitle), pluginDescription, capabilities, sources, includeDirs, modelId, revision, genRowId);
-	mainC = Content_BuildManagedMainC(pluginXid,
-		Content_TextOr(pluginTitle, modelTitle),
-		Content_TextOr(menuTitle, Content_TextOr(pluginTitle, modelTitle)),
-		spec);
+		Content_TextOr(pluginTitle, modelTitle), pluginDescription, capabilities, sources, includeDirs, modelId, revision, genRowId, buildCore);
+	if (!buildCore) {
+		mainC = Content_BuildManagedMainC(pluginXid, Content_TextOr(pluginTitle, modelTitle),
+			Content_TextOr(menuTitle, Content_TextOr(pluginTitle, modelTitle)), spec);
+		char* bridge = ContentCore_BuildLegacyBridge(spec);
+		if (mainC && bridge) mainC = Content_TemplateSet(mainC, "{{CONTENT_LEGACY_PAYLOAD_BRIDGE}}", bridge);
+		else { xrtFree(mainC); mainC = NULL; }
+		xrtFree(bridge);
+		if (!mainC) {
+			const char* message = "content compatibility source assembly failed";
+			if (error) *error = xrtStrDup(message);
+			Content_FinishGenerationFailure(genRowId, advisorJson, message, now);
+			goto cleanup;
+		}
+	}
 	adminHtml = Content_BuildManagedAdminPageHtml(pluginXid, "articles", spec);
 	draftHtml = Content_BuildManagedAdminPageHtml(pluginXid, "drafts", spec);
 	editorHtml = Content_BuildManagedEditorHtml(pluginXid, spec);
-	if (categoryPack) categoryHtml = Content_BuildManagedCategoryHtml(pluginXid);
+	if (categoryPack && !buildCore) categoryHtml = Content_BuildManagedCategoryHtml(pluginXid);
 	if (metricPack) dashboardHtml = Content_BuildManagedDashboardHtml(pluginXid);
-	if (taskPack) tasksHtml = Content_BuildManagedTasksHtml(pluginXid);
-	publicHtml = Content_BuildManagedPublicHtml(pluginXid);
-	abilityHtml = Content_BuildManagedAbilityHtml(pluginXid);
-	staticDetailHtml = Content_BuildManagedStaticDetailHtml();
+	if (buildCore && nativePlan.completedTasks) {
+		char* taskPage = Content_LoadGeneratorTemplate("core_tasks.html.tpl");
+		if (taskPage) tasksHtml = Content_TemplateSet(taskPage, "{{PLUGIN_XID}}", pluginXid);
+	} else if (taskPack) tasksHtml = Content_BuildManagedTasksHtml(pluginXid);
+	if (buildCore) {
+		char* indexTemplate = ContentCore_Page(pluginXid, "custom/index.html", ContentCore_PresetTemplate(spec, false));
+		char* detailPath = xrtFormat("/plugin/%s/detail", pluginXid);
+		publicHtml = indexTemplate && detailPath ? Content_TemplateSet(indexTemplate, "{{CONTENT_DETAIL_PATH}}", detailPath) : NULL;
+		if (!detailPath) xrtFree(indexTemplate);
+		xrtFree(detailPath);
+		publicHtml = ContentNative_FillPage(&nativePlan, publicHtml, false);
+	} else {
+		publicHtml = Content_BuildManagedPublicHtml(pluginXid);
+		abilityHtml = Content_BuildManagedAbilityHtml(pluginXid);
+		staticDetailHtml = Content_BuildManagedStaticDetailHtml();
+	}
 	managedJson = Content_BuildRuntimeManagedJson(pluginXid, revision, now, spec);
 	contractsJson = Content_BuildGeneratedContracts(xid, revision, spec);
 	capabilityManifestJson = Content_BuildGeneratedCapabilityManifest(xid, revision, spec);
+	if (buildCore) migrationItems = ValueArray();
+	if (buildCore && (!migrationItems || !ContentCore_PreparePage(&publicHtml) || !ContentCore_Assemble(coreFiles, coreFileCount, spec, pluginXid,
+		Content_TextOr(pluginTitle, modelTitle), Content_TextOr(menuTitle, Content_TextOr(pluginTitle, modelTitle)),
+		managedSpecJson, managedJson, contractsJson, adminHtml, draftHtml, editorHtml, tasksHtml, publicHtml, migrationItems, &nativePlan))) {
+		if (error) *error = xrtStrDup("content core schema or source assembly failed");
+		Content_FinishGenerationFailure(genRowId, advisorJson, "content core schema or source assembly failed", XAdmin_UnixNowUs());
+		goto cleanup;
+	}
+	migrationPlanJson = buildCore ? ContentCore_MigrationPlan(pluginXid, revision, migrationItems) :
+		xrtFormat("{\"pluginXid\":\"%s\",\"revision\":%d,\"items\":[],\"sql\":[]}\n", pluginXid, revision);
+	if (!migrationPlanJson) {
+		const char* message = "content migration plan assembly failed";
+		if (error) *error = xrtStrDup(message);
+		Content_FinishGenerationFailure(genRowId, advisorJson, message, now);
+		goto cleanup;
+	}
 
 	memset(files, 0, sizeof(files));
 	memset(ownedPaths, 0, sizeof(ownedPaths));
 	memset(ownedData, 0, sizeof(ownedData));
 	Content_SetGeneratedFile(&files[fileCount++], "plugin.json", pluginJson);
 	Content_AppendArrayText(outputFiles, "plugin.json");
-	Content_SetGeneratedFile(&files[fileCount++], "generated/main.c", mainC);
-	Content_AppendArrayText(outputFiles, "generated/main.c");
+	if (buildCore) {
+		for (size_t j = 0; j < coreFileCount; j++) {
+			if (!coreFiles[j].data) continue;
+			Content_SetGeneratedFile(&files[fileCount++], coreFiles[j].path, coreFiles[j].data);
+			Content_AppendArrayText(outputFiles, coreFiles[j].path);
+		}
+	} else {
+		Content_SetGeneratedFile(&files[fileCount++], "generated/main.c", mainC);
+		Content_AppendArrayText(outputFiles, "generated/main.c");
+	}
 	Content_SetGeneratedFile(&files[fileCount++], "generated/admin.html", adminHtml);
 	Content_AppendArrayText(outputFiles, "generated/admin.html");
 	Content_SetGeneratedFile(&files[fileCount++], "generated/drafts.html", draftHtml);
 	Content_AppendArrayText(outputFiles, "generated/drafts.html");
 	Content_SetGeneratedFile(&files[fileCount++], "generated/editor.html", editorHtml);
 	Content_AppendArrayText(outputFiles, "generated/editor.html");
-	if (categoryPack) {
+	if (categoryHtml) {
 		Content_SetGeneratedFile(&files[fileCount++], "generated/categories.html", categoryHtml);
 		Content_AppendArrayText(outputFiles, "generated/categories.html");
 	}
@@ -3122,18 +3259,20 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 		Content_SetGeneratedFile(&files[fileCount++], "generated/dashboard.html", dashboardHtml);
 		Content_AppendArrayText(outputFiles, "generated/dashboard.html");
 	}
-	if (taskPack) {
+	if (tasksHtml) {
 		Content_SetGeneratedFile(&files[fileCount++], "generated/tasks.html", tasksHtml);
 		Content_AppendArrayText(outputFiles, "generated/tasks.html");
 	}
 	Content_SetGeneratedFile(&files[fileCount++], "generated/public.html", publicHtml);
 	Content_AppendArrayText(outputFiles, "generated/public.html");
-	Content_SetGeneratedFile(&files[fileCount++], "generated/ability.html", abilityHtml);
-	Content_AppendArrayText(outputFiles, "generated/ability.html");
+	if (!buildCore) {
+		Content_SetGeneratedFile(&files[fileCount++], "generated/ability.html", abilityHtml);
+		Content_AppendArrayText(outputFiles, "generated/ability.html");
+		Content_SetGeneratedFile(&files[fileCount++], "template/static/detail.html", staticDetailHtml);
+		Content_AppendArrayText(outputFiles, "template/static/detail.html");
+	}
 	Content_SetGeneratedFile(&files[fileCount++], "generated/spec.json", managedSpecJson);
 	Content_AppendArrayText(outputFiles, "generated/spec.json");
-	Content_SetGeneratedFile(&files[fileCount++], "template/static/detail.html", staticDetailHtml);
-	Content_AppendArrayText(outputFiles, "template/static/detail.html");
 	Content_SetGeneratedFile(&files[fileCount++], "config.defaults.json", "{\"pageSize\":20}\n");
 	Content_AppendArrayText(outputFiles, "config.defaults.json");
 	Content_SetGeneratedFile(&files[fileCount++], "config.schema.json",
@@ -3150,7 +3289,6 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	Content_SetGeneratedFile(&files[fileCount++], "runtime/capability.mounts.schema.json",
 		"{\"type\":\"object\",\"properties\":{\"mounts\":{\"type\":\"array\"}},\"required\":[\"mounts\"]}\n");
 	Content_AppendArrayText(outputFiles, "runtime/capability.mounts.schema.json");
-	migrationPlanJson = xrtFormat("{\"pluginXid\":\"%s\",\"revision\":%d,\"items\":[],\"sql\":[]}\n", pluginXid ? pluginXid : "", revision);
 	Content_SetGeneratedFile(&files[fileCount++], "runtime/migration.plan.json", migrationPlanJson);
 	Content_AppendArrayText(outputFiles, "runtime/migration.plan.json");
 	Content_SetGeneratedFile(&files[fileCount++], "generated/migration.sql",
@@ -3159,7 +3297,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	Content_SetGeneratedFile(&files[fileCount++], "custom/README.txt",
 		"This directory is reserved for user-owned extensions.\n");
 	Content_AppendArrayText(outputFiles, "custom/README.txt");
-	if (capabilities && xrtValueType(capabilities) == XVALUE_ARRAY) {
+	if (!buildCore && capabilities && xrtValueType(capabilities) == XVALUE_ARRAY) {
 		for (i = 0; i < ValueCount(capabilities); i++) {
 			xvalue* cap = xrtValueArrayGet(capabilities, i);
 			str capKey = (cap && xrtValueType(cap) == XVALUE_OBJECT) ? ValueText(cap, "key") : NULL;
@@ -3170,6 +3308,15 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 			Content_AppendDeclaredPackFiles(files, &fileCount, CONTENT_GEN_FILES_MAX,
 				ownedPaths, ownedData, &ownedCount, CONTENT_GEN_OWNED_MAX, packDetail);
 			xrtValueRelease(packDetail);
+		}
+	}
+	if (nativePlan.files.Count) {
+		if (!xrtArrayInit(&publication, sizeof(XAdminGeneratedFile)) ||
+			!xrtArrayAppend(&publication, files, (size_t)fileCount) ||
+			!xrtArrayAppend(&publication, nativePlan.files.Data, nativePlan.files.Count)) goto invalid_native;
+		for (size_t j = 0; j < nativePlan.files.Count; j++) {
+			const XAdminGeneratedFile* file = xrtArrayGet(&nativePlan.files, j);
+			if (!ValueArrayOwn(outputFiles, xrtValueString(xrtStrView(file->relative_path)))) goto invalid_native;
 		}
 	}
 	{
@@ -3184,8 +3331,8 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 
 	memset(&genSpec, 0, sizeof(genSpec));
 	genSpec.xid = pluginXid;
-	genSpec.file_count = (size_t)fileCount;
-	genSpec.files = files;
+	genSpec.file_count = publication.Count ? publication.Count : (size_t)fileCount;
+	genSpec.files = publication.Count ? (XAdminGeneratedFile*)publication.Data : files;
 	bool restored;
 	ok = Content_RunPluginGeneration(&genSpec, xid, genRowId, pluginJson, outputJson, advisorJson, &restored);
 
@@ -3199,12 +3346,23 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 		if (error) *error = xrtStrDup("generate plugin failed");
 		if (restored) Content_FinishGenerationFailure(genRowId, advisorJson, "generate plugin failed", XAdmin_UnixNowUs());
 	}
+	goto cleanup;
 
+invalid_native:
+	{
+		const char* message = Content_TextOr(validateError, "could not assemble native capabilities");
+		if (error) *error = xrtStrDup(message);
+		Content_FinishGenerationFailure(genRowId, advisorJson, message, XAdmin_UnixNowUs());
+	}
 cleanup:
+	xrtArrayUnit(&publication);
+	ContentNative_Release(&nativePlan);
+	ContentCore_ClearFiles(coreFiles, coreFileCount);
 	xrtValueRelease(advisor);
 	xrtValueRelease(spec);
 	xrtValueRelease(model);
 	xrtValueRelease(outputFiles);
+	xrtValueRelease(migrationItems);
 	xrtValueRelease(sources);
 	xrtValueRelease(includeDirs);
 	xrtFree(validateError);
