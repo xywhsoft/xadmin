@@ -1,0 +1,329 @@
+#include "access_internal.h"
+#include "plugin_support.h"
+#include <string.h>
+
+#ifdef XADMIN_CAP_CONTENT_AUDIT_LOG
+#include "packs/content.audit-log/native/audit_log.h"
+#endif
+#ifdef XADMIN_CAP_CONTENT_SITEMAP
+#include "packs/content.sitemap/native/sitemap.h"
+#endif
+
+enum AccessStatement { RULE_LIST, RULE_TOTALS, RULE_MODES, RULE_INSERT, RULE_UPDATE, RULE_DELETE, RULE_TARGET, RULE_STATEMENT_COUNT };
+
+#ifdef XADMIN_CAP_CONTENT_CATEGORY
+#define RULE_TITLE "CASE WHEN r.content_id<0 THEN c.title ELSE i.title END"
+#define RULE_CATEGORY_JOIN " LEFT JOIN content_category c ON c.id=-r.content_id"
+#define RULE_CATEGORY_TARGET " UNION ALL SELECT 1 FROM content_category WHERE ?1<0 AND id=-?1 AND delete_time=0"
+#else
+#define RULE_TITLE "i.title"
+#define RULE_CATEGORY_JOIN ""
+#define RULE_CATEGORY_TARGET ""
+#endif
+
+static const char* const RuleSql[RULE_STATEMENT_COUNT] = {
+	[RULE_LIST] = "SELECT r.id,r.content_id," RULE_TITLE ",r.access_mode,r.required_read_level,r.member_group_ids,r.price,r.status,r.update_time "
+		"FROM content_access_rule r LEFT JOIN content_item i ON i.id=r.content_id" RULE_CATEGORY_JOIN
+		" WHERE r.delete_time=0 AND (?1='' OR (?1='category' AND r.content_id<0) OR (?1='content' AND r.content_id>0)) "
+		"AND (?2<=0 OR r.content_id IN (?2,-?2)) AND (?3='' OR r.access_mode=?3) AND (?4 IS NULL OR r.status=?4) "
+		"ORDER BY r.update_time DESC,r.id DESC LIMIT ?5",
+	[RULE_TOTALS] = "SELECT count(*),coalesce(sum(status=1),0),coalesce(sum(status<>1),0),coalesce(sum(content_id>0),0),"
+		"coalesce(sum(content_id<0),0),coalesce(max(update_time),0) FROM content_access_rule WHERE delete_time=0",
+	[RULE_MODES] = "SELECT access_mode,count(*),sum(status=1),sum(status<>1),max(update_time) FROM content_access_rule "
+		"WHERE delete_time=0 GROUP BY access_mode ORDER BY count(*) DESC,access_mode",
+	[RULE_INSERT] = "INSERT OR REPLACE INTO content_access_rule(content_id,access_mode,required_read_level,member_group_ids,"
+		"password_hash,price,status,create_time,update_time,delete_time) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,0)",
+	[RULE_UPDATE] = "UPDATE content_access_rule SET content_id=?1,access_mode=?2,required_read_level=?3,member_group_ids=?4,"
+		"password_hash=coalesce(?5,password_hash),price=?6,status=?7,update_time=?8 WHERE id=?9 AND delete_time=0 "
+		"AND (?5 IS NOT NULL OR (content_id=?1 AND password_hash<>''))",
+	[RULE_DELETE] = "UPDATE content_access_rule SET delete_time=?1,update_time=?1 WHERE id=?2 AND delete_time=0",
+	[RULE_TARGET] = "SELECT 1 FROM content_item WHERE ?1>0 AND id=?1 AND delete_time=0" RULE_CATEGORY_TARGET
+};
+
+AccessOptions Access;
+static sqlite3* AccessDb;
+static sqlite3_stmt* RuleStatements[RULE_STATEMENT_COUNT];
+extern const char AccessPage[];
+
+static int64 Access_Bound(int64 value, int64 fallback, int64 max)
+{
+	return value <= 0 ? fallback : value > max ? max : value;
+}
+
+bool Access_Configure(const xvalue* options)
+{
+	const char* key = ValueText(options, "paidSessionKey");
+	Access.paidKey = xrtStrDup(key && *key ? key : "paidContentIds");
+	Access.rounds = (int)Access_Bound(ValueInt(options, "passwordHashIterations"), 1, 2000);
+	Access.maxPassword = (int)Access_Bound(ValueInt(options, "maxPasswordInputBytes"), 128, 512);
+	Access.maxBody = (int)Access_Bound(ValueInt(options, "maxRequestBytes"), 65536, 262144);
+	Access.maxRows = (int)Access_Bound(ValueInt(options, "maxListRows"), 500, 1000);
+	Access.maxLevel = Access_Bound(ValueInt(options, "maxReadLevel"), 100, 1000000);
+	Access.allowQueryLevel = ValueBool(options, "allowQueryReadLevel");
+	return Access.paidKey != NULL;
+}
+
+bool Access_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
+{
+	AccessDb = db;
+	if (!Access_OpenPolicy(db)) return false;
+	for (size_t i = 0; i < RULE_STATEMENT_COUNT; i++) {
+		RuleStatements[i] = XP_SQL(db, RuleSql[i]);
+		if (!RuleStatements[i]) return false;
+	}
+	char* path = xrtFormat("/admin/view/plugin/%s/pack/content_access", xid);
+	XAdminMenuDecl menu = {.key = "content.access", .parent_id = Content_PackMenuParent(), .title = "阅读权限",
+		.type = 1, .open_type = "_component", .href = path, .sort = 310, .visible = true};
+	bool ok = path && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	xrtFree(path);
+	return ok;
+}
+
+void Access_Stop(void)
+{
+	Access_ClosePolicy();
+	for (size_t i = 0; i < RULE_STATEMENT_COUNT; i++) {
+		sqlite3_finalize(RuleStatements[i]);
+		RuleStatements[i] = NULL;
+	}
+	xrtFree(Access.paidKey);
+	Access.paidKey = NULL;
+	AccessDb = NULL;
+}
+
+void Access_Reply(XS_ResponseObject resp, int status, xvalue* result, const char* error)
+{
+	if (!result) result = ValueObject();
+	bool ok = result && ValueSetBool(result, "result", error == NULL) && (!error || ValueSetText(result, "message", error));
+	size_t length = 0;
+	char* json = ok ? xrtJsonStringify(result, false, &length) : NULL;
+	xsHttpReplyAuto(resp, json ? status : 500, "Content-Type: application/json; charset=utf-8\r\nCache-Control: private, no-store\r\n",
+		json ? json : "{\"result\":false}", json ? length : 0);
+	xrtFree(json);
+	xrtValueRelease(result);
+}
+
+static bool Access_Method(XS_RequestObject req, XS_ResponseObject resp, int method)
+{
+	int actual = xsReqMethodID(req);
+	if (actual == method || (method == XHTTP_METHOD_GET && actual == XHTTP_METHOD_HEAD)) return true;
+	Access_Reply(resp, 405, NULL, "method not allowed");
+	return false;
+}
+
+static int64 Access_QueryInt(XS_RequestObject req, const char* key, int64 fallback)
+{
+	char value[32] = {0};
+	int64 parsed;
+	return xsReqQueryValue(req, key, value, sizeof(value)) > 0 &&
+		xrtIntParse(xrtStrView(value), 10, XNUMBER_PARSE_SPACE, &parsed) ? parsed : fallback;
+}
+
+static bool Access_Int(sqlite3_stmt* stmt, int index, int64 value)
+{
+	return sqlite3_bind_int64(stmt, index, value) == SQLITE_OK;
+}
+
+static bool Access_Text(sqlite3_stmt* stmt, int index, const char* value)
+{
+	return sqlite3_bind_text(stmt, index, value, -1, SQLITE_STATIC) == SQLITE_OK;
+}
+
+static void Access_Reset(sqlite3_stmt* stmt)
+{
+	sqlite3_reset(stmt);
+	sqlite3_clear_bindings(stmt);
+}
+
+static bool Access_Time(xvalue* row, const char* key, int64 time)
+{
+	char* text = time > 0 ? TimeText(time, TIME_TEXT_DATETIME) : NULL;
+	return text ? ValueSetOwnedText(row, key, text) : ValueSetText(row, key, "");
+}
+
+static bool Access_AppendRule(xvalue* rows, sqlite3_stmt* stmt)
+{
+	xvalue* row = ValueObject();
+	int64 target = sqlite3_column_int64(stmt, 1);
+	const char* title = (const char*)sqlite3_column_text(stmt, 2);
+	bool ok = row && target != INT64_MIN && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
+		ValueSetText(row, "targetType", target < 0 ? "category" : "content") && ValueSetInt(row, "targetId", target < 0 ? -target : target) &&
+		ValueSetInt(row, "categoryId", target < 0 ? -target : 0) && ValueSetInt(row, "contentId", target > 0 ? target : 0) &&
+		ValueSetInt(row, "ruleTargetId", target) && ValueSetText(row, "contentTitle", title ? title : "") &&
+		ValueSetText(row, "accessMode", (const char*)sqlite3_column_text(stmt, 3)) &&
+		ValueSetInt(row, "requiredReadLevel", sqlite3_column_int64(stmt, 4)) &&
+		ValueSetText(row, "memberGroupIds", (const char*)sqlite3_column_text(stmt, 5)) &&
+		ValueSetInt(row, "price", sqlite3_column_int64(stmt, 6)) && ValueSetInt(row, "status", sqlite3_column_int64(stmt, 7)) &&
+		Access_Time(row, "updateTimeText", sqlite3_column_int64(stmt, 8));
+	if (ok) return ValueArrayOwn(rows, row);
+	xrtValueRelease(row);
+	return false;
+}
+
+void Access_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)session;
+	if (!Access_Method(req, resp, XHTTP_METHOD_GET)) return;
+	char type[32] = {0}, mode[32] = {0};
+	xsReqQueryValue(req, "targetType", type, sizeof(type));
+	xsReqQueryValue(req, "accessMode", mode, sizeof(mode));
+	int64 target = Access_QueryInt(req, "targetId", 0), status = Access_QueryInt(req, "status", INT64_MIN);
+	int64 limit = Access_Bound(Access_QueryInt(req, "limit", 0), Access.maxRows, Access.maxRows);
+	xvalue* rows = ValueArray(), *result = ValueObject();
+	sqlite3_stmt* stmt = RuleStatements[RULE_LIST];
+	bool ok = rows && result && Access_Text(stmt, 1, type) && Access_Int(stmt, 2, target) && Access_Text(stmt, 3, mode) &&
+		(status == INT64_MIN || Access_Int(stmt, 4, status)) && Access_Int(stmt, 5, limit);
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) ok = Access_AppendRule(rows, stmt);
+	Access_Reset(stmt);
+	ok = ok && rc == SQLITE_DONE && ValueSetRef(result, "data", rows) && ValueSetInt(result, "limit", limit) &&
+		ValueSetInt(result, "maxListRows", Access.maxRows) && ValueSetText(result, "targetTypeFilter", type) &&
+		ValueSetInt(result, "targetIdFilter", target) && ValueSetText(result, "accessModeFilter", mode) &&
+		(status == INT64_MIN || ValueSetInt(result, "statusFilter", status));
+	xrtValueRelease(rows);
+	Access_Reply(resp, ok ? 200 : 500, result, ok ? NULL : "could not list access rules");
+}
+
+static bool Access_AppendMode(xvalue* modes, sqlite3_stmt* stmt)
+{
+	xvalue* row = ValueObject();
+	bool ok = row && ValueSetText(row, "accessMode", (const char*)sqlite3_column_text(stmt, 0)) &&
+		ValueSetInt(row, "totalCount", sqlite3_column_int64(stmt, 1)) && ValueSetInt(row, "enabledCount", sqlite3_column_int64(stmt, 2)) &&
+		ValueSetInt(row, "disabledCount", sqlite3_column_int64(stmt, 3)) && ValueSetInt(row, "lastUpdateTime", sqlite3_column_int64(stmt, 4)) &&
+		Access_Time(row, "lastUpdateTimeText", sqlite3_column_int64(stmt, 4));
+	if (ok) return ValueArrayOwn(modes, row);
+	xrtValueRelease(row);
+	return false;
+}
+
+void Access_Stats(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)session;
+	if (!Access_Method(req, resp, XHTTP_METHOD_GET)) return;
+	xvalue* result = ValueObject(), *data = ValueObject(), *modes = ValueArray();
+	sqlite3_stmt* totals = RuleStatements[RULE_TOTALS], *stmt = RuleStatements[RULE_MODES];
+	bool ok = result && data && modes && sqlite3_step(totals) == SQLITE_ROW;
+	static const char* const keys[] = {"totalCount", "enabledCount", "disabledCount", "contentRuleCount", "categoryRuleCount", "lastUpdateTime"};
+	for (size_t i = 0; ok && i < sizeof(keys) / sizeof(*keys); i++) ok = ValueSetInt(data, keys[i], sqlite3_column_int64(totals, (int)i));
+	ok = ok && Access_Time(data, "lastUpdateTimeText", sqlite3_column_int64(totals, 5));
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) ok = Access_AppendMode(modes, stmt);
+	Access_Reset(stmt);
+	Access_Reset(totals);
+	ok = ok && rc == SQLITE_DONE && ValueSetRef(data, "modeStats", modes) && ValueSetRef(result, "data", data);
+	xrtValueRelease(modes);
+	xrtValueRelease(data);
+	Access_Reply(resp, ok ? 200 : 500, result, ok ? NULL : "could not read access rule stats");
+}
+
+static bool Access_ValidMode(const char* mode)
+{
+	static const char* const modes[] = {"public", "login", "level", "group", "password", "paid", "private"};
+	for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); i++) if (!strcmp(mode, modes[i])) return true;
+	return false;
+}
+
+static bool Access_Exec(const char* sql)
+{
+	return sqlite3_exec(AccessDb, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static bool Access_Commit(bool saved, int64 id, const char* action, const char* summary, XS_RequestObject req, xvalue* session)
+{
+#ifdef XADMIN_CAP_CONTENT_SITEMAP
+	if (saved) saved = Sitemap_Invalidate(AccessDb, "access-change");
+#endif
+#ifdef XADMIN_CAP_CONTENT_AUDIT_LOG
+	if (saved) saved = AuditLog_Record("access_rule", id, action, summary, NULL, req, session);
+#else
+	(void)id; (void)action; (void)summary; (void)req; (void)session;
+#endif
+	if (saved && Access_Exec("COMMIT")) return true;
+	Access_Exec("ROLLBACK");
+	return false;
+}
+
+static const char* Access_SaveRule(xvalue* body, XS_RequestObject req, xvalue* session)
+{
+	int64 id = ValueInt(body, "id"), target = ValueInt(body, "contentId");
+	int64 targetId = ValueInt(body, "targetId"), level = ValueInt(body, "requiredReadLevel");
+	const char* type = ValueText(body, "targetType"), *mode = ValueText(body, "accessMode");
+	const char* groups = ValueText(body, "memberGroupIds"), *password = ValueText(body, "password");
+	if (type && !strcmp(type, "category")) {
+#ifndef XADMIN_CAP_CONTENT_CATEGORY
+		return "category ability pack is not enabled";
+#else
+		int64 category = ValueInt(body, "categoryId");
+		if (category <= 0) category = targetId;
+		target = category > 0 ? -category : 0;
+#endif
+	} else if (target <= 0 && targetId > 0) target = targetId;
+	if (!target || target == INT64_MIN) return "targetId is required";
+	if (Access_Blank(mode)) mode = "public";
+	if (!Access_ValidMode(mode)) return "access mode is invalid";
+	if (!strcmp(mode, "level") && (level < 0 || level > Access.maxLevel)) return "access read level out of range";
+	if (password && strlen(password) > (size_t)Access.maxPassword) return "access password is too long";
+	if (ValueHas(body, "password") && password && !XP_Text(body, "password", Access.maxPassword)) return "access password is invalid";
+	bool protect = !strcmp(mode, "password"), hasPassword = !Access_Blank(password);
+	if (protect && !hasPassword && id <= 0) return "password is required";
+	char* encoded = protect && hasPassword ? Access_EncodePassword(target, password) : NULL;
+	if (protect && hasPassword && !encoded) return "could not encode access password";
+	if (!Access_Exec("BEGIN IMMEDIATE")) { xrtFree(encoded); return "access rule save failed"; }
+	sqlite3_stmt* lookup = RuleStatements[RULE_TARGET];
+	bool exists = Access_Int(lookup, 1, target) && sqlite3_step(lookup) == SQLITE_ROW;
+	Access_Reset(lookup);
+	sqlite3_stmt* stmt = RuleStatements[id > 0 ? RULE_UPDATE : RULE_INSERT];
+	bool saved = exists && Access_Int(stmt, 1, target) && Access_Text(stmt, 2, mode) && Access_Int(stmt, 3, level) &&
+		Access_Text(stmt, 4, groups ? groups : "") && (!protect ? Access_Text(stmt, 5, "") : !encoded || Access_Text(stmt, 5, encoded)) &&
+		Access_Int(stmt, 6, ValueInt(body, "price")) && Access_Int(stmt, 7, ValueInt(body, "status") != 0) &&
+		Access_Int(stmt, 8, xrtNow()) && (id <= 0 || Access_Int(stmt, 9, id)) && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(AccessDb) > 0;
+	if (saved && id <= 0) id = sqlite3_last_insert_rowid(AccessDb);
+	Access_Reset(stmt);
+	xrtFree(encoded);
+	if (Access_Commit(saved, id, "access_rule.save", mode, req, session)) return NULL;
+	return exists ? "access rule save failed" : "access target not found";
+}
+
+void Access_Save(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host;
+	if (!Access_Method(req, resp, XHTTP_METHOD_POST)) return;
+	xvalue* body = XP_Body(req, Access.maxBody);
+	const char* error = XAdmin_ReqBodyLen(req) > (size_t)Access.maxBody ? "access request body is too large" :
+		xrtValueType(body) == XVALUE_OBJECT ? Access_SaveRule(body, req, session) : "invalid request body";
+	xrtValueRelease(body);
+	xvalue* result = ValueObject();
+	if (!error && result) ValueSetText(result, "message", "saved");
+	Access_Reply(resp, 200, result, error);
+}
+
+void Access_Delete(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host;
+	if (!Access_Method(req, resp, XHTTP_METHOD_POST)) return;
+	xvalue* body = XP_Body(req, Access.maxBody);
+	int64 id = ValueInt(body, "id");
+	xrtValueRelease(body);
+	const char* error = XAdmin_ReqBodyLen(req) > (size_t)Access.maxBody ? "access request body is too large" :
+		id <= 0 ? "id is required" : NULL;
+	if (!error) {
+		if (!Access_Exec("BEGIN IMMEDIATE")) error = "access rule delete failed";
+		else {
+			sqlite3_stmt* stmt = RuleStatements[RULE_DELETE];
+			bool saved = Access_Int(stmt, 1, xrtNow()) && Access_Int(stmt, 2, id) &&
+				sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(AccessDb) > 0;
+			Access_Reset(stmt);
+			if (!Access_Commit(saved, id, "access_rule.delete", "delete access rule", req, session)) error = "access rule not found";
+		}
+	}
+	xvalue* result = ValueObject();
+	if (!error && result) ValueSetText(result, "message", "deleted");
+	Access_Reply(resp, 200, result, error);
+}
+
+void Access_View(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)session;
+	if (Access_Method(req, resp, XHTTP_METHOD_GET))
+		xsHttpReplyAuto(resp, 200, "Content-Type: text/html; charset=utf-8\r\nCache-Control: private, no-store\r\n", AccessPage, strlen(AccessPage));
+}

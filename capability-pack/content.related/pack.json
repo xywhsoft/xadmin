@@ -18,5 +18,31 @@
   },
   "advisorMessage": "能力包 content.related：会启用相关内容关系，请确认重复处理和推荐权重语义。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/related/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_related"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_related",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/related.h"],
+    "sources": ["native/related_store.c", "native/related_rule.c", "native/related_routes.c"],
+    "files": ["native/related_internal.h"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "RelatedWorkbench", "domSuffix": "Related"}],
+    "detail": {"body": "native/detail.html.tpl"},
+    "detailFields": "Related_DetailFields",
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/indexes.sql"}],
+    "configure": "Related_Configure",
+    "start": "Related_Start",
+    "stop": "Related_Stop",
+    "beforeWrite": "Related_BeforeWrite",
+    "afterWrite": "Related_AfterWrite",
+    "routes": [
+      {"scope": "public", "path": "/related/list", "handler": "Related_PublicList"},
+      {"scope": "admin", "path": "/related/list", "handler": "Related_AdminList"},
+      {"scope": "admin", "path": "/related/save", "handler": "Related_Save"},
+      {"scope": "admin", "path": "/related/delete", "handler": "Related_Delete"},
+      {"scope": "admin", "path": "/related/rebuild", "handler": "Related_Rebuild"},
+      {"scope": "admin", "path": "/related/rule/preview", "handler": "Related_Preview"},
+      {"scope": "admin", "path": "/related/stats", "handler": "Related_Stats"},
+      {"scope": "view", "path": "/pack/content_related", "handler": "Related_Page", "permission": "related.view"}
+    ]
+  }
 }

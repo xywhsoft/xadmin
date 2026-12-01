@@ -38,5 +38,38 @@
   "contracts": "contracts.json",
   "advisorMessage": "能力包 content.tag：会启用标签分类和绑定路由，请确认标签规范化和重复处理策略。",
   "acceptanceApiPath": "/api/plugin/{pluginXid}/tag/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_tag"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_tag",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/tag.h"],
+    "sources": ["native/tag.c"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "NativeTagWorkbench", "domSuffix": "Tags"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/relations.sql"}],
+    "integerConstants": [{"option": "maxDetailTags", "symbol": "TAG_DETAIL_LIMIT_SQL"}],
+    "readFields": [{"type": "object", "expression": "TAG_PROJECTION_SQL", "keys": ["tagIds", "tagNames", "tagNamesText"]}],
+    "listFilters": [{"parameter": "tagId", "predicate": "TAG_FILTER_SQL"}],
+    "index": {"body": "native/index.html.tpl", "data": "Tag_IndexData"},
+    "detail": {"body": "native/detail.html.tpl"},
+    "configure": "Tag_Configure",
+    "start": "Tag_Start",
+    "stop": "Tag_Stop",
+    "afterWrite": "Tag_AfterWrite",
+    "adminPermission": "tag.view",
+    "routes": [
+      {"scope": "public", "path": "/tag/list", "handler": "Tag_List"},
+      {"scope": "public", "path": "/tag/detail", "handler": "Tag_Detail"},
+      {"scope": "public", "path": "/tag/contents", "handler": "Tag_Contents"},
+      {"scope": "admin", "path": "/tag/list", "handler": "Tag_AdminList"},
+      {"scope": "admin", "path": "/tag/save", "handler": "Tag_Save"},
+      {"scope": "admin", "path": "/tag/delete", "handler": "Tag_Delete"},
+      {"scope": "admin", "path": "/tag/bind", "handler": "Tag_BindContent"},
+      {"scope": "admin", "path": "/tag/unbind", "handler": "Tag_Unbind"},
+      {"scope": "admin", "path": "/tag/merge", "handler": "Tag_Merge"},
+      {"scope": "admin", "path": "/tag/batch-status", "handler": "Tag_Batch"},
+      {"scope": "admin", "path": "/tag/stats", "handler": "Tag_Stats"},
+      {"scope": "admin", "path": "/tag/content/list", "handler": "Tag_Links"},
+      {"scope": "view", "path": "/pack/content_tag", "handler": "Tag_Page"}
+    ]
+  }
 }

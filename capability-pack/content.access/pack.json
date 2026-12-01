@@ -18,5 +18,35 @@
   },
   "advisorMessage": "能力包 content.access：会拦截公开读取，请确认阅读等级、会员身份来源和静态页访问策略。",
   "acceptanceApiPath": "/api/plugin/{pluginXid}/access/check?contentId=1",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_access"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_access",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/access.h"],
+    "sources": ["native/access_policy.c", "native/access_admin.c", "native/access_password.c"],
+    "files": ["native/access_internal.h"],
+    "embed": [{"file": "native/access.html.tpl", "symbol": "AccessPage", "domSuffix": "Access"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/access_indexes.sql"}
+    ],
+    "publicRead": {
+      "predicate": "ACCESS_PUBLIC_SQL",
+      "reader": "AccessReader",
+      "initialize": "Access_InitReader",
+      "prepare": "Access_Prepare",
+      "describe": "Access_Describe"
+    },
+    "configure": "Access_Configure",
+    "start": "Access_Start",
+    "stop": "Access_Stop",
+    "routes": [
+      {"scope": "public", "path": "/access/check", "handler": "Access_Check"},
+      {"scope": "admin", "path": "/access/rule/list", "handler": "Access_List"},
+      {"scope": "admin", "path": "/access/rule/stats", "handler": "Access_Stats"},
+      {"scope": "admin", "path": "/access/rule/save", "handler": "Access_Save"},
+      {"scope": "admin", "path": "/access/rule/delete", "handler": "Access_Delete"},
+      {"scope": "view", "path": "/pack/content_access", "handler": "Access_View"}
+    ]
+  }
 }

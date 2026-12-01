@@ -38,5 +38,41 @@
   "contracts": "contracts.json",
   "advisorMessage": "能力包 content.comment：会启用评论存储、公开提交和审核路由，请确认审核方式和反垃圾策略。",
   "acceptanceApiPath": "/api/plugin/{pluginXid}/comment/list?contentId=1",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_comment"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_comment",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/comment.h"],
+    "sources": ["native/comment_store.c", "native/comment_public.c", "native/comment_admin.c", "native/comment_protection.c"],
+    "files": ["native/comment_internal.h"],
+    "embed": [{"file": "native/moderation.html.tpl", "symbol": "CommentWorkbench", "domSuffix": "Comments"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/comment_data.sql"}
+    ],
+    "readFields": [
+      {"name": "commentCount", "type": "integer", "expression": "COMMENT_COUNT_SQL"},
+      {"name": "visibleCommentCount", "type": "integer", "expression": "COMMENT_VISIBLE_COUNT_SQL"}
+    ],
+    "detail": {"body": "native/detail.html.tpl", "data": "Comment_DetailData"},
+    "adminPermission": "comment.view",
+    "configure": "Comment_Configure",
+    "start": "Comment_Start",
+    "stop": "Comment_Stop",
+    "routes": [
+      {"scope": "public", "path": "/comment/list", "handler": "Comment_List"},
+      {"scope": "public", "path": "/comment/count", "handler": "Comment_Count"},
+      {"scope": "public", "path": "/comment/create", "handler": "Comment_Create"},
+      {"scope": "public", "path": "/comment/hide", "handler": "Comment_Hide"},
+      {"scope": "admin", "path": "/comment/status", "handler": "Comment_Status"},
+      {"scope": "admin", "path": "/comment/status-batch", "handler": "Comment_Batch"},
+      {"scope": "admin", "path": "/comment/hide", "handler": "Comment_HideAdmin"},
+      {"scope": "admin", "path": "/comment/delete", "handler": "Comment_Delete"},
+      {"scope": "admin", "path": "/comment/moderation-queue", "handler": "Comment_Queue"},
+      {"scope": "admin", "path": "/comment/moderation-stats", "handler": "Comment_Stats"},
+      {"scope": "admin", "path": "/comment/audit-log/list", "handler": "Comment_AuditRows"},
+      {"scope": "admin", "path": "/comment/notification/list", "handler": "Comment_Notifications"},
+      {"scope": "view", "path": "/pack/content_comment", "handler": "Comment_AdminPage"}
+    ]
+  }
 }

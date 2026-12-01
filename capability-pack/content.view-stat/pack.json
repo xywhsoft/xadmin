@@ -40,5 +40,38 @@
   "contracts": "contracts.json",
   "advisorMessage": "能力包 content.view-stat：会记录访问日志和计数，请确认访客标识、隐私边界和日志保留策略。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/view/counter/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_view_stat"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_view_stat",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/view.h"],
+    "sources": ["native/view_store.c", "native/view_public.c", "native/view_admin.c"],
+    "files": ["native/view_internal.h"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "ViewWorkbench", "domSuffix": "ViewStats"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/view_indexes.sql"}],
+    "readFields": [
+      {"name": "viewCount", "type": "integer", "expression": "VIEW_COUNT_SQL"},
+      {"name": "uniqueViewCount", "type": "integer", "expression": "VIEW_UNIQUE_COUNT_SQL"}
+    ],
+    "detail": {"body": "native/detail.html.tpl", "data": "View_DetailData"},
+    "adminPermission": "view_stat.view",
+    "completedTasks": true,
+    "configure": "View_Configure",
+    "start": "View_Start",
+    "stop": "View_Stop",
+    "routes": [
+      {"scope": "public", "path": "/view/record", "handler": "View_Record"},
+      {"scope": "public", "path": "/view/status", "handler": "View_Status"},
+      {"scope": "public", "path": "/view/count", "handler": "View_Status"},
+      {"scope": "public", "path": "/view/detail", "handler": "View_Status"},
+      {"scope": "public", "path": "/view/rank", "handler": "View_Rank"},
+      {"scope": "admin", "path": "/view/counter/list", "handler": "View_Counters"},
+      {"scope": "admin", "path": "/view/log/list", "handler": "View_Logs"},
+      {"scope": "admin", "path": "/view/daily/list", "handler": "View_Daily"},
+      {"scope": "admin", "path": "/view/stats", "handler": "View_Stats"},
+      {"scope": "admin", "path": "/view/task/aggregate", "handler": "View_Aggregate"},
+      {"scope": "admin", "path": "/view/task/clean", "handler": "View_Clean"},
+      {"scope": "view", "path": "/pack/content_view_stat", "handler": "View_Page"}
+    ]
+  }
 }

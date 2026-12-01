@@ -38,5 +38,31 @@
   "contracts": "contracts.json",
   "advisorMessage": "能力包 content.sensitive：会扫描写入内容，请确认过滤字段、误判处理和审计策略。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/pack/list?pack=content.sensitive",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_sensitive"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_sensitive",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/sensitive.h"],
+    "sources": ["native/sensitive_match.c", "native/sensitive_store.c", "native/sensitive_policy.c", "native/sensitive_admin.c"],
+    "files": ["native/sensitive_internal.h"],
+    "publicFiles": ["native/workbench.js"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "SensitiveWorkbench", "domSuffix": "Sensitive"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/log_index.sql"}],
+    "configure": "Sensitive_Configure",
+    "start": "Sensitive_Start",
+    "stop": "Sensitive_Stop",
+    "prepareWrite": "Sensitive_PrepareWrite",
+    "afterWrite": "Sensitive_AfterWrite",
+    "catalog": "Sensitive_Words",
+    "routes": [
+      {"scope": "public", "path": "/sensitive/check", "handler": "Sensitive_Check"},
+      {"scope": "admin", "path": "/sensitive/word/save", "handler": "Sensitive_SaveWord"},
+      {"scope": "admin", "path": "/sensitive/word/delete", "handler": "Sensitive_DeleteWord"},
+      {"scope": "admin", "path": "/sensitive/word/import", "handler": "Sensitive_ImportWords"},
+      {"scope": "admin", "path": "/sensitive/log/list", "handler": "Sensitive_Logs"},
+      {"scope": "admin", "path": "/sensitive/stats", "handler": "Sensitive_Stats"},
+      {"scope": "admin", "path": "/sensitive/log/cleanup", "handler": "Sensitive_Cleanup"},
+      {"scope": "view", "path": "/pack/content_sensitive", "handler": "Sensitive_Page", "permission": "sensitive.view"}
+    ]
+  }
 }

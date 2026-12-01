@@ -1,0 +1,196 @@
+"""Generate, upgrade and exercise the bundled native comment package."""
+
+from contextlib import closing
+import json
+import sqlite3
+import time
+
+from mainline_recovery_e2e import server, spare_port
+from smoke import CONTENT_COMPAT_PACK, PASSWORD, ROOT, USER, client_hash, fixture, request
+
+
+def main():
+    port = spare_port()
+    site = fixture(port, legacy_static_pack=True)
+    xid = 'qa.native_comment'
+    folder = site / 'plugin' / xid
+    database = site / 'db/plugin' / xid / 'plugin.db'
+    admin = f'/admin/api/plugin/{xid}'
+    public = f'/api/plugin/{xid}'
+    comments = public + '/comment'
+    moderate = admin + '/comment'
+    page = f'/plugin/{xid}/detail'
+    model = {'xid': xid, 'title': 'Native comment migration',
+             'fields': [{'name': 'title', 'type': 'text'}, {'name': 'score', 'type': 'integer', 'filterable': True}],
+             'capabilities': [{'key': 'content.comment', 'config': {'maxReplyDepth': 2, 'maxAdminListRows': 10,
+                                                                  'blockedBodyPhrases': 'bad-test-phrase'}},
+                              {'key': 'content.access'}, {'key': 'content.audit-log'}, {'key': CONTENT_COMPAT_PACK}]}
+
+    try:
+        with server(site, port):
+            _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
+            cookie = headers['Set-Cookie'].split(';')[0]
+
+            def api(method, path, body=None, *, who=cookie, ok=True, headers=None):
+                status, _, raw = request(port, method, path, body, who, headers)
+                result = json.loads(raw)
+                assert status == 200 and result['result'] is ok, (path, status, result)
+                return result
+
+            def build(engine):
+                api('POST', '/admin/content/save', model)
+                api('POST', '/admin/content/generate', {'xid': xid})
+                manifest = json.loads((folder / 'plugin.json').read_bytes())
+                assert manifest['runtime']['contentEngine'] == engine, manifest
+                return manifest
+
+            def add(title, draft=False):
+                return api('POST', admin + '/save', {'isDraft': draft, 'data': {'title': title, 'score': 8}})['id']
+
+            def post(content, text, *, parent=0, ok=True, who=None, headers=None, **data):
+                return api('POST', comments + '/create', {'contentId': content, 'body': text, 'parentId': parent,
+                           'authorName': 'Elena', **data}, who=who, ok=ok, headers=headers)
+
+            def read(content, **options):
+                return api('GET', comments + f'/list?contentId={content}', who=None, **options)
+
+            def counts(content):
+                result = api('GET', comments + f'/count?contentId={content}', who=None)
+                return result['commentCount'], result['visibleCount']
+
+            def change(id_, status):
+                return api('POST', moderate + '/status', {'id': id_, 'status': status})
+
+            build('managed-compat')
+            api('POST', '/admin/plugin/enable', {'name': xid})
+            article, second, draft = add('Review article'), add('Second article'), add('Draft article', draft=True)
+            assert post(article, 'Legacy approved <b>text</b>')['status'] == 0
+            legacy_root = api('GET', moderate + '/moderation-queue')['data'][0]['id']
+            change(legacy_root, 1)
+            post(article, 'Legacy pending reply', parent=legacy_root)
+            legacy_reply = api('GET', moderate + '/moderation-queue')['data'][0]['id']
+            assert counts(article) == (2, 1)
+            with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+                grant = db.execute('SELECT id FROM auth WHERE plugin_xid=? AND name=? AND isDelete=0',
+                                   (xid, xid + '.comment.view')).fetchone()[0]
+                db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([grant]),))
+            _, moderator_headers, _ = request(port, 'POST', '/admin/login',
+                {'username': USER + '_denied', 'password': client_hash(USER + '_denied', PASSWORD)})
+            moderator_cookie = moderator_headers['Set-Cookie'].split(';')[0]
+            assert api('GET', moderate + '/moderation-queue', who=moderator_cookie)['data'][0]['id'] == legacy_reply
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('UPDATE comment_thread SET comment_count=7,visible_count=4 WHERE content_id=?', (article,))
+
+            model['capabilities'].pop()
+            manifest = build('native-core')
+            prefix = 'generated/packs/content.comment/native/'
+            for name in ('comment.h', 'detail.html.tpl', 'moderation.html.tpl', 'comment_data.sql'):
+                assert (folder / (prefix + name)).read_bytes() == (ROOT / 'capability-pack/content.comment/native' / name).read_bytes()
+            assert prefix + 'comment_public.c' in manifest['build']['sources']
+            entry = (folder / 'generated/main.c').read_text(encoding='utf-8')
+            assert '#include "packs/content.comment/native/comment.h"' in entry
+            api('POST', '/admin/plugin/reload', {'name': xid})
+
+            rendered = request(port, 'GET', page + f'?id={article}')[2]
+            assert b'&lt;b&gt;text&lt;/b&gt;' in rendered and b'Legacy pending reply' not in rendered and b'comment-form' in rendered
+            assert counts(article) == (2, 1)
+            listing = api('GET', public + '/list?f_score=8', who=None)['data']
+            items = {item['id']: item for item in listing}
+            assert items[article]['commentCount'] == 2 and items[article]['visibleCommentCount'] == 1
+            assert items[second]['visibleCommentCount'] == 0
+            assert api('GET', public + f'/detail?id={article}', who=None)['data']['commentCount'] == 2
+            assert api('GET', admin + f'/get?id={article}')['data']['visibleCommentCount'] == 1
+            assert read(article)['tree'][0]['children'] == []
+
+            pending = api('GET', moderate + f'/moderation-queue?contentId={article}&authorName=Elena&body=pending')['data']
+            assert len(pending) == 1 and pending[0]['id'] == legacy_reply and pending[0]['riskFlags'] == 'normal'
+            assert api('GET', moderate + '/moderation-queue', who=moderator_cookie)['data'][0]['id'] == legacy_reply
+            assert request(port, 'GET', admin + '/list', cookie=moderator_cookie)[0] == 403
+            stats = api('GET', moderate + '/moderation-stats')['data']
+            assert (stats['pendingCount'], stats['approvedCount'], stats['riskScanned']) == (1, 1, 1)
+            assert stats['recentPendingCount'] == 1 and stats['riskStats'][0]['bucket'] == 'normal'
+            batch = api('POST', moderate + '/status-batch', {'ids': [legacy_reply, 999999], 'status': 1})
+            assert (batch['total'], batch['updated'], batch['failed'], batch['rows'][0]['updated']) == (2, 1, 1, True)
+            assert counts(article) == (2, 2) and read(article)['tree'][0]['children'][0]['id'] == legacy_reply
+            assert api('GET', moderate + f'/audit-log/list?commentId={legacy_reply}&action=approve.batch')['data'][0]['action'] == 'approve.batch'
+            assert api('GET', moderate + f'/notification/list?commentId={legacy_reply}&event=comment.approved.batch')['data'][0]['status'] == 0
+            assert request(port, 'GET', f'/admin/view/plugin/{xid}/pack/content_comment', cookie=cookie)[0] == 200
+            assert request(port, 'GET', moderate + '/moderation-queue')[0] == 302
+
+            assert 'depth' in post(article, 'Too deep', parent=legacy_reply, ok=False)['message']
+            assert 'parent' in post(second, 'Cross article reply', parent=legacy_root, ok=False)['message']
+            assert 'blocked' in post(article, 'Test BAD-TEST-PHRASE', ok=False)['message']
+            assert 'too quickly' in post(article, 'Fast response', startedAt=time.time_ns() // 1_000_000, ok=False)['message']
+            post(draft, 'Draft moderation', ok=False)
+            read(draft, ok=False)
+
+            created = post(article, 'New guest comment')
+            cid, token = created['id'], created['hideToken']
+            assert created['status'] == 0 and len(token) == 32
+            change(cid, 1)
+            with closing(sqlite3.connect(database)) as db, db:
+                saved = db.execute('SELECT hide_token_hash FROM comment_item WHERE id=?', (cid,)).fetchone()[0]
+                counter_time = db.execute('SELECT update_time FROM comment_thread WHERE content_id=?', (article,)).fetchone()[0]
+                assert len(saved) == 64 and saved != token
+            assert counts(article) == (3, 3)
+            with closing(sqlite3.connect(database)) as db, db:
+                assert db.execute('SELECT update_time FROM comment_thread WHERE content_id=?', (article,)).fetchone()[0] == counter_time
+            duplicate = post(article, 'New guest comment', ok=False)
+            assert 'duplicate' in duplicate['message']
+            api('POST', comments + '/hide', {'id': cid}, who=None, ok=False)
+            api('POST', comments + '/hide', {'id': cid, 'hideToken': token}, who=None)
+            assert counts(article) == (3, 2)
+
+            # Failure after writing the item rolls back its new thread and counters.
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('CREATE TRIGGER reject_native_comment BEFORE INSERT ON comment_notification '
+                           "WHEN new.body='rollback this comment' BEGIN SELECT raise(IGNORE); END")
+            post(second, 'rollback this comment', ok=False)
+            with closing(sqlite3.connect(database)) as db, db:
+                assert not db.execute('SELECT 1 FROM comment_thread WHERE content_id=?', (second,)).fetchone()
+                assert not db.execute('SELECT 1 FROM comment_item WHERE content_id=?', (second,)).fetchone()
+                db.execute('DROP TRIGGER reject_native_comment')
+            api('POST', moderate + '/delete', {'id': cid})
+            assert counts(article) == (2, 2)
+
+            member = 'native_comment_member'
+            assert request(port, 'POST', '/api/v1/register', {'username': member, 'password': PASSWORD})[0] == 201
+            status, member_headers, _ = request(port, 'POST', '/api/v1/login', {'identifier': member, 'password': PASSWORD})
+            assert status == 200
+            member_cookie = member_headers['Set-Cookie'].split(';')[0]
+            own = post(second, 'Member-owned submission', who=member_cookie)
+            assert 'hideToken' not in own
+            api('POST', comments + '/hide', {'id': own['id']}, who=None, ok=False)
+            api('POST', comments + '/hide', {'id': own['id']}, who=member_cookie)
+
+            api('POST', admin + '/access/rule/save', {'contentId': article, 'accessMode': 'private', 'status': 1})
+            for route in ('count', 'list'):
+                api('GET', comments + f'/{route}?contentId={article}', who=None, ok=False)
+            post(article, 'Invisible target', ok=False)
+            assert request(port, 'GET', page + f'?id={article}')[0] == 403
+            assert api('GET', admin + f'/get?id={article}')['data']['commentCount'] == 2
+
+            custom = folder / 'custom/detail.html'
+            custom.parent.mkdir(exist_ok=True)
+            custom.write_text('<h1>{{$content.title}}</h1>', encoding='utf-8')
+            model['capabilities'][0]['config']['moderation'] = 'auto'
+            build('native-core')
+            api('POST', '/admin/plugin/reload', {'name': xid})
+            assert 'Comment_DetailData(' not in (folder / 'generated/detail.inc').read_text(encoding='utf-8')
+            assert request(port, 'GET', page + f'?id={second}')[2] == b'<h1>Second article</h1>'
+            approved = post(second, 'Automatically approved')
+            assert approved['status'] == 1 and counts(second) == (2, 1)
+            assert [item['id'] for item in read(second)['data']] == [approved['id']]
+            api('POST', admin + '/delete', {'id': second})
+            read(second, ok=False)
+    except Exception:
+        log = site / 'mainline-recovery.log'
+        if log.exists():
+            print(log.read_text(encoding='utf-8', errors='replace')[-6800:])
+        raise
+
+    print('native comment upgrade, typed counters, SSR, moderation, access and transaction rollback passed')
+
+
+if __name__ == '__main__':
+    main()

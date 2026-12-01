@@ -38,5 +38,39 @@
   "contracts": "contracts.json",
   "advisorMessage": "能力包 content.topic：会启用专题聚合能力，请确认专题 URL、排序和归属规则。",
   "acceptanceApiPath": "/api/plugin/{pluginXid}/topic/list",
-  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_topic"
+  "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_topic",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/topic.h"],
+    "sources": ["native/topic.c"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "NativeTopicWorkbench", "domSuffix": "Topics"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/relations.sql"}],
+    "integerConstants": [{"option": "maxDetailTopics", "symbol": "TOPIC_DETAIL_LIMIT_SQL"}],
+    "readFields": [{"type": "object", "expression": "TOPIC_PROJECTION_SQL", "keys": ["topicIds", "topicTitles", "topicTitlesText"]}],
+    "listFilters": [{"parameter": "topicId", "predicate": "TOPIC_FILTER_SQL"}],
+    "index": {"body": "native/index.html.tpl", "data": "Topic_IndexData"},
+    "detail": {"body": "native/detail.html.tpl"},
+    "configure": "Topic_Configure",
+    "start": "Topic_Start",
+    "stop": "Topic_Stop",
+    "afterWrite": "Topic_AfterWrite",
+    "adminPermission": "topic.view",
+    "routes": [
+      {"scope": "public", "path": "/topic/list", "handler": "Topic_List"},
+      {"scope": "public", "path": "/topic/detail", "handler": "Topic_Detail"},
+      {"scope": "public", "path": "/topic/contents", "handler": "Topic_Contents"},
+      {"scope": "admin", "path": "/topic/list", "handler": "Topic_AdminList"},
+      {"scope": "admin", "path": "/topic/save", "handler": "Topic_Save"},
+      {"scope": "admin", "path": "/topic/delete", "handler": "Topic_Delete"},
+      {"scope": "admin", "path": "/topic/bind", "handler": "Topic_BindTerm"},
+      {"scope": "admin", "path": "/topic/bind-content", "handler": "Topic_BindContent"},
+      {"scope": "admin", "path": "/topic/unbind", "handler": "Topic_Unbind"},
+      {"scope": "admin", "path": "/topic/content/sort", "handler": "Topic_Sort"},
+      {"scope": "admin", "path": "/topic/batch-status", "handler": "Topic_Batch"},
+      {"scope": "admin", "path": "/topic/stats", "handler": "Topic_Stats"},
+      {"scope": "admin", "path": "/topic/content/list", "handler": "Topic_Links"},
+      {"scope": "view", "path": "/pack/content_topic", "handler": "Topic_Page"}
+    ]
+  }
 }

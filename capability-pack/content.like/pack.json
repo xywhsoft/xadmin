@@ -39,6 +39,31 @@
   "advisorMessage": "能力包 content.like：会记录互动计数，请确认去重策略、访客标识和滥用边界。",
   "acceptanceApiPath": "/admin/api/plugin/{pluginXid}/like/counter/list",
   "acceptanceViewPath": "/admin/view/plugin/{pluginXid}/pack/content_like",
+  "native": {
+    "version": 1,
+    "legacyCompatible": true,
+    "headers": ["native/like.h"],
+    "sources": ["native/like.c"],
+    "embed": [{"file": "native/workbench.html.tpl", "symbol": "LikeWorkbench", "domSuffix": "Likes"}],
+    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/like_indexes.sql"}],
+    "readFields": [{"name": "likeCount", "type": "integer", "expression": "LIKE_COUNT_SQL"}],
+    "detail": {"body": "native/detail.html.tpl", "data": "Like_DetailData"},
+    "adminPermission": "like.view",
+    "configure": "Like_Configure",
+    "start": "Like_Start",
+    "stop": "Like_Stop",
+    "routes": [
+      {"scope": "public", "path": "/like/status", "handler": "Like_Status"},
+      {"scope": "public", "path": "/like/count", "handler": "Like_Status"},
+      {"scope": "public", "path": "/like/create", "handler": "Like_Create"},
+      {"scope": "public", "path": "/like/cancel", "handler": "Like_Cancel"},
+      {"scope": "admin", "path": "/like/list", "handler": "Like_ListRecords"},
+      {"scope": "admin", "path": "/like/counter/list", "handler": "Like_ListCounters"},
+      {"scope": "admin", "path": "/like/stats", "handler": "Like_Stats"},
+      {"scope": "admin", "path": "/like/status", "handler": "Like_SetStatus"},
+      {"scope": "view", "path": "/pack/content_like", "handler": "Like_Page"}
+    ]
+  },
   "sourceFiles": [
     "source/content_like_pack.c"
   ],
