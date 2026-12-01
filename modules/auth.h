@@ -772,18 +772,21 @@ void Auth_UpdateURIS()
 		int needAuth = sqlite3_column_int(stmt_cache_uris, 4);
 		int needLog = sqlite3_column_int(stmt_cache_uris, 5);
 		int keepActive = sqlite3_column_int(stmt_cache_uris, 6);
+		int isPersistent = sqlite3_column_int(stmt_cache_uris, 7);
 		size_t iSize = strlen(uri);
 		RouteInfo* pInfo = RouteHTTP_Registered(uri);
 		if ( pInfo ) {
 			// 浠庢暟鎹簱鍔犺浇閰嶇疆鍒拌矾鐢辫〃
-			pInfo->AuthID = authID;
-			pInfo->bAdmin = isBackend ? true : false;
-			pInfo->bAuth = needAuth ? true : false;
+			/* An automatic fallback row can predate a package's named permission. */
+			if (!pInfo->bPluginNamedAuth || isPersistent || authID != 1) {
+				pInfo->AuthID = authID;
+				pInfo->bAdmin = isBackend ? true : false;
+				pInfo->bAuth = needAuth ? true : false;
+			}
 			pInfo->bPutLog = needLog ? true : false;
 			pInfo->bActive = keepActive ? true : false;
 		} else {
 			/* isPersistent=0 的行：路由已卸载，自动清理；持久声明保留。 */
-			int isPersistent = sqlite3_column_int(stmt_cache_uris, 7);
 			if (!isPersistent && strstr(uri, "/admin/") != uri) {
 				sqlite3_bind_int64(stmt_uris_del, 1, id);
 				sqlite3_step(stmt_uris_del);

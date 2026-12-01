@@ -18,6 +18,10 @@ typedef struct XAdminRequest {
 	bool replied;
 	bool deferred; /* owned async route; protocol returns XS_TAKEOVER */
 	bool streaming, stream_failed;
+	bool static_dispatch;
+	xfile response_file;
+	size_t response_file_size;
+	char* response_file_headers;
 	XAdminDeadline stream_deadline;
 	char* header_copy[64]; /* legacy C-string SDK views, owned for this request */
 } XAdminRequest;
@@ -154,6 +158,31 @@ static int xsHttpReplyAuto(XS_ResponseObject req, int code, const char* headers,
 	xrtFree(copy);
 	return ok ? 0 : -1;
 }
+int XAdmin_ReplyStaticFile(XS_ResponseObject req, xfile file, size_t size, const char* headers)
+{
+	if (!req || !req->static_dispatch || req->replied || req->response_file || !file || !headers) return -1;
+	char* copy = xrtStrDup(headers);
+	if (!copy) return -1;
+	req->response_file = file;
+	req->response_file_size = size;
+	req->response_file_headers = copy;
+	return 0;
+}
+
+static void XAdmin_FinishStaticFile(XAdminRequest* req)
+{
+	if (!req->response_file) return;
+	size_t size = req->response_file_size, read = 0;
+	bool head = xsReqMethodID(req) == XHTTP_METHOD_HEAD;
+	void* data = !head && size ? xrtMalloc(size) : NULL;
+	bool ok = head || !size || (data && xrtReadFull(req->response_file, data, size, &read) && read == size);
+	xrtClose(req->response_file);
+	if (ok) xsHttpReplyAuto(req, 200, req->response_file_headers, data ? data : "", size);
+	else xsHttpReplyAuto(req, 500, "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n", "Could not read static file", 0);
+	xrtFree(data);
+	xrtFree(req->response_file_headers);
+}
+
 static int xsHttpReplyFormat(XS_ResponseObject req, int code, const char* headers, const char* format, ...)
 {
 	va_list args; int count; char* text; int result;

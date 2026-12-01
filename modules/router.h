@@ -7,6 +7,7 @@
 static xpattern* G_DynamicPattern;
 static RouteInfo G_DynamicRoutes[ROUTE_DYNAMIC_MAX];
 static size_t G_DynamicCount;
+static uint64 G_DynamicRevision;
 /* 当前请求的动态路由参数镜像（XAdmin_RouteParam ABI 用；请求锁内读写）。
  * v1 的 RouteParam 无请求参数，依赖当前请求上下文——v3 分发全程持
  * G_RequestLock，等价安全。 */
@@ -58,20 +59,18 @@ static RouteInfo* AddDynamicRouteHTTP(const char* pattern, xhttpmethod methods, 
 	RouteSetMethods(route, methods, proc);
 	return route;
 }
-static bool RouteHTTP_RecompileDynamic(void)
+static bool RouteHTTP_BuildDynamic(const RouteInfo* routes, size_t count, xpattern** result)
 {
-	xpatternspec specs[ROUTE_DYNAMIC_MAX]; xpattern* pattern; size_t i;
-	if (!G_DynamicCount) {
-		xrtPatternRelease(G_DynamicPattern); G_DynamicPattern = NULL;
-		return true;
-	}
-	/* Priority/Flags 未使用，必须显式清零：重载线程的栈上是垃圾值。 */
-	memset(specs, 0, sizeof(specs));
-	for (i = 0; i < G_DynamicCount; i++) {
-		specs[i].Pattern = xrtStrView(G_DynamicRoutes[i].Path);
+	*result = NULL;
+	if (!count) return true;
+	xpatternspec specs[ROUTE_DYNAMIC_MAX] = {0};
+	for (size_t i = 0; i < count; i++) {
+		specs[i].Pattern = xrtStrView(routes[i].Path);
+		/* The matcher is compiled against slots in the published table. */
 		specs[i].Value = &G_DynamicRoutes[i];
+		specs[i].Priority = (int32)(-(int64)routes[i].DynamicPriority - 1);
 	}
-	pattern = xrtPatternCompileMany(specs, G_DynamicCount);
+	xpattern* pattern = xrtPatternCompileMany(specs, count);
 	if (!pattern) {
 		const xerror* err = xrtGetError();
 		printf("[route][error] dynamic patterns conflict or are invalid: %s\n",
@@ -79,12 +78,25 @@ static bool RouteHTTP_RecompileDynamic(void)
 		return false;
 	}
 	if (xrtPatternMaxCaptureCount(pattern) > ROUTE_PARAM_MAX) { xrtPatternRelease(pattern); return false; }
-	xrtPatternRelease(G_DynamicPattern); G_DynamicPattern = pattern;
+	*result = pattern;
 	return true;
 }
+
+static void RouteHTTP_InstallDynamic(const RouteInfo* routes, size_t count, xpattern* pattern)
+{
+	if (routes != G_DynamicRoutes && count) memcpy(G_DynamicRoutes, routes, count * sizeof(*routes));
+	G_DynamicCount = count;
+	xrtPatternRelease(G_DynamicPattern);
+	G_DynamicPattern = pattern;
+	G_DynamicRevision++;
+}
+
 static bool RouteHTTP_Compile(void)
 {
-	return RouteHTTP_RecompileDynamic();
+	xpattern* pattern = NULL;
+	if (!RouteHTTP_BuildDynamic(G_DynamicRoutes, G_DynamicCount, &pattern)) return false;
+	RouteHTTP_InstallDynamic(G_DynamicRoutes, G_DynamicCount, pattern);
+	return true;
 }
 /* 读取配置时查注册键，不把 pattern 当一次真实 HTTP 请求来匹配。 */
 static RouteInfo* RouteHTTP_Registered(const char* path)
@@ -125,6 +137,10 @@ static void RouteHTTP_Unit(void)
 	size_t i;
 	xrtMapDestroy(G_StaticRouteTableHTTP); G_StaticRouteTableHTTP = NULL;
 	xrtPatternRelease(G_DynamicPattern); G_DynamicPattern = NULL;
-	for (i = 0; i < G_DynamicCount; i++) xrtFree((void*)G_DynamicRoutes[i].Path);
+	for (i = 0; i < G_DynamicCount; i++) {
+		xrtFree((void*)G_DynamicRoutes[i].Path);
+		xrtFree((void*)G_DynamicRoutes[i].DynamicGroup);
+	}
 	G_DynamicCount = 0;
+	G_DynamicRevision++;
 }

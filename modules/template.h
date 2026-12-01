@@ -4,6 +4,16 @@
 static xroot G_TemplateRoot;
 static xmap* G_Templates;
 static xtemplateregistry* G_TemplateRegistry; /* 扩展注册表（{{#form}} 等），Form 模块装配 */
+static xtemplate* Template_CompileSource(xstrview source)
+{
+	xtemplateconfig config;
+	xrtTemplateConfigInit(&config);
+	config.Open = XRT_STR_LITERAL("{{");
+	config.Close = XRT_STR_LITERAL("}}");
+	config.Registry = G_TemplateRegistry;
+	return xrtTemplateCompileConfig(source, &config);
+}
+
 static char* MakePageWithTemplate(const char* name, xvalue* data, size_t* size)
 {
 	xbytesview key = {(cbytes)name, strlen(name)};
@@ -11,12 +21,8 @@ static char* MakePageWithTemplate(const char* name, xvalue* data, size_t* size)
 	if (size) *size = 0;
 	if (!compiled) {
 		size_t length = 0; bytes source = RootFileReadAll(G_TemplateRoot, name, &length);
-		xtemplateconfig config;
 		if (!source) return NULL;
-		xrtTemplateConfigInit(&config);
-		config.Open = XRT_STR_LITERAL("{{"); config.Close = XRT_STR_LITERAL("}}");
-		config.Registry = G_TemplateRegistry;
-		compiled = xrtTemplateCompileConfig((xstrview){(const char*)source, length}, &config);
+		compiled = Template_CompileSource(xrtStrViewN((const char*)source, length));
 		xrtFree(source);
 		if (!compiled) { printf("[template][error] %s\n", name); return NULL; }
 		if (!xrtMapSetPtr(G_Templates, key, compiled)) { xrtTemplateRelease(compiled); return NULL; }
@@ -78,17 +84,14 @@ static char* Template_RelativeKey(const char* path, size_t root_len)
 static int Template_RebuildFileProc(const char* path, size_t size, bool dir, void* param)
 {
 	TemplateRebuildContext* ctx = (TemplateRebuildContext*)param;
-	char* key; bytes source; size_t length = 0; xtemplate* compiled; xtemplateconfig config;
+	char* key; bytes source; size_t length = 0; xtemplate* compiled;
 	(void)size;
 	if (dir || !ctx || !ctx->cache) return 0;
 	key = Template_RelativeKey(path, ctx->root_len);
 	if (!key) return 0;
 	source = RootFileReadAll(G_TemplateRoot, key, &length);
 	if (!source) { ctx->failed++; xrtFree(key); return 0; }
-	xrtTemplateConfigInit(&config);
-	config.Open = XRT_STR_LITERAL("{{"); config.Close = XRT_STR_LITERAL("}}");
-	config.Registry = G_TemplateRegistry;
-	compiled = xrtTemplateCompileConfig((xstrview){(const char*)source, length}, &config);
+	compiled = Template_CompileSource(xrtStrViewN((const char*)source, length));
 	xrtFree(source);
 	if (!compiled) {
 		printf("[template][error] %s\n", key);

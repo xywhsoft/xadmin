@@ -221,9 +221,9 @@ void ServiceUnit(XS_HostInfo* host)
 {
 	(void)host;
 	if (G_BusinessStarted) {
+		Sched_Unit();
 		PluginHost_Unit();
 		Attachment_Unit();
-		Sched_Unit();
 		StandalonePage_Unit();
 #if XADMIN_WITH_SMTP
 		Mail_Unit();

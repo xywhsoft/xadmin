@@ -41,12 +41,18 @@ static bool PluginHost_Reload(const char* sXid);
 #define PLUGIN_NAME_MAX   64
 #define PLUGIN_PATH_MAX   420
 #define PLUGIN_ROUTES_MAX 256 /* 生成插件（cms.article）注册 220+ 路由 */
-#define PLUGIN_DYN_MAX    16
-#define PLUGIN_HOST_VERSION "4.4.0" /* additive SDK APIs; ABI layout stays v4 */
+#define PLUGIN_DYN_MAX    XADMIN_PLUGIN_DYNAMIC_ROUTE_LIMIT
+#define PLUGIN_HOST_VERSION "4.6.0" /* additive SDK APIs; ABI layout stays v4 */
 #define PLUGIN_EVT_MAX    128
 #define PLUGIN_HOOK_MAX   128
 #define PLUGIN_SVC_MAX    32
 #define PLUGIN_HOOK_CHAIN 16
+#define PLUGIN_PERIODIC_TASKS_MAX 8
+
+typedef struct PluginPeriodicTask {
+	XAdminPeriodicTaskProc proc;
+	int64 interval, next;
+} PluginPeriodicTask;
 
 typedef struct PluginInstance {
 	char xid[PLUGIN_NAME_MAX];
@@ -71,8 +77,9 @@ typedef struct PluginInstance {
 	bool stopping; /* unlocked channel join: reject concurrent restart/unload */
 	str routePaths[PLUGIN_ROUTES_MAX]; /* RouteInfo.Path 指针的所有权在实例 */
 	size_t routeCount;
-	str dynPatterns[PLUGIN_DYN_MAX];   /* 本插件注册的动态路由 pattern（所有权在实例） */
-	size_t dynCount;
+	PluginPeriodicTask periodic[PLUGIN_PERIODIC_TASKS_MAX];
+	size_t periodicCount;
+	XAdminStaticResponder staticResponder;
 	XAdminHostContext hostContext;     /* 聚合宿主上下文（注入槽位 7；实例存续期有效） */
 } PluginInstance;
 
@@ -205,6 +212,12 @@ static bool XAdmin_CheckAdminCSRF(XS_RequestObject req, xvalue* session)
         XA_IsHex(token, 64) && xrtConstTimeEqual(field->Value.Data, token, 64);
 }
 
+bool XAdmin_AdminSessionHasGrant(xvalue* session, int auth_id)
+{
+	return auth_id > 0 && xrtValueType(session) == XVALUE_OBJECT &&
+		Auth_DBRoleGetAccess(ValueInt(session, "roleID"), auth_id, NULL);
+}
+
 #include "../src/net/plugin_async.c"
 #include "../src/net/plugin_stream.c"
 #include "../src/net/plugin_channel.c"
@@ -317,11 +330,10 @@ static bool Plugin_StaticLooksVersioned(const char* sRelPath)
 }
 
 /* ETag/Last-Modified/Cache-Control 响应头（v1 "p-mtime-size" 语义）。 */
-static char* Plugin_StaticBuildHeader(const char* sContentType, const char* sFilePath, const char* sRelPath)
+static char* Plugin_StaticBuildHeader(const char* sContentType, const xfileinfo* info, const char* sRelPath)
 {
-	xfileinfo info; char* sModifiedText; const char* sCacheControl; char* sHeader;
-	if (!sFilePath || !xrtPathStat(sFilePath, true, &info) || info.Type != XFILE_TYPE_FILE) return NULL;
-	sModifiedText = TimeText(info.Changed * 1000, TIME_TEXT_DATETIME);
+	char* sModifiedText; const char* sCacheControl; char* sHeader;
+	sModifiedText = TimeText(info->Changed * 1000, TIME_TEXT_DATETIME);
 	sCacheControl = Plugin_StaticLooksVersioned(sRelPath)
 		? "public, max-age=31536000, immutable"
 		: "no-cache";
@@ -329,8 +341,8 @@ static char* Plugin_StaticBuildHeader(const char* sContentType, const char* sFil
 		"Content-Type: %s\r\nCache-Control: %s\r\nETag: \"p-%lld-%llu\"\r\nLast-Modified: %s\r\n",
 		sContentType ? sContentType : "application/octet-stream",
 		sCacheControl,
-		(long long)info.Changed,
-		(unsigned long long)info.Size,
+		(long long)info->Changed,
+		(unsigned long long)info->Size,
 		sModifiedText ? sModifiedText : "1970-01-01 00:00:00");
 	xrtFree(sModifiedText);
 	return sHeader;
@@ -341,13 +353,25 @@ static void Plugin_ReplyStatic404(XS_ResponseObject objResp)
 	xsHttpReplyAuto(objResp, 404, HTTP_CT_HTML, "<h1>404</h1>", 0);
 }
 
+static bool Plugin_StaticCanonicalSegments(const char* path)
+{
+	for (const char* segment = path; *segment;) {
+		const char* end = strchr(segment, '/');
+		if (!end) end = segment + strlen(segment);
+		if (end == segment || end[-1] == '.' || end[-1] == ' ') return false;
+		if (!*end) return true;
+		segment = end + 1;
+	}
+	return false;
+}
+
 /* /plugin-static/<xid>/<相对路径> 静态文件服务：仅 GET/HEAD，仅已启动插件，
  * MIME 白名单，sourcemap 门控，16MB 上限；前缀命中后一律自行应答。 */
 static bool Plugin_TryServeStatic(const char* sPath, XAdminRequest* req)
 {
 	const char* sCursor; const char* sSlash; const char* sRelPath; const char* sMime;
 	char sXid[PLUGIN_NAME_MAX]; size_t iXidLen; PluginInstance* inst;
-	char* sFilePath; char* sHeader; size_t iSize = 0; bytes pData;
+	char* sFilePath;
 	if (!sPath || strncmp(sPath, PLUGIN_STATIC_PREFIX, strlen(PLUGIN_STATIC_PREFIX)) != 0) return false;
 	if (xsReqMethodID(req) != XHTTP_METHOD_GET && xsReqMethodID(req) != XHTTP_METHOD_HEAD) {
 		Plugin_ReplyStatic404(req);
@@ -367,7 +391,18 @@ static bool Plugin_TryServeStatic(const char* sPath, XAdminRequest* req)
 	}
 	inst = Plugin_Find(sXid);
 	if (!inst || !inst->started) { Plugin_ReplyStatic404(req); return true; }
-	sFilePath = xrtPathJoin(xrtPathJoin(inst->rootPath, inst->staticDir), sRelPath);
+	if (inst->staticResponder) {
+		/* A second spelling that resolves to the same disk file must not
+		 * miss the plugin's URL lookup and then fall through to that file. */
+		if (!Plugin_StaticCanonicalSegments(sRelPath)) {
+			Plugin_ReplyStatic404(req);
+			return true;
+		}
+		if (inst->staticResponder(sRelPath, req, req)) return true;
+	}
+	char* directory = xrtPathJoin(inst->rootPath, inst->staticDir);
+	sFilePath = directory ? xrtPathJoin(directory, sRelPath) : NULL;
+	xrtFree(directory);
 	if (!sFilePath) { Plugin_ReplyStatic404(req); return true; }
 	sMime = Plugin_StaticMimeByPath(sFilePath);
 	if (!sMime || (Plugin_IsSourceMapPath(sFilePath) && !inst->allowSourceMap)) {
@@ -375,25 +410,18 @@ static bool Plugin_TryServeStatic(const char* sPath, XAdminRequest* req)
 		Plugin_ReplyStatic404(req);
 		return true;
 	}
-	sHeader = Plugin_StaticBuildHeader(sMime, sFilePath, sRelPath);
-	if (!sHeader) {
-		xrtFree(sFilePath);
+	const xfileoptions options = {.Flags = XFILE_READ, .Share = XFILE_SHARE_READ | XFILE_SHARE_DELETE};
+	xfile file = xrtFileOpen(sFilePath, &options);
+	xrtFree(sFilePath);
+	xfileinfo info;
+	char* header = file && xrtFileStat(file, &info) && info.Type == XFILE_TYPE_FILE &&
+		info.Size <= PLUGIN_STATIC_MAX_FILE_SIZE ? Plugin_StaticBuildHeader(sMime, &info, sRelPath) : NULL;
+	bool queued = header && XAdmin_ReplyStaticFile(req, file, (size_t)info.Size, header) == 0;
+	xrtFree(header);
+	if (!queued) {
+		if (file) xrtClose(file);
 		Plugin_ReplyStatic404(req);
-		return true;
 	}
-	if (xsReqMethodID(req) == XHTTP_METHOD_HEAD) {
-		xsHttpReplyAuto(req, 200, sHeader, "", 0);
-		xrtFree(sHeader); xrtFree(sFilePath);
-		return true;
-	}
-	pData = xrtFileReadAll(sFilePath, &iSize);
-	if (!pData || iSize > PLUGIN_STATIC_MAX_FILE_SIZE) {
-		xrtFree(pData); xrtFree(sHeader); xrtFree(sFilePath);
-		Plugin_ReplyStatic404(req);
-		return true;
-	}
-	xsHttpReplyAuto(req, 200, sHeader, pData, iSize);
-	xrtFree(pData); xrtFree(sHeader); xrtFree(sFilePath);
 	return true;
 }
 
@@ -425,11 +453,32 @@ int XAdmin_LoadPluginPage(XAdminPluginHandle plugin_handle, XS_ResponseObject ob
 	return 1;
 }
 
+xtemplate* XAdmin_CompilePluginTemplate(xstrview source)
+{
+	return Template_CompileSource(source);
+}
+
+xtemplate* XAdmin_CompilePluginTemplateWith(xstrview source, const xtemplateextension* extension)
+{
+	if (!extension || extension->Drop) return NULL;
+	xtemplateextension extensions[] = {G_FormTemplateExtension, *extension};
+	xtemplateregistry* registry = xrtTemplateRegistryCreate(extensions, 2);
+	if (!registry) return NULL;
+	xtemplateconfig config;
+	xrtTemplateConfigInit(&config);
+	config.Open = XRT_STR_LITERAL("{{");
+	config.Close = XRT_STR_LITERAL("}}");
+	config.Registry = registry;
+	xtemplate* page = xrtTemplateCompileConfig(source, &config);
+	xrtTemplateRegistryRelease(registry);
+	return page;
+}
+
 char* XAdmin_RenderPluginTemplate(XAdminPluginHandle plugin_handle, const char* sTemplate, xvalue* tblData, size_t* pRetSize, char** psError)
 {
 	PluginInstance* inst = Plugin_ResourceResolve(plugin_handle);
 	char* sDir; char* sFilePath; char* sSource; size_t iLen = 0; char* sOutput;
-	xtemplateconfig config; xtemplate* compiled;
+	xtemplate* compiled;
 	if (psError) *psError = NULL;
 	if (pRetSize) *pRetSize = 0;
 	if (!inst || !sTemplate || !sTemplate[0] || !Plugin_ResourceIsSafeRelativePath(sTemplate)) {
@@ -440,10 +489,7 @@ char* XAdmin_RenderPluginTemplate(XAdminPluginHandle plugin_handle, const char* 
 	sFilePath = sDir ? xrtPathJoin(sDir, sTemplate) : NULL;
 	sSource = sFilePath ? (char*)xrtFileReadAll(sFilePath, &iLen) : NULL;
 	if (sSource) {
-		xrtTemplateConfigInit(&config);
-		config.Open = XRT_STR_LITERAL("{{"); config.Close = XRT_STR_LITERAL("}}");
-		config.Registry = G_TemplateRegistry;
-		compiled = xrtTemplateCompileConfig((xstrview){sSource, iLen}, &config);
+		compiled = XAdmin_CompilePluginTemplate(xrtStrViewN(sSource, iLen));
 		xrtFree(sSource);
 		if (!compiled) {
 			if (psError) *psError = xrtFormat("plugin template parse failed: %s", sTemplate);
@@ -763,6 +809,8 @@ static void Plugin_CleanupResources(PluginInstance* inst)
 {
 	sqlite3_stmt* stmt = NULL;
 	bool bReload = false;
+	inst->periodicCount = 0;
+	inst->staticResponder = NULL;
 	if (sqlite3_prepare_v2(G_DB,
 		"SELECT resource_type, resource_ref FROM plugin_resource "
 		"WHERE xid=? AND generation=? AND status='active';", -1, &stmt, NULL) != SQLITE_OK)
@@ -816,6 +864,14 @@ static PluginInstance* Plugin_Caller(void)
 	return &G_Plugins[G_PluginRegIdx];
 }
 
+int XAdmin_RegisterStaticResponder(XAdminPluginHandle handle, XAdminStaticResponder respond)
+{
+	PluginInstance* inst = Plugin_Caller();
+	if (!inst || handle != inst || !respond || inst->staticResponder) return -1;
+	inst->staticResponder = respond;
+	return 0;
+}
+
 int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl* decl, XAdminRouteToken* token)
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
@@ -839,6 +895,7 @@ int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl
 	route->bAdmin = decl->admin_only ? true : false;
 	route->AuthID = (uint32)decl->auth_id;
 	route->AuthLevel = (uint32)decl->auth_level;
+	route->bPluginNamedAuth = decl->need_auth && decl->auth_id > 1;
 	RouteSetMethods(route, XHTTP_METHOD_ANY, (XAdminRouteProc)decl->proc);
 	route->PluginOwner = inst;
 	inst->routePaths[inst->routeCount++] = (str)route->Path;
@@ -863,6 +920,24 @@ int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl
 		Plugin_ReloadPermissionCaches();
 	}
 	if (token) *token = (XAdminRouteToken)(uintptr_t)route;
+	return 0;
+}
+
+int XAdmin_RegisterParallelReadRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl)
+{
+	XAdminRouteToken token = 0;
+	if (!decl || !decl->path || strncmp(decl->path, "/api/plugin/", sizeof("/api/plugin/") - 1) ||
+		decl->need_auth || decl->admin_only || XAdmin_RegisterRoute(handle, decl, &token) != 0) return -1;
+	((RouteInfo*)(uintptr_t)token)->bParallelRead = true;
+	return 0;
+}
+
+int XAdmin_RegisterIsolatedWriteRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl)
+{
+	XAdminRouteToken token = 0;
+	if (!decl || !decl->path || strncmp(decl->path, "/admin/api/plugin/", sizeof("/admin/api/plugin/") - 1) ||
+		!decl->need_auth || !decl->admin_only || XAdmin_RegisterRoute(handle, decl, &token) != 0) return -1;
+	((RouteInfo*)(uintptr_t)token)->bIsolatedWrite = true;
 	return 0;
 }
 
@@ -907,60 +982,146 @@ int XAdmin_RouteParam(int index, char* out_value, size_t out_cap)
 	return 0;
 }
 
-static bool Plugin_DynamicRouteRemove(const char* pattern)
+static bool Plugin_ValidDynamicRoute(const XAdminDynamicRouteDecl* decl)
 {
-	size_t i;
-	for (i = 0; i < G_DynamicCount; i++) {
-		if (!strcmp(G_DynamicRoutes[i].Path, pattern)) {
-			xrtFree((void*)G_DynamicRoutes[i].Path);
-			memmove(&G_DynamicRoutes[i], &G_DynamicRoutes[i + 1], (G_DynamicCount - i - 1) * sizeof(RouteInfo));
-			G_DynamicCount--;
-			return true;
-		}
-	}
-	return false;
+	return decl && decl->pattern && decl->pattern[0] == '/' && decl->proc &&
+		(!decl->method || RouteMethodsValid((xhttpmethod)decl->method));
+}
+
+static void Plugin_SetDynamicRoute(RouteInfo* route, PluginInstance* inst, const XAdminDynamicRouteDecl* decl)
+{
+	route->bAuth = decl->need_auth;
+	route->bAdmin = decl->admin_only;
+	route->AuthID = (uint32)decl->auth_id;
+	route->AuthLevel = (uint32)decl->auth_level;
+	route->bPutLog = decl->need_log;
+	route->bActive = decl->keep_active;
+	route->PluginOwner = inst;
+	route->DynamicPriority = decl->priority;
+	xhttpmethod methods = decl->method ? (xhttpmethod)decl->method : XHTTP_METHOD_ANY;
+	RouteSetMethods(route, methods, (XAdminRouteProc)decl->proc);
+}
+
+static void Plugin_FreeDynamicRoute(const RouteInfo* route)
+{
+	xrtFree((void*)route->Path);
+	xrtFree((void*)route->DynamicGroup);
 }
 
 int XAdmin_RegisterDynamicRoute(XAdminPluginHandle plugin_handle, const XAdminDynamicRouteDecl* decl, XAdminRouteToken* token)
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
-	RouteInfo* route = NULL;
-	bool existed = false;
-	size_t i;
-	xhttpmethod methods;
-	if (!inst || !inst->started || !decl || !decl->pattern || decl->pattern[0] != '/' || !decl->proc)
-		return -1;
-	if (inst->dynCount >= PLUGIN_DYN_MAX)
-		return -1;
-	for (i = 0; i < G_DynamicCount; i++)
-		if (!strcmp(G_DynamicRoutes[i].Path, decl->pattern)) { route = &G_DynamicRoutes[i]; existed = true; break; }
-	if (!route) {
-		str copy;
-		if (G_DynamicCount == ROUTE_DYNAMIC_MAX || !(copy = xrtStrDup(decl->pattern)))
-			return -1;
-		route = &G_DynamicRoutes[G_DynamicCount++];
-		memset(route, 0, sizeof(*route));
-		route->Path = copy;
-		route->bAdmin = route->bAuth = true;
+	if (!inst || !inst->started || !Plugin_ValidDynamicRoute(decl)) return -1;
+	size_t count = G_DynamicCount, slot = count, owned = 0;
+	for (size_t i = 0; i < count; i++) {
+		if (G_DynamicRoutes[i].PluginOwner == inst) owned++;
+		if (!strcmp(G_DynamicRoutes[i].Path, decl->pattern)) slot = i;
 	}
-	route->bAuth = decl->need_auth ? true : false;
-	route->bAdmin = decl->admin_only ? true : false;
-	route->AuthID = (uint32)decl->auth_id;
-	route->AuthLevel = (uint32)decl->auth_level;
-	route->bPutLog = decl->need_log ? true : false;
-	route->bActive = decl->keep_active ? true : false;
-	methods = decl->method ? (xhttpmethod)decl->method : XHTTP_METHOD_ANY;
-	RouteSetMethods(route, methods, (XAdminRouteProc)decl->proc);
-	route->PluginOwner = inst;
-	/* 运行时注册须立即重编译 pattern 树；失败回滚本次添加 */
-	if (!RouteHTTP_RecompileDynamic()) {
-		if (!existed) Plugin_DynamicRouteRemove(decl->pattern);
+	bool adding = slot == count;
+	if (adding ? count >= ROUTE_DYNAMIC_MAX || owned >= PLUGIN_DYN_MAX :
+		G_DynamicRoutes[slot].PluginOwner != inst || G_DynamicRoutes[slot].DynamicGroup) return -1;
+	RouteInfo routes[ROUTE_DYNAMIC_MAX];
+	memcpy(routes, G_DynamicRoutes, count * sizeof(*routes));
+	if (adding) {
+		routes[count] = (RouteInfo){0};
+		routes[count++].Path = xrtStrDup(decl->pattern);
+		if (!routes[slot].Path) return -1;
+	}
+	Plugin_SetDynamicRoute(&routes[slot], inst, decl);
+	xpattern* matcher = NULL;
+	if (!RouteHTTP_BuildDynamic(routes, count, &matcher)) {
+		if (adding) Plugin_FreeDynamicRoute(&routes[slot]);
 		return -1;
 	}
-	if (!existed)
-		inst->dynPatterns[inst->dynCount++] = xrtStrDup(decl->pattern);
-	Plugin_LedgerAdd(inst, "route", decl->path ? decl->path : decl->pattern, decl->pattern, "auto_unload");
-	if (token) *token = (XAdminRouteToken)(uintptr_t)route;
+	RouteHTTP_InstallDynamic(routes, count, matcher);
+	if (adding) Plugin_LedgerAdd(inst, "route", decl->path ? decl->path : decl->pattern, decl->pattern, "auto_unload");
+	if (token) *token = (XAdminRouteToken)(uintptr_t)&G_DynamicRoutes[slot];
+	return 0;
+}
+
+struct XAdminDynamicRoutePlan {
+	PluginInstance* owner;
+	int generation;
+	uint64 revision;
+	char* group;
+	xpattern* matcher;
+	size_t kept;
+	size_t count;
+	RouteInfo routes[ROUTE_DYNAMIC_MAX];
+	char* keys[PLUGIN_DYN_MAX];
+};
+
+static bool Plugin_RouteInGroup(const RouteInfo* route, const PluginInstance* owner, const char* group)
+{
+	return route->PluginOwner == owner && route->DynamicGroup && !strcmp(route->DynamicGroup, group);
+}
+
+void XAdmin_ReleaseDynamicRouteGroup(XAdminDynamicRoutePlan plan)
+{
+	if (!plan) return;
+	xrtPatternRelease(plan->matcher);
+	for (size_t i = plan->kept; i < plan->count; i++) Plugin_FreeDynamicRoute(&plan->routes[i]);
+	for (size_t i = 0; i < PLUGIN_DYN_MAX; i++) xrtFree(plan->keys[i]);
+	xrtFree(plan->group);
+	xrtFree(plan);
+}
+
+XAdminDynamicRoutePlan XAdmin_PrepareDynamicRouteGroup(XAdminPluginHandle plugin_handle, const char* group,
+	const XAdminDynamicRouteDecl* decls, size_t count)
+{
+	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
+	if (!inst || !inst->started || !group || !*group || count > PLUGIN_DYN_MAX || (count && !decls)) return NULL;
+	XAdminDynamicRoutePlan plan = xrtMalloc(sizeof(*plan));
+	if (!plan) return NULL;
+	memset(plan, 0, sizeof(*plan));
+	plan->owner = inst;
+	plan->generation = inst->generation;
+	plan->revision = G_DynamicRevision;
+	plan->group = xrtStrDup(group);
+	if (!plan->group) goto failed;
+	size_t owned = 0;
+	for (size_t i = 0; i < G_DynamicCount; i++) {
+		const RouteInfo* route = &G_DynamicRoutes[i];
+		if (Plugin_RouteInGroup(route, inst, group)) continue;
+		if (route->PluginOwner == inst) owned++;
+		plan->routes[plan->kept++] = *route;
+	}
+	plan->count = plan->kept;
+	if (owned + count > PLUGIN_DYN_MAX || plan->kept + count > ROUTE_DYNAMIC_MAX) goto failed;
+	for (size_t i = 0; i < count; i++) {
+		const XAdminDynamicRouteDecl* decl = &decls[i];
+		if (!Plugin_ValidDynamicRoute(decl)) goto failed;
+		for (size_t j = 0; j < plan->count; j++)
+			if (!strcmp(plan->routes[j].Path, decl->pattern)) goto failed;
+		RouteInfo* route = &plan->routes[plan->count++];
+		route->Path = xrtStrDup(decl->pattern);
+		route->DynamicGroup = xrtStrDup(group);
+		plan->keys[i] = xrtStrDup(decl->path ? decl->path : decl->pattern);
+		if (!route->Path || !route->DynamicGroup || !plan->keys[i]) goto failed;
+		Plugin_SetDynamicRoute(route, inst, decl);
+	}
+	if (RouteHTTP_BuildDynamic(plan->routes, plan->count, &plan->matcher)) return plan;
+failed:
+	XAdmin_ReleaseDynamicRouteGroup(plan);
+	return NULL;
+}
+
+int XAdmin_CommitDynamicRouteGroup(XAdminDynamicRoutePlan plan)
+{
+	if (!plan || plan->revision != G_DynamicRevision || !plan->owner->started ||
+		plan->owner->generation != plan->generation) return -1;
+	PluginInstance* inst = plan->owner;
+	for (size_t i = 0; i < G_DynamicCount; i++) {
+		const RouteInfo* route = &G_DynamicRoutes[i];
+		if (!Plugin_RouteInGroup(route, inst, plan->group)) continue;
+		Plugin_LedgerRemove(inst->xid, inst->generation, "route", route->Path);
+		Plugin_FreeDynamicRoute(route);
+	}
+	RouteHTTP_InstallDynamic(plan->routes, plan->count, plan->matcher);
+	plan->matcher = NULL;
+	for (size_t i = plan->kept; i < plan->count; i++)
+		Plugin_LedgerAdd(inst, "route", plan->keys[i - plan->kept], G_DynamicRoutes[i].Path, "auto_unload");
+	plan->count = plan->kept;
 	return 0;
 }
 
@@ -1302,6 +1463,35 @@ int XAdmin_EmitEvent(XAdminPluginHandle plugin_handle, const char* event_name, v
 		if (G_PluginEvents[i].used && !strcmp(G_PluginEvents[i].name, event_name))
 			G_PluginEvents[i].proc(event_name, payload, payload_size);
 	return 0;
+}
+
+int XAdmin_RegisterPeriodicTask(XAdminPluginHandle handle, uint32 seconds, XAdminPeriodicTaskProc proc)
+{
+	PluginInstance* inst = Plugin_Caller();
+	if (!inst || inst != handle || !inst->started || !proc || !seconds || seconds > 86400 ||
+		inst->periodicCount >= PLUGIN_PERIODIC_TASKS_MAX) return -1;
+	for (size_t i = 0; i < inst->periodicCount; i++) if (inst->periodic[i].proc == proc) return -1;
+	int64 interval = (int64)seconds * 1000000;
+	inst->periodic[inst->periodicCount++] = (PluginPeriodicTask){proc, interval, XAdmin_UnixNowUs() + interval};
+	return 0;
+}
+
+static void Plugin_RunPeriodicTasks(int64 now)
+{
+	xrtMutexLock(G_RequestLock);
+	for (size_t i = 0; i < G_PluginCount; i++) {
+		PluginInstance* inst = &G_Plugins[i];
+		if (!inst->started || inst->stopping) continue;
+		for (size_t j = 0; j < inst->periodicCount; j++) {
+			PluginPeriodicTask* task = &inst->periodic[j];
+			if (task->next > now) continue;
+			task->next = now + task->interval;
+			inst->activeIo++;
+			task->proc(now);
+			inst->activeIo--;
+		}
+	}
+	xrtMutexUnlock(G_RequestLock);
 }
 
 int XAdmin_RegisterHook(XAdminPluginHandle plugin_handle, const XAdminHookDecl* decl, XAdminHookToken* token)
@@ -1831,8 +2021,13 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 			{"XAdmin_MultipartBoundary", (const void*)XAdmin_MultipartBoundary},
 			{"XAdmin_MultipartNext", (const void*)XAdmin_MultipartNext},
 			{"XAdmin_RegisterRoute", (const void*)XAdmin_RegisterRoute},
+			{"XAdmin_RegisterParallelReadRoute", (const void*)XAdmin_RegisterParallelReadRoute},
+			{"XAdmin_RegisterIsolatedWriteRoute", (const void*)XAdmin_RegisterIsolatedWriteRoute},
 			{"XAdmin_UnregisterRoute", (const void*)XAdmin_UnregisterRoute},
 			{"XAdmin_RegisterDynamicRoute", (const void*)XAdmin_RegisterDynamicRoute},
+			{"XAdmin_PrepareDynamicRouteGroup", (const void*)XAdmin_PrepareDynamicRouteGroup},
+			{"XAdmin_CommitDynamicRouteGroup", (const void*)XAdmin_CommitDynamicRouteGroup},
+			{"XAdmin_ReleaseDynamicRouteGroup", (const void*)XAdmin_ReleaseDynamicRouteGroup},
 			{"XAdmin_Free", (const void*)XAdmin_Free},
 			{"XAdmin_ReqPath", (const void*)XAdmin_ReqPath},
 			{"XAdmin_ReqRemote", (const void*)XAdmin_ReqRemote},
@@ -1844,12 +2039,16 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 			{"XAdmin_RegisterAuthGroup", (const void*)XAdmin_RegisterAuthGroup},
 			{"XAdmin_UnregisterAuthGroup", (const void*)XAdmin_UnregisterAuthGroup},
 			{"XAdmin_RegisterAuth", (const void*)XAdmin_RegisterAuth},
+			{"XAdmin_AdminSessionHasGrant", (const void*)XAdmin_AdminSessionHasGrant},
 			{"XAdmin_UnregisterAuth", (const void*)XAdmin_UnregisterAuth},
 			{"XAdmin_RegisterUriAuth", (const void*)XAdmin_RegisterUriAuth},
 			{"XAdmin_UnregisterUriAuth", (const void*)XAdmin_UnregisterUriAuth},
 			{"XAdmin_ListenEvent", (const void*)XAdmin_ListenEvent},
 			{"XAdmin_UnlistenEvent", (const void*)XAdmin_UnlistenEvent},
 			{"XAdmin_EmitEvent", (const void*)XAdmin_EmitEvent},
+			{"XAdmin_RegisterPeriodicTask", (const void*)XAdmin_RegisterPeriodicTask},
+			{"XAdmin_RegisterStaticResponder", (const void*)XAdmin_RegisterStaticResponder},
+			{"XAdmin_ReplyStaticFile", (const void*)XAdmin_ReplyStaticFile},
 			{"XAdmin_RegisterHook", (const void*)XAdmin_RegisterHook},
 			{"XAdmin_UnregisterHook", (const void*)XAdmin_UnregisterHook},
 			{"XAdmin_InvokeHook", (const void*)XAdmin_InvokeHook},
@@ -1861,6 +2060,8 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 			{"XAdmin_SetPluginEnabled", (const void*)XAdmin_SetPluginEnabled},
 			{"XAdmin_LoadPluginPage", (const void*)XAdmin_LoadPluginPage},
 			{"XAdmin_RenderPluginTemplate", (const void*)XAdmin_RenderPluginTemplate},
+			{"XAdmin_CompilePluginTemplate", (const void*)XAdmin_CompilePluginTemplate},
+			{"XAdmin_CompilePluginTemplateWith", (const void*)XAdmin_CompilePluginTemplateWith},
 			{"XAdmin_PluginOptionLoad", (const void*)XAdmin_PluginOptionLoad},
 			{"XAdmin_PluginOptionSave", (const void*)XAdmin_PluginOptionSave},
 			{"XAdmin_PluginResourcePath", (const void*)XAdmin_PluginResourcePath},
@@ -1961,14 +2162,17 @@ static void Plugin_RemoveRoutes(PluginInstance* inst)
 		xrtFree(inst->routePaths[i]);
 	}
 	inst->routeCount = 0;
-	if (inst->dynCount) {
-		for (size_t i = 0; i < inst->dynCount; i++) {
-			Plugin_DynamicRouteRemove(inst->dynPatterns[i]);
-			xrtFree(inst->dynPatterns[i]);
-		}
-		inst->dynCount = 0;
-		RouteHTTP_RecompileDynamic();
-	}
+	RouteInfo routes[ROUTE_DYNAMIC_MAX];
+	size_t count = 0;
+	for (size_t i = 0; i < G_DynamicCount; i++)
+		if (G_DynamicRoutes[i].PluginOwner != inst) routes[count++] = G_DynamicRoutes[i];
+	if (count == G_DynamicCount) return;
+	xpattern* matcher = NULL;
+	/* A failed rebuild must not retain callbacks from the unloaded image. */
+	RouteHTTP_BuildDynamic(routes, count, &matcher);
+	for (size_t i = 0; i < G_DynamicCount; i++)
+		if (G_DynamicRoutes[i].PluginOwner == inst) Plugin_FreeDynamicRoute(&G_DynamicRoutes[i]);
+	RouteHTTP_InstallDynamic(routes, count, matcher);
 }
 
 static bool Plugin_RecordActive(PluginInstance* inst)

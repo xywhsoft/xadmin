@@ -19,8 +19,13 @@ typedef struct RouteInfo {
 	const char* Path; /* 权限配置键：静态 URI 或动态 pattern，不是某次捕获的实际路径。 */
 	bool bAuth, bAdmin, bPutLog, bActive;
 	bool bMaskBody; /* 攻击评审 F2：true 时该路由日志不记录请求体（口令类接口）。 */
+	bool bPluginNamedAuth;
+	bool bParallelRead;
+	bool bIsolatedWrite;
 	uint32 AuthID, AuthLevel;
 	void* PluginOwner; /* internal admission gate while a plugin joins channels */
+	const char* DynamicGroup;
+	int DynamicPriority;
 } RouteInfo;
 static xmap* G_StaticRouteTableHTTP;
 static const xhttpmethod G_Methods[10] = {

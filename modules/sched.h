@@ -826,6 +826,7 @@ static void Sched_FreeWorkerContext(SchedWorkerContext* ctx)
 }
 
 static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool allowDisabled, bool due, str* outMessage);
+static void Plugin_RunPeriodicTasks(int64 now);
 void Sched_NotifyChanged(void);
 
 static int32 Sched_WorkerProc(ptr param)
@@ -1130,6 +1131,7 @@ static void Sched_ApplyMisfirePolicies(sqlite3* db)
 static int32 Sched_ThreadProc(ptr param)
 {
 	sqlite3* db = Sched_OpenStandaloneDB();
+	int64 pluginTick = 0;
 	(void)param;
 
 	if (!db) return 1;
@@ -1143,6 +1145,10 @@ static int32 Sched_ThreadProc(ptr param)
 		xrtMutexUnlock(G_SchedLock);
 
 		now = XAdmin_UnixNowUs();
+		if (now >= pluginTick) {
+			Plugin_RunPeriodicTasks(now);
+			pluginTick = now + 1000000;
+		}
 		memset(&task, 0, sizeof(task));
 		if (Sched_FetchDueTask(db, now, &task)) {
 			bool handled = Sched_StartTaskRunInternal(task.id, "scheduler", false, true, NULL);

@@ -54,7 +54,20 @@ static void XAdmin_Dispatch(XAdminRequest* req, const RouteInfo* route, bool ali
 		}
 	}
 	for (i = 0; i < 10; i++) if (xsReqMethodID(req) == G_Methods[i]) proc = route->Proc[i];
-	if (proc) proc(req->raw->server, req->raw->host, req, req, session);
+	bool independent = route->bParallelRead &&
+		(xsReqMethodID(req) == XHTTP_METHOD_GET || xsReqMethodID(req) == XHTTP_METHOD_HEAD);
+	bool isolated = route->bIsolatedWrite &&
+		(xsReqMethodID(req) == XHTTP_METHOD_POST || xsReqMethodID(req) == XHTTP_METHOD_DELETE);
+	if (proc && owner && (independent || isolated)) {
+		xvalue* snapshot = isolated ? xrtValueDeepClone(session) : NULL;
+		if (isolated && !snapshot) { XA_Reply(req,503,"could not snapshot authorization",NULL,NULL); goto done; }
+		owner->activeIo++;
+		xrtMutexUnlock(G_RequestLock);
+		proc(req->raw->server, req->raw->host, req, req, snapshot);
+		xrtValueRelease(snapshot);
+		xrtMutexLock(G_RequestLock);
+		owner->activeIo--;
+	} else if (proc) proc(req->raw->server, req->raw->host, req, req, session);
 	else RouteHTTP_Reply405(req, route);
 done:
 	xrtValueRelease(session);
@@ -113,16 +126,16 @@ XS_RequestResult RequestProc(XS_HttpReq* raw)
 		route = *found; XAdmin_Dispatch(&req, &route, alias);
 		if (!req.replied && !req.deferred) xsHttpReplyAuto(&req, 500, HTTP_CT_TEXT, "handler did not produce a response", 0);
 	}
-	xrtMutexUnlock(G_RequestLock);
+	bool handled = false;
 	if (!found) {
-		/* 路由未命中：独立页面按 URI 兜底，其次插件静态资源（均免鉴权）。
-		 * req.path 指向 target，须在两处兜底都放弃后才能释放。 */
-		bool handled = StandalonePage_Dispatch(req.path, &req)
-			|| Plugin_TryServeStatic(req.path, &req);
-		XAdmin_RequestHeadersRelease(&req);
-		xrtFree(req.body); xrtFree(target);
-		return handled ? XS_OK : XS_FALLBACK;
+		req.static_dispatch = true;
+		handled = StandalonePage_Dispatch(req.path, &req) || Plugin_TryServeStatic(req.path, &req);
+		req.static_dispatch = false;
 	}
-	XAdmin_RequestHeadersRelease(&req);xrtFree(req.body); xrtFree(target);
-	return req.deferred ? XS_TAKEOVER : XS_OK;
+	xrtMutexUnlock(G_RequestLock);
+	XAdmin_FinishStaticFile(&req);
+	XAdmin_RequestHeadersRelease(&req);
+	xrtFree(req.body);
+	xrtFree(target);
+	return req.deferred ? XS_TAKEOVER : (found || handled ? XS_OK : XS_FALLBACK);
 }

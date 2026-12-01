@@ -25,6 +25,7 @@ typedef void* XS_ResponseObject;
 #endif
 
 #define XADMIN_ABI_VERSION 4
+#define XADMIN_PLUGIN_DYNAMIC_ROUTE_LIMIT 16
 
 #define XADMIN_GLOBAL_MAIN_DB 1
 #define XADMIN_GLOBAL_OPTION_TABLE 2
@@ -58,6 +59,7 @@ typedef struct XAdminChannelConfig {
 	void (*on_close)(XAdminChannel channel, uint16_t code, void* data);
 } XAdminChannelConfig;
 typedef uintptr_t XAdminRouteToken;
+typedef struct XAdminDynamicRoutePlan* XAdminDynamicRoutePlan;
 typedef uintptr_t XAdminMenuToken;
 typedef uintptr_t XAdminAuthGroupToken;
 typedef uintptr_t XAdminAuthToken;
@@ -108,7 +110,7 @@ typedef struct {
 } XAdminRouteDecl;
 
 /* 动态（pattern 参数）路由：pattern 为 v3 pattern 方言（/api/x/{name} 形式，
- * 命名捕获经 XAdmin_RouteParam 读取）。path 仅作登记键。 */
+ * 命名捕获经 XAdmin_RouteParam 读取）。path 仅作登记键，priority 越小越先匹配。 */
 typedef struct {
 	const char* path;
 	const char* pattern;
@@ -337,8 +339,22 @@ bool XAdmin_CheckAdminCSRF(XS_RequestObject req, xvalue* session);
 #endif
 
 int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl* decl, XAdminRouteToken* token);
+/* Public GET/HEAD only. The callback owns its read connection and uses no
+ * mutable host services. The host pins the active image during the call. */
+int XAdmin_RegisterParallelReadRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl);
+/* Authenticated admin content mutation. The callback serializes the private
+ * database itself and receives a request-local session snapshot. */
+int XAdmin_RegisterIsolatedWriteRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl);
 int XAdmin_UnregisterRoute(XAdminRouteToken token);
 int XAdmin_RegisterDynamicRoute(XAdminPluginHandle plugin_handle, const XAdminDynamicRouteDecl* decl, XAdminRouteToken* token);
+/* Prepare a replacement for a named route group owned by this instance.
+ * Use on the same serialized callback as commit and release. Zero routes
+ * clears the group. Commit returns -1 if the host table changed after prepare.
+ * Always release the plan. A failed prepare leaves the routing table intact. */
+XAdminDynamicRoutePlan XAdmin_PrepareDynamicRouteGroup(XAdminPluginHandle plugin_handle, const char* group,
+	const XAdminDynamicRouteDecl* routes, size_t count);
+int XAdmin_CommitDynamicRouteGroup(XAdminDynamicRoutePlan plan);
+void XAdmin_ReleaseDynamicRouteGroup(XAdminDynamicRoutePlan plan);
 int XAdmin_RouteParam(int index, char* out_value, size_t out_cap);
 int XAdmin_RouteParamCount(void);
 void XAdmin_Free(void* ptr);
@@ -353,12 +369,20 @@ int XAdmin_RegisterAuthGroup(XAdminPluginHandle plugin_handle, const XAdminAuthG
 int XAdmin_UnregisterAuthGroup(XAdminAuthGroupToken token);
 int XAdmin_RegisterAuth(XAdminPluginHandle plugin_handle, const XAdminAuthDecl* decl, int* out_auth_id, XAdminAuthToken* token);
 int XAdmin_UnregisterAuth(XAdminAuthToken token);
+/* Check a registered admin permission for the authenticated request session. */
+bool XAdmin_AdminSessionHasGrant(xvalue* session, int auth_id);
 int XAdmin_RegisterUriAuth(XAdminPluginHandle plugin_handle, const XAdminUriAuthDecl* decl, int* out_uri_id, XAdminUriAuthToken* token);
 int XAdmin_UnregisterUriAuth(XAdminUriAuthToken token);
 
 int XAdmin_ListenEvent(XAdminPluginHandle plugin_handle, const XAdminEventDecl* decl, XAdminEventToken* token);
 int XAdmin_UnlistenEvent(XAdminEventToken token);
 int XAdmin_EmitEvent(XAdminPluginHandle plugin_handle, const char* event_name, void* payload, size_t payload_size);
+
+/* Register during OnStart. The host serializes callbacks with requests and
+ * stops invoking them before unloading the plugin. Timestamps are Unix µs.
+ * Keep callbacks bounded and leave plugin transactions closed on return. */
+typedef void (*XAdminPeriodicTaskProc)(int64 now_us);
+int XAdmin_RegisterPeriodicTask(XAdminPluginHandle handle, uint32 interval_seconds, XAdminPeriodicTaskProc proc);
 
 int XAdmin_RegisterHook(XAdminPluginHandle plugin_handle, const XAdminHookDecl* decl, XAdminHookToken* token);
 int XAdmin_UnregisterHook(XAdminHookToken token);
@@ -376,9 +400,23 @@ int XAdmin_SetPluginEnabled(XAdminPluginHandle plugin_handle, const char* xid, i
  * 返回的堆串与 xvalue* 由调用方以 xrtFree/xrtValueRelease 释放。 */
 int XAdmin_LoadPluginPage(XAdminPluginHandle plugin_handle, XS_ResponseObject resp, int code, const char* header, const char* page);
 char* XAdmin_RenderPluginTemplate(XAdminPluginHandle plugin_handle, const char* template_name, xvalue* data, size_t* out_size, char** out_error);
+/* Compiles with the host's template syntax and form extensions. Release with xrtTemplateRelease. */
+xtemplate* XAdmin_CompilePluginTemplate(xstrview source);
+/* Compiles with the host extensions and one additional plugin extension.
+ * The caller releases the result before unloading its callback. */
+xtemplate* XAdmin_CompilePluginTemplateWith(xstrview source, const xtemplateextension* extension);
 xvalue* XAdmin_PluginOptionLoad(XAdminPluginHandle plugin_handle, const char* file_name);
 int XAdmin_PluginOptionSave(XAdminPluginHandle plugin_handle, const char* file_name, xvalue* values);
 char* XAdmin_PluginResourcePath(XAdminPluginHandle plugin_handle, const char* resource_dir, const char* rel_path);
+
+/* Register during OnStart to handle owned GET/HEAD paths under
+ * /plugin-static/<xid>/. Return false to use normal resource serving.
+ * The relative path is validated by the host and borrowed for the call. */
+typedef bool (*XAdminStaticResponder)(const char* path, XS_RequestObject req, XS_ResponseObject resp);
+int XAdmin_RegisterStaticResponder(XAdminPluginHandle handle, XAdminStaticResponder respond);
+/* Transfer the authorized, open file on success. The host transmits and
+ * closes it after the callback returns. On failure the caller retains it. */
+int XAdmin_ReplyStaticFile(XS_ResponseObject resp, xfile file, size_t size, const char* headers);
 
 #define XADMIN_DECLARE_PLUGIN(descriptor) \
 	XADMIN_EXPORT const XAdminPluginDescriptor* XAdmin_GetPluginDescriptor(void) \
