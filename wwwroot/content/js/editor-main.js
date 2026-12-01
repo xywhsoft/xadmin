@@ -17,7 +17,18 @@ $('field_option_add').onclick = addFieldOption;
 $('content_save').onclick = saveModel;
 $('content_preflight').onclick = preflight;
 $('content_generate').onclick = generatePlugin;
-$('content_template').onclick = applyArticleTemplate;
+var sitePresets = {};
+$('content_template').onclick = function() {
+	var preset = sitePresets[$('content_preset').value];
+	applyModelTemplate(preset ? preset.model : articleTemplateSpec(), preset ? preset.title : '基础文章');
+};
+ContentApi.request('/admin/content/presets').then(function(response) {
+	if (!response.result || !Array.isArray(response.data)) return;
+	response.data.forEach(function(preset) {
+		sitePresets[preset.id] = preset;
+		$('content_preset').add(new Option(preset.title, preset.id));
+	});
+});
 
 function articleTemplateSpec() {
 	return {
@@ -70,8 +81,7 @@ function setModelFormValue(form, name, value) {
 	if (form.elements[name]) form.elements[name].value = value == null ? '' : value;
 }
 
-function applyArticleTemplate() {
-	var spec = articleTemplateSpec();
+function applyModelTemplate(spec, title) {
 	var form = document.querySelector('[lay-filter="content_model_form"]');
 	setModelFormValue(form, 'xid', spec.xid);
 	setModelFormValue(form, 'name', spec.name);
@@ -87,6 +97,10 @@ function applyArticleTemplate() {
 	contentState.fields = cloneSpec(spec.fields);
 	contentState.enabledCapabilities = {};
 	contentState.capabilityConfig = {};
+	(spec.capabilities || []).forEach(function(pack) {
+		contentState.enabledCapabilities[pack.key] = pack.enabled !== false;
+		contentState.capabilityConfig[pack.key] = cloneSpec(pack.config || {});
+	});
 	writePageControls(cloneSpec(spec.pages));
 	writePolicyControls(cloneSpec(spec.policies));
 	selectField(0);
@@ -95,9 +109,9 @@ function applyArticleTemplate() {
 
 	$('content_title').innerText = spec.title;
 	$('content_meta').innerText = '修订 0 / 已应用 0';
-	$('content_state').innerText = '已载入基础文章模型模板';
+	$('content_state').innerText = '已载入' + title + '方案';
 	if (layuiForm) layuiForm.render();
-	if (window.layer && layer.msg) layer.msg('已载入基础文章模型模板');
+	if (window.layer && layer.msg) layer.msg('已载入' + title + '方案');
 	setTab('overview');
 }
 

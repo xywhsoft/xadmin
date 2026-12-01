@@ -26,7 +26,7 @@ function setTab(tab) {
 }
 
 function readPageControls() {
-	contentState.pages = {
+	contentState.pages = Object.assign({}, contentState.pages, {
 		admin: $('page_admin').checked,
 		public: $('page_public').checked,
 		detail: $('page_detail').checked,
@@ -37,11 +37,12 @@ function readPageControls() {
 		maxScanRows: Number($('page_max_scan_rows').value || 5000),
 		displayGroups: parseGroupLines($('page_display_groups').value),
 		fieldGroups: parseGroupLines($('page_field_groups').value)
-	};
+	});
 }
 
 function writePageControls(pages) {
 	pages = pages || {};
+	contentState.pages = Object.assign({}, pages);
 	$('page_admin').checked = pages.admin !== false;
 	$('page_public').checked = pages.public !== false;
 	$('page_detail').checked = pages.detail !== false;

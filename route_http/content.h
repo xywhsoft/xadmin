@@ -249,6 +249,16 @@ void Request_Content_Pack_Options(XS_ServerObject objServer, XS_HostObject objHo
 	PluginRoute_SendResult(objResp, true, "能力包选项已保存");
 }
 
+static void Request_Content_Presets(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)req; (void)session;
+	char* source = Content_LoadGeneratorTemplate("../presets/catalog.json");
+	xvalue* presets = source ? xrtJsonParse(xrtStrView(source)) : NULL;
+	xrtFree(source);
+	bool ok = xrtValueType(presets) == XVALUE_ARRAY;
+	Content_SendData(resp, ok, ok ? NULL : "站点方案目录不可用", presets);
+}
+
 void Request_Content_Templates(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	static const char* names[] = {"plugin.admin.html.tpl", "plugin.contracts.json.tpl", "plugin.main.c.tpl", "plugin.managed.json.tpl", "plugin.public.html.tpl"};
