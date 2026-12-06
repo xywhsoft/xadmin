@@ -262,7 +262,7 @@
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/status/404.html",
-    "target": "page/status/404.html",
+    "target": "wwwroot/.errors/404.html",
     "sha256": "eab0cf479b25e882758a618ed15d1c6df4759949da3b3b0bf951c6daea482c05"
   },
   {

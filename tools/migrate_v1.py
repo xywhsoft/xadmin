@@ -58,12 +58,17 @@ def write_new(path, data):
     path.write_bytes(data)
 
 
-def copy_assets(source, target):
+def asset_target(folder, relative):
+    name = folder + '/' + relative.as_posix()
+    return 'wwwroot/.errors/404.html' if name == 'page/status/404.html' else name
+
+
+def copy_assets(source, folder):
     if not source.exists():
         return
     for path in sorted(source.rglob('*')):
         if path.is_file() and not path.name.endswith(('.db-wal', '.db-shm')):
-            dest = target / path.relative_to(source)
+            dest = ROOT / asset_target(folder, path.relative_to(source))
             if path.suffix == '.db':
                 backup_database(path, dest)
             elif not dest.exists():
@@ -98,9 +103,9 @@ def main():
     if not OLD.is_dir():
         raise SystemExit('dev/v1 baseline is missing')
     for name in ('wwwroot', 'plugin'):
-        copy_assets(OLD / name, ROOT / name)
+        copy_assets(OLD / name, name)
     for name in ('page', 'template', 'options', 'forms', 'uploads'):
-        copy_assets(OLD / 'data' / name, ROOT / name)
+        copy_assets(OLD / 'data' / name, name)
     for path in (OLD / 'data/install').rglob('*'):
         if path.is_file():
             relative = path.relative_to(OLD / 'data/install')
@@ -163,7 +168,7 @@ static void RouteHTTP_Init(void)
         for path in sorted(src.rglob('*')):
             if path.is_file():
                 manifest.append({'source': str(path.relative_to(ROOT)).replace('\\', '/'),
-                                 'target': folder + '/' + str(path.relative_to(src)).replace('\\', '/'),
+                                 'target': asset_target(folder, path.relative_to(src)),
                                  'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
     write_new(ROOT / 'docs/v1-assets.json', (json.dumps(manifest, ensure_ascii=True, indent=2) + '\n').encode())
     print(f'Imported assets: {len(manifest)}; existing root files left untouched.')

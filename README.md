@@ -16,6 +16,8 @@
 
 主库是 `db/main.db`，后台管理员协议保持原样；会员身份服务使用新的原始密码协议，详见下文。若原来的 `options/global.json` 中配置了 `cp_url`，登录仍走该受保护入口，直接访问 `/admin/login` 返回 404 是原有行为；未设置时才使用 `/admin/login`。本次没有重置真实账号、密码或入口配置。
 
+xs 静态层默认 404 与 xAdmin 的标准 HTML 404 共用 [`wwwroot/.errors/404.html`](wwwroot/.errors/404.html)。`xs.json` 和发布配置在 `host_default.static.error_pages` 中指定该文件；请直接编辑这一个 HTML，不要另存第二份。保留 `deny_dotfiles: true`，使文件不能作为普通 URL 访问。为匹配应用侧的 404 缓存策略，xs 静态层也发送 `Cache-Control: no-cache`。这不改变应用对 403、405 或 API 错误的处理。
+
 首次从已归档的 v1 导入资产可运行 `python tools/migrate_v1.py`。它使用 SQLite 备份接口，跳过根目录已有文件，不覆盖后续开发成果；不是双向同步工具，也不是线上切换工具。
 
 ## 开发结构

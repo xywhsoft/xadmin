@@ -14,7 +14,12 @@
       "devlang": "c",
       "devfile": "main.c",
       "dev_inc": "includes",
-      "dev_lib": "librarys"
+      "dev_lib": "librarys",
+      "static": {
+        "deny_dotfiles": true,
+        "error_pages": {"404": ".errors/404.html"},
+        "headers": {"Cache-Control": "no-cache"}
+      }
     }
   }]
 }

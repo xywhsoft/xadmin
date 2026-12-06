@@ -212,6 +212,7 @@ void ServiceInit(XS_HostInfo* host)
 	DBPath = xrtPathJoin(AppPath, "db");
 	OptionPath = xrtPathJoin(AppPath, "options");
 	path = xrtPathJoin(AppPath, "page"); G_PageRoot = xrtRootOpen(path); xrtFree(path);
+	G_ErrorPageRoot = xrtRootOpen(host->Path);
 	path = xrtPathJoin(AppPath, "template"); G_TemplateRoot = xrtRootOpen(path); xrtFree(path);
 	G_Templates = xrtMapCreate(sizeof(xtemplate*));
 	if (!G_RequestLock || !G_PageRoot || !G_TemplateRoot || !G_Templates) {
@@ -255,6 +256,8 @@ void ServiceUnit(XS_HostInfo* host)
 	Form_TemplateRegistryUnit(); /* 编译产物全部释放后再回收扩展注册表 */
 	if (G_PageRoot) xrtRootClose(G_PageRoot);
 	G_PageRoot = NULL;
+	if (G_ErrorPageRoot) xrtRootClose(G_ErrorPageRoot);
+	G_ErrorPageRoot = NULL;
 	RouteHTTP_Unit();
 	DB_Unit();
 	xrtFree(AppPath); xrtFree(DBPath); xrtFree(OptionPath);
