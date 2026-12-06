@@ -1,6 +1,6 @@
 /* v1 URI 清单。ANY 保留旧回调内部的方法判断及原有 404 行为。
  * 新接口可以注册单独的方法槽位；迁移不改变既有业务契约。
- * 第四参为 F2 日志脱敏开关：true 的路由（口令类接口）日志不记录请求体。 */
+ * 第四参为日志脱敏开关：true 的路由不记录原始查询串或请求体。 */
 static void RouteHTTP_Init(void)
 {
     RouteInfo* brand;
@@ -34,7 +34,7 @@ static void RouteHTTP_Init(void)
 	AddStaticRouteHTTP("/admin/view/option/files", XHTTP_METHOD_ANY, Request_View_Option_Files, false);
 	AddStaticRouteHTTP("/admin/option/files", XHTTP_METHOD_ANY, Request_Option_Files, false);
 	AddStaticRouteHTTP("/admin/view/option/file", XHTTP_METHOD_ANY, Request_View_Option_File, false);
-	AddStaticRouteHTTP("/admin/option/file", XHTTP_METHOD_ANY, Request_Option_File, true); /* F2 掩码：保存体含配置口令明文（H3，与 /admin/option 同列） */
+	AddStaticRouteHTTP("/admin/option/file", XHTTP_METHOD_ANY, Request_Option_File, true);
 	AddStaticRouteHTTP("/admin/view/plugin", XHTTP_METHOD_ANY, Request_View_Plugin_List, false);
 	AddStaticRouteHTTP("/admin/view/plugin/installed", XHTTP_METHOD_ANY, Request_View_Plugin_List, false); /* v1 别名 */
 	AddStaticRouteHTTP("/admin/view/content/page", XHTTP_METHOD_ANY, Request_View_Content_Page, false);
@@ -73,7 +73,7 @@ static void RouteHTTP_Init(void)
 	AddStaticRouteHTTP("/admin/content/packs", XHTTP_METHOD_ANY, Request_Content_Packs, false);
 	AddStaticRouteHTTP("/admin/content/pack", XHTTP_METHOD_ANY, Request_Content_Pack, false);
 	AddStaticRouteHTTP("/admin/content/pack/form", XHTTP_METHOD_ANY, Request_Content_Pack_Form, false);
-	AddStaticRouteHTTP("/admin/content/pack/options", XHTTP_METHOD_ANY, Request_Content_Pack_Options, false);
+	AddStaticRouteHTTP("/admin/content/pack/options", XHTTP_METHOD_ANY, Request_Content_Pack_Options, true);
 	AddStaticRouteHTTP("/admin/content/templates", XHTTP_METHOD_ANY, Request_Content_Templates, false);
 	AddStaticRouteHTTP("/admin/content/presets", XHTTP_METHOD_GET, Request_Content_Presets, false);
     AddStaticRouteHTTP("/admin/view/plugin/store", XHTTP_METHOD_ANY, Request_View_Plugin_Store, false);
@@ -82,7 +82,7 @@ static void RouteHTTP_Init(void)
     AddStaticRouteHTTP("/admin/plugin/enable", XHTTP_METHOD_ANY, Request_Plugin_Enable, false);
     AddStaticRouteHTTP("/admin/plugin/disable", XHTTP_METHOD_ANY, Request_Plugin_Disable, false);
     AddStaticRouteHTTP("/admin/plugin/reload", XHTTP_METHOD_ANY, Request_Plugin_Reload, false);
-    AddStaticRouteHTTP("/admin/plugin/settings", XHTTP_METHOD_ANY, Request_Plugin_Settings, false);
+    AddStaticRouteHTTP("/admin/plugin/settings", XHTTP_METHOD_ANY, Request_Plugin_Settings, true);
     AddStaticRouteHTTP("/admin/plugin/export", XHTTP_METHOD_ANY, Request_Plugin_Export, false);
     AddStaticRouteHTTP("/admin/plugin/import", XHTTP_METHOD_ANY, Request_Plugin_Import, false);
     AddStaticRouteHTTP("/admin/option/file/menu", XHTTP_METHOD_ANY, Request_Option_File_Menu, false);

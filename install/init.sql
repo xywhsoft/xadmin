@@ -5674,28 +5674,7 @@ CREATE TABLE user (
     isDelete   INTEGER
 );
 
-INSERT INTO user (
-                     id,
-                     user,
-                     salt,
-                     pwd,
-                     role,
-                     authLevel,
-                     createTime,
-                     updateTime,
-                     isDelete
-                 )
-                 VALUES (
-                     1,
-                     'admin',
-                     'LedPuWu00001a1EizJ6p5UzcZ9lHN0ob',
-                     '4C3B33D237D5B241D331DF014CCC51862FBB5D6879E59E9B07D110A299887FF7',
-                     1,
-                     0,
-                     63933640350,
-                     63935449430,
-                     0
-                 );
+-- The installation wizard creates the initial administrator.
 
 
 COMMIT TRANSACTION;

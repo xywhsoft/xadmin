@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """安装向导 e2e：全新部署（无 db、无 lock）→ 向导接管 → POST 建库建超管 → 登录成功。
 负例：非法用户名/非十六进制哈希拒绝；存量部署（db 在、lock 缺）不进向导。"""
-import sys, time, subprocess, json, hashlib, sqlite3, shutil, os, argparse
+import sys, time, subprocess, json, hashlib, sqlite3, shutil, os, argparse, tempfile
+from contextlib import closing
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
 from pathlib import Path
 import importlib.util
@@ -14,18 +15,53 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--exe', type=Path, default=ROOT / ('xs.exe' if os.name == 'nt' else 'xs'))
 parser.add_argument('--port', type=int, default=18240)
 args = parser.parse_args()
-original_db = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
 ok = fail = 0
 def check(name, cond, detail=''):
     global ok, fail
     if cond: ok += 1; print('PASS', name)
     else: fail += 1; print('FAIL', name, '|', detail)
 
-def boot(port, target):
+def write_config(target, port):
+    config = {'services': [{
+        'enabled': True, 'class': 'http', 'name': 'xadmin-install-test',
+        'ip': '127.0.0.1', 'port': port,
+        'host_default': {'enabled': True, 'name': 'test', 'path': 'wwwroot',
+                         'devlang': 'c', 'devfile': 'main.c',
+                         'dev_inc': str(ROOT / 'includes'), 'dev_lib': str(ROOT / 'librarys')},
+    }]}
+    (target / 'xs.json').write_text(json.dumps(config), encoding='utf-8')
+
+
+def fresh_fixture(target, port):
+    # Copy only source/assets and shipped installation defaults, never a runtime database or config.
+    for name in ('wwwroot', 'page', 'template', 'src', 'modules', 'include', 'route_http',
+                 'plugin_sdk', 'content', 'site'):
+        shutil.copytree(ROOT / name, target / name)
+    (target / 'install').mkdir()
+    for name in ('options', 'forms'):
+        shutil.copytree(ROOT / 'install' / name, target / name)
+    for name in ('main.c', 'route.h', 'install/init.sql'):
+        shutil.copy2(ROOT / name, target / name)
+    shutil.copytree(ROOT / 'tests/plugins/hello-sdk', target / 'plugin/hello-sdk')
+    for name in ('db', 'logs', 'temp', 'plugin_data'):
+        (target / name).mkdir()
+    write_config(target, port)
+
+
+def boot(target):
     with (target / 'server.log').open('ab') as output:
-        return subprocess.Popen([str(args.exe.resolve()), str(target / 'xs.json')], cwd=ROOT,
+        return subprocess.Popen([str(args.exe.resolve()), str(target / 'xs.json')], cwd=target,
                                 stdout=output, stderr=subprocess.STDOUT,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+
+def stop(proc):
+    proc.terminate()
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(5)
+
 
 def wait_up(proc, port, target):
     for _ in range(80):
@@ -44,16 +80,18 @@ PWD = 'Install#2026'
 
 # ---------- 夹具一：全新部署 ----------
 PORT = args.port
-target = smoke.fixture(PORT)
-import gc, os
-gc.collect()
-for _ in range(20):   # fixture 的 sqlite 连接靠 GC 释放，Windows 下需等句柄归还
-    try:
-        (target / 'db/main.db').unlink()
-        break
-    except PermissionError:
-        time.sleep(0.3)   # 全新：无库、无 lock
-proc = boot(PORT, target)
+with closing(sqlite3.connect(':memory:')) as seed:
+    seed.executescript((ROOT / 'install/init.sql').read_text(encoding='utf-8-sig'))
+    seed_counts = (seed.execute('SELECT COUNT(*) FROM user').fetchone()[0],
+                   seed.execute('SELECT COUNT(*) FROM member').fetchone()[0])
+check('SQL seed has no admin or member accounts', seed_counts == (0, 0), seed_counts)
+if fail:
+    sys.exit(1)
+
+workspace = tempfile.TemporaryDirectory(prefix='xadmin-install-')
+target = Path(workspace.name)
+fresh_fixture(target, PORT)
+proc = boot(target)
 try:
     wait_up(proc, PORT, target)
     # 向导接管：任意路径 GET 都是 install.html
@@ -88,49 +126,66 @@ try:
     # 安装后立即可登录
     st, hd, body = smoke.request(PORT, 'POST', '/admin/login',
                                  {'username': ADMIN, 'password': chash})
-    check('admin login after install', st == 200 and 'Set-Cookie' in hd, 'status=%d body=%s' % (st, body[:150]))
+    check('admin login after install', st == 200 and 'Set-Cookie' in hd, 'status=%d' % st)
     cookie = hd['Set-Cookie'].split(';')[0]
     st, _, _ = smoke.request(PORT, 'GET', '/admin', cookie=cookie)
     check('admin dashboard reachable', st == 200, 'status=%d' % st)
-    # 超管落库形态
-    with sqlite3.connect(target / 'db/main.db') as db:
-        row = db.execute('SELECT role, authLevel, isDelete FROM user WHERE user=?', (ADMIN,)).fetchone()
-    check('admin row role=1 authLevel=999', row == (1, 999, 0), str(row))
+    # Check counts and role predicates only; never select stored account data.
+    with closing(sqlite3.connect(target / 'db/main.db')) as db:
+        admin_count = db.execute('SELECT COUNT(*) FROM user').fetchone()[0]
+        installer_count = db.execute('SELECT COUNT(*) FROM user WHERE user=? AND role=1 AND authLevel=999 AND isDelete=0',
+                                     (ADMIN,)).fetchone()[0]
+        member_count = db.execute('SELECT COUNT(*) FROM member').fetchone()[0]
+    check('wizard creates exactly one administrator and no members',
+          (admin_count, installer_count, member_count) == (1, 1, 0),
+          (admin_count, installer_count, member_count))
+
+    # Check audit behavior independently of plugin configuration directory creation.
+    (target / 'options/plugin').mkdir(exist_ok=True)
+    settings_path = '/admin/plugin/settings'
+    st, _, body = smoke.request(PORT, 'POST', settings_path + '?name=hello-sdk',
+                                 {'name': 'hello-sdk', 'config': {'welcomeMessage': 'install audit fixture'}},
+                                 cookie=cookie)
+    check('plugin settings save succeeds', st == 200 and json.loads(body).get('result') is True, 'status=%d' % st)
+    with closing(sqlite3.connect(target / 'db/main.db')) as db:
+        settings_audit = db.execute('SELECT COUNT(*), COUNT(CASE WHEN user=? AND ip IS NOT NULL '
+                                    "AND ip != '' AND createTime > 0 AND param='' AND body='' THEN 1 END) "
+                                    "FROM logs WHERE uri=? AND method='POST'", (ADMIN, settings_path)).fetchone()
+    check('plugin settings audit retains metadata but no query or body', settings_audit == (1, 1), settings_audit)
     # New installations exercise the same identity migrations and account API,
     # rather than relying only on a migrated copy of the developer database.
     st, _, body = smoke.request(PORT, 'POST', '/api/v1/register', {'username':'fresh_member','password':PWD})
     check('fresh member registers with raw password', st == 201 and json.loads(body)['code'] == 0, body[:150])
     st, hd, body = smoke.request(PORT, 'POST', '/api/v1/login', {'identifier':'fresh_member','password':PWD})
-    check('fresh member login issues JWT and cookie', st == 200 and 'access_token' in json.loads(body).get('data',{}), body[:150])
+    check('fresh member login issues JWT and cookie', st == 200 and 'access_token' in json.loads(body).get('data',{}), 'status=%d' % st)
     member_cookie=hd.get('Set-Cookie','').split(';')[0]
     st, _, body = smoke.request(PORT, 'GET', '/api/v1/profile', cookie=member_cookie)
     check('fresh member can read own profile', st == 200 and json.loads(body).get('data',{}).get('username') == 'fresh_member', body[:150])
+    st, _, body = smoke.request(PORT, 'GET', '/admin/trace/session', cookie=cookie)
+    # Member API sessions are database-backed; only the legacy in-memory caches are counted.
+    check('trace reports only session cache counts', st == 200 and json.loads(body) == {
+        'result': True, 'data': {'admin': {'exists': True, 'count': 1}, 'member': {'exists': True, 'count': 0}},
+    }, 'status=%d' % st)
     st, _, body = smoke.request(PORT, 'GET', '/api/v1/auth/providers')
     check('unconfigured third parties remain disabled', st == 200 and json.loads(body)['data']['providers'] == [], body[:150])
 finally:
-    proc.terminate()
-    try: proc.wait(5)
-    except Exception: proc.kill()
-    time.sleep(0.5)
+    stop(proc)
 
 # ---------- 夹具二：存量部署（db 在、lock 缺）不进向导 ----------
 PORT = args.port + 1
-target = smoke.fixture(PORT)   # db 在、无 lock
-proc = boot(PORT, target)
+(target / 'install.lock').unlink()
+write_config(target, PORT)
+proc = boot(target)
 try:
     wait_up(proc, PORT, target)
     st, _, body = smoke.request(PORT, 'GET', '/admin/login')
     check('existing db skips wizard', st in (200, 404) and 'xAdmin 安装'.encode() not in body, 'status=%d' % st)
     st, hd, _ = smoke.request(PORT, 'POST', '/admin/login',
-                              {'username': smoke.USER, 'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
+                              {'username': ADMIN, 'password': chash})
     check('existing deployment logs in normally', st == 200 and 'Set-Cookie' in hd, 'status=%d' % st)
 finally:
-    proc.terminate()
-    try: proc.wait(5)
-    except Exception: proc.kill()
-    time.sleep(0.3)
-
-check('real database unchanged', hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == original_db)
+    stop(proc)
+    workspace.cleanup()
 print('=' * 60)
 print('RESULT: %d pass / %d fail' % (ok, fail))
 sys.exit(1 if fail else 0)

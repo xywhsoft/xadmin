@@ -287,7 +287,7 @@ def checks(port, target, protected=False, functional_only=False):
         status, _, body = request(port, 'GET', path, cookie=cookie)
         assert status == 200 and len(body) > 100 and b'{{#foreach' not in body, (path, status, body[:150])
     print('PASS connected management reads and nested templates')
-    # v1 trace/debug family: cache overview, session dump, option dump, auth
+    # v1 trace/debug family: cache overview, session summary, option dump, auth
     # caches with type filter, and the route table incl. dynamic patterns.
     assert request(port, 'POST', '/admin/trace')[0] == (404 if protected else 302)
     status, _, body = request(port, 'GET', '/admin/trace', cookie=cookie)
@@ -302,8 +302,14 @@ def checks(port, target, protected=False, functional_only=False):
     assert status == 404
     status, _, body = request(port, 'GET', '/admin/trace/session', cookie=cookie)
     result = json.loads(body)
-    assert result['result'] and len(result['data']['admin']) >= 1, result
-    assert any(v.get('user') == USER for v in result['data']['admin'].values())
+    # Exact response shape excludes session records and identifiers as keys or values.
+    assert status == 200 and set(result) == {'result', 'data'} and result['result'] is True
+    summaries = result['data']
+    assert set(summaries) == {'admin', 'member'}
+    for name, minimum in (('admin', 1), ('member', 0)):
+        summary = summaries[name]
+        assert set(summary) == {'exists', 'count'} and summary['exists'] is True
+        assert type(summary['count']) is int and summary['count'] >= minimum
     status, _, body = request(port, 'GET', '/admin/trace/option', cookie=cookie)
     result = json.loads(body)
     assert result['result'] and 'adminTitle' in result['data']['global'], result
@@ -318,7 +324,7 @@ def checks(port, target, protected=False, functional_only=False):
     assert routes['/admin/trace']['authId'] == 20 and routes['/admin/trace']['auth'] is True
     assert routes['/admin/tool/reload/host']['authId'] == 1
     assert '/__test/item/{id}' in routes
-    print('PASS trace overview/session/option/auth/route dumps')
+    print('PASS trace overview, count-only session summaries, and option/auth/route diagnostics')
     # option tool: v1 admin-entry candidate generator (GET-only, no state change).
     assert request(port, 'POST', '/admin/option/tool/admin-entry')[0] == (404 if protected else 302)
     status, _, body = request(port, 'POST', '/admin/option/tool/admin-entry', cookie=cookie)

@@ -1,8 +1,5 @@
-/* v1 调试跟踪接口，纯 JSON 输出（v1 无对应页面资产）。
- * 适配点：v1 的 G_AdminSession 表即本代 G_AdminSessions；会话 dump 同时给出
- * 前台 G_MemberSessions（v1 只输出后台）；G_Install 安装向导标志在本代映射为
- * G_Ready（主库必须预先存在，业务层初始化完成后才置位）；路由 dump 追加本代
- * 新增的动态 pattern 条目。字段名与筛选参数保持 v1。 */
+/* 调试跟踪接口，纯 JSON 输出。会话诊断仅返回前后台缓存的存在状态与数量；
+ * 权限筛选参数沿用 v1，路由诊断包含动态 pattern 条目。 */
 static void TraceReplyJSON(XS_ResponseObject objResp, xvalue* tblRet)
 {
 	size_t iRetSize = 0;
@@ -15,24 +12,26 @@ static bool TraceMethodGet(XS_RequestObject objReq)
 	return xsReqMethodID(objReq) == XHTTP_METHOD_GET;
 }
 
-/* M4：dump 脱敏。原样倾倒会话表会泄露在线 XID（直接可冒充 Cookie），
- * 配置缓存会泄露 smtp_password/cp_url 等口令。
- * 注意 xrtValueClone 是 COW 共享外壳——克隆后变异会污染原对象（实测会
- * 改写活会话的 xid 导致 logout 失效）。因此这里对源结构**只读遍历**，
- * 逐节点重建全新快照，敏感字符串在重建时打码，绝不触碰原值。 */
-static bool Trace_ShouldMask(const char* name, bool sessionMode)
+/* 会话标识可能出现在键和值中；摘要不遍历或复制任何会话条目。 */
+static xvalue* Trace_SessionSummary(const xvalue* sessions)
 {
-	if (sessionMode) return strcmp(name, "xid") == 0;
-	{
-		char lower[40];
-		size_t k;
-		for (k = 0; name[k] && k < sizeof(lower) - 1; k++)
-			lower[k] = (name[k] >= 'A' && name[k] <= 'Z') ? (char)(name[k] + 32) : name[k];
-		lower[k] = '\0';
-		return (strstr(lower, "pass") != NULL || strstr(lower, "pwd") != NULL
-			|| strstr(lower, "secret") != NULL || strstr(lower, "token") != NULL
-			|| strcmp(lower, "cp_url") == 0);
-	}
+	xvalue* summary = ValueObject();
+	ValueSetBool(summary, "exists", sessions != NULL);
+	ValueSetInt(summary, "count", sessions ? ValueCount(sessions) : 0);
+	return summary;
+}
+
+/* 配置脱敏只读遍历源结构，逐节点重建快照，不修改共享缓存。 */
+static bool Trace_ShouldMask(const char* name)
+{
+	char lower[40];
+	size_t k;
+	for (k = 0; name[k] && k < sizeof(lower) - 1; k++)
+		lower[k] = (name[k] >= 'A' && name[k] <= 'Z') ? (char)(name[k] + 32) : name[k];
+	lower[k] = '\0';
+	return (strstr(lower, "pass") != NULL || strstr(lower, "pwd") != NULL
+		|| strstr(lower, "secret") != NULL || strstr(lower, "token") != NULL
+		|| strcmp(lower, "cp_url") == 0);
 }
 
 static xvalue* Trace_MaskedString(const xvalue* src)
@@ -50,7 +49,7 @@ static xvalue* Trace_MaskedString(const xvalue* src)
 	return xrtValueString(xrtStrView(buf));
 }
 
-static xvalue* Trace_SnapshotMasked(const xvalue* src, bool sessionMode)
+static xvalue* Trace_SnapshotMasked(const xvalue* src)
 {
 	xvalueiter it = {0};
 	xvaluekey key;
@@ -68,11 +67,11 @@ static xvalue* Trace_SnapshotMasked(const xvalue* src, bool sessionMode)
 				size_t n = key.String.Size < sizeof(name) - 1 ? key.String.Size : sizeof(name) - 1;
 				memcpy(name, key.String.Data, n);
 				name[n] = '\0';
-				if (Trace_ShouldMask(name, sessionMode) && xrtValueType(child) == XVALUE_STRING) {
+				if (Trace_ShouldMask(name) && xrtValueType(child) == XVALUE_STRING) {
 					xvalue* masked = Trace_MaskedString(child);
 					if (masked) xrtValueObjectSetNew(obj, key.String, masked);
 				} else {
-					xvalue* rebuilt = Trace_SnapshotMasked(child, sessionMode);
+					xvalue* rebuilt = Trace_SnapshotMasked(child);
 					if (rebuilt) xrtValueObjectSetNew(obj, key.String, rebuilt);
 				}
 			}
@@ -85,7 +84,7 @@ static xvalue* Trace_SnapshotMasked(const xvalue* src, bool sessionMode)
 		size_t i, count = xrtValueCount(src);
 		if (!arr) return NULL;
 		for (i = 0; i < count; i++) {
-			xvalue* rebuilt = Trace_SnapshotMasked(xrtValueArrayGet(src, i), sessionMode);
+			xvalue* rebuilt = Trace_SnapshotMasked(xrtValueArrayGet(src, i));
 			if (rebuilt) xrtValueArrayAppendNew(arr, rebuilt);
 		}
 		return arr;
@@ -132,19 +131,9 @@ void Request_Trace_Overview(XS_ServerObject objServer, XS_HostObject objHost, XS
 
 	xvalue* tblData = ValueObject();
 
-	// Session 缓存信息 - 前后台各一份
-	xvalue* tblSession = ValueObject();
-	ValueSetBool(tblSession, "exists", G_AdminSessions != NULL);
-	if ( G_AdminSessions != NULL ) {
-		ValueSetInt(tblSession, "count", ValueCount(G_AdminSessions));
-	}
-	ValueSetOwn(tblData, "adminSession", tblSession);
-	tblSession = ValueObject();
-	ValueSetBool(tblSession, "exists", G_MemberSessions != NULL);
-	if ( G_MemberSessions != NULL ) {
-		ValueSetInt(tblSession, "count", ValueCount(G_MemberSessions));
-	}
-	ValueSetOwn(tblData, "memberSession", tblSession);
+	// Session 缓存摘要 - 前后台各一份
+	ValueSetOwn(tblData, "adminSession", Trace_SessionSummary(G_AdminSessions));
+	ValueSetOwn(tblData, "memberSession", Trace_SessionSummary(G_MemberSessions));
 
 	// Option 缓存信息
 	xvalue* tblOption = ValueObject();
@@ -201,7 +190,7 @@ void Request_Trace_Overview(XS_ServerObject objServer, XS_HostObject objHost, XS
 	xrtValueRelease(tblRet);
 }
 
-// 获取前后台 Session 缓存数据
+// 获取前后台 Session 缓存摘要
 void Request_Trace_Session(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer;
@@ -214,22 +203,11 @@ void Request_Trace_Session(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	}
 
 	xvalue* tblRet = ValueObject();
-
-	if ( (G_AdminSessions == NULL) || (G_MemberSessions == NULL) ) {
-		ValueSetBool(tblRet, "result", false);
-		ValueSetText(tblRet, "message", "Session 缓存不存在");
-	} else {
-		ValueSetBool(tblRet, "result", true);
-		xvalue* tblData = ValueObject();
-		/* M4：XID 打码的只读重建快照（COW 克隆不可变异） */
-		{
-			xvalue* adminSnap = Trace_SnapshotMasked(G_AdminSessions, true);
-			xvalue* memberSnap = Trace_SnapshotMasked(G_MemberSessions, true);
-			ValueSetOwn(tblData, "admin", adminSnap ? adminSnap : ValueObject());
-			ValueSetOwn(tblData, "member", memberSnap ? memberSnap : ValueObject());
-		}
-		ValueSetOwn(tblRet, "data", tblData);
-	}
+	xvalue* tblData = ValueObject();
+	ValueSetBool(tblRet, "result", true);
+	ValueSetOwn(tblData, "admin", Trace_SessionSummary(G_AdminSessions));
+	ValueSetOwn(tblData, "member", Trace_SessionSummary(G_MemberSessions));
+	ValueSetOwn(tblRet, "data", tblData);
 	TraceReplyJSON(objResp, tblRet);
 	xrtValueRelease(tblRet);
 }
@@ -255,7 +233,7 @@ void Request_Trace_Option(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		ValueSetBool(tblRet, "result", true);
 		/* M4：口令类配置值打码的只读重建快照 */
 		{
-			xvalue* optionSnap = Trace_SnapshotMasked(G_Option, false);
+			xvalue* optionSnap = Trace_SnapshotMasked(G_Option);
 			ValueSetOwn(tblRet, "data", optionSnap ? optionSnap : ValueObject());
 		}
 	}

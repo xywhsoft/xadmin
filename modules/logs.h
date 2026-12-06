@@ -83,13 +83,14 @@ if (sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_logs_createTime ON logs(c
 
 
 // add access log
-/* F2：bMaskBody 路由（口令类接口）不记录请求体，其余 POST/PUT 原样记录。 */
+/* 敏感路由（注册标志 bMaskBody）只记录操作者、来源、路径、方法与时间，
+ * 不保存查询串或请求体。其他路由的 POST/PUT 正文保持原有行为。 */
 void Logs_Add(XS_RequestObject objReq, xvalue* objSession, bool bMaskBody)
 {
 	const char* sUser = "(guest)";
 	const char* sIP = xsReqRemote(objReq);
 	const char* sURI = xsReqPath(objReq);
-	const char* sQuery = xsReqQuery(objReq);
+	const char* sQuery = bMaskBody ? "" : xsReqQuery(objReq);
 	const char* sMethod = xsReqMethod(objReq);
 	const char* pBody = NULL;
 	size_t iBodyLen = 0;
