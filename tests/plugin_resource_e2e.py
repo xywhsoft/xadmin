@@ -104,6 +104,15 @@ try:
     check('LoadPluginPage 200 html', st == 200 and b'hello-sdk page resource' in body,
           'status=%d body=%s' % (st, body[:120]))
 
+    temp = '/api/plugin/hello-sdk/temp'
+    check('temporary route starts registered', smoke.request(PORT, 'GET', temp)[0] == 200)
+    st, _, body = smoke.request(PORT, 'GET', '/api/plugin/hello-sdk/unregister')
+    check('route token unregisters', st == 200 and json.loads(body)['result'])
+    check('unregistered route returns 404', smoke.request(PORT, 'GET', temp)[0] == 404)
+    with sqlite3.connect(target / 'db/main.db') as db:
+        ledger = db.execute("SELECT status FROM plugin_resource WHERE xid='hello-sdk' AND resource_ref=?", (temp,)).fetchall()
+    check('unregistered route ledger is closed', ledger == [('removed',)], ledger)
+
     # ---- template ABI ----
     st, _, body = smoke.request(PORT, 'GET', '/api/plugin/hello-sdk/template')
     check('RenderPluginTemplate rendered', st == 200 and b'Hello hello-sdk from plugin template!' in body,

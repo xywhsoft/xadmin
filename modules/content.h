@@ -1,3 +1,5 @@
+#include <float.h>
+
 /* 内容模型系统（v1 script/content 对齐，方案 A 原生方言）。
  * 阶段 1：DB 7 表 + spec 校验/指纹 + 模型 CRUD/修订 + advisor 体检 +
  * 能力包装载器 + 菜单装配。生成器与模板在 content_generator/generation
@@ -510,6 +512,72 @@ static bool Content_TargetAvailable(const char* xid, const char* pluginXid)
 	return available;
 }
 
+static bool ContentCore_ArrayType(const char* type)
+{
+	return type && (!strcmp(type, "images") || !strcmp(type, "files") || !strcmp(type, "checklist"));
+}
+
+static bool ContentCore_ArrayField(const xvalue* field)
+{
+	return ContentCore_ArrayType(ValueText(field, "type")) || ContentCore_ArrayType(ValueText(ValueGet(field, "component"), "type"));
+}
+
+static bool Content_ValidationNumber(const xvalue* value, double* result)
+{
+	int64 integer;
+	if (xrtValueGetFloat(value, result)) return *result >= -DBL_MAX && *result <= DBL_MAX;
+	if (!xrtValueGetInt(value, &integer)) return false;
+	*result = (double)integer;
+	return true;
+}
+
+static const char* ContentCore_FieldIssue(const xvalue* field, bool* legacy)
+{
+	*legacy = false;
+	bool unsupported = false;
+	const xvalue* rules = ValueGet(field, "validation");
+	if (!rules || xrtValueType(rules) == XVALUE_NULL) return NULL;
+	if (xrtValueType(rules) != XVALUE_OBJECT) return "validation must be an object";
+	bool array = ContentCore_ArrayField(field);
+	bool scalarRules = ValueHas(rules, "min") || ValueHas(rules, "max") || ValueHas(rules, "pattern") ||
+		ValueHas(rules, "minLength") || ValueHas(rules, "maxLength");
+	bool itemRules = ValueHas(rules, "minItems") || ValueHas(rules, "maxItems");
+	const char* type = ValueText(ValueGet(field, "storage"), "type");
+	if (!type || !*type) type = ValueText(field, "type");
+	bool json = type && !strcmp(type, "json");
+	if ((scalarRules && (array || itemRules)) || (itemRules && !array && !json))
+		return "validation rules do not match the field type";
+	for (size_t i = 0; i < ValueCount(rules); i++) {
+		xstrview key;
+		const xvalue* rule = xrtValueObjectAt(rules, i, &key);
+		if (xrtStrEqual(key, XRT_STR_LITERAL("pattern"))) {
+			xstrview text;
+			if (!xrtValueGetString(rule, &text) || !text.Size || text.Size > 4096 || memchr(text.Data, 0, text.Size))
+				return "validation.pattern must be nonempty text";
+			xregex* regex = xrtRegexCompile(text);
+			if (!regex) return "validation.pattern is invalid";
+			xrtRegexRelease(regex);
+		} else if (xrtStrEqual(key, XRT_STR_LITERAL("min")) || xrtStrEqual(key, XRT_STR_LITERAL("max"))) {
+			double real;
+			if (!Content_ValidationNumber(rule, &real)) return "validation.min/max must be finite numbers";
+		} else if (xrtStrEqual(key, XRT_STR_LITERAL("minLength")) || xrtStrEqual(key, XRT_STR_LITERAL("maxLength")) ||
+			xrtStrEqual(key, XRT_STR_LITERAL("minItems")) || xrtStrEqual(key, XRT_STR_LITERAL("maxItems"))) {
+			int64 number;
+			if (!xrtValueGetInt(rule, &number) || number < 0 || number > 1073741824) return "validation size must be a nonnegative integer";
+		} else unsupported = true;
+	}
+	double minimum, maximum;
+	if (Content_ValidationNumber(ValueGet(rules, "min"), &minimum) &&
+		Content_ValidationNumber(ValueGet(rules, "max"), &maximum) && minimum > maximum)
+		return "validation.min exceeds max";
+	if (ValueHas(rules, "maxLength") && ValueInt(rules, "minLength") > ValueInt(rules, "maxLength"))
+		return "validation.minLength exceeds maxLength";
+	if (ValueHas(rules, "maxItems") && ValueInt(rules, "minItems") > ValueInt(rules, "maxItems"))
+		return "validation.minItems exceeds maxItems";
+	*legacy = unsupported;
+	return unsupported ? "validation contains an unsupported rule" : NULL;
+}
+
 static bool Content_SpecValidate(xvalue* spec, str* error)
 {
 	xvalue* fields; xvalue* capabilities; xvalue* pages; xvalue* policies;
@@ -551,6 +619,12 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 			xvalue* storageKey = ValueGet(ValueGet(field, "storage"), "key");
 			if (storageKey && !Content_SpecIsValidIdent(ValueTextOf(storageKey), false)) {
 				if (error) *error = xrtFormat("fields[%u].storage.key: invalid storage key", i);
+				return false;
+			}
+			bool legacyRule;
+			const char* issue = ContentCore_FieldIssue(field, &legacyRule);
+			if (issue && !legacyRule) {
+				if (error) *error = xrtFormat("fields[%u]: %s", i, issue);
 				return false;
 			}
 			xvalue* visibility = ValueGet(field, "public");
@@ -1122,39 +1196,6 @@ static void Content_AppendCapabilityAdvisorItems(xvalue* items, xvalue* capabili
 	}
 }
 
-static bool ContentCore_ArrayType(const char* type)
-{
-	return type && (!strcmp(type, "images") || !strcmp(type, "files") || !strcmp(type, "checklist"));
-}
-
-static const char* ContentCore_FieldIssue(const xvalue* field)
-{
-	const xvalue* rules = ValueGet(field, "validation");
-	if (!rules || xrtValueType(rules) == XVALUE_NULL) return NULL;
-	if (xrtValueType(rules) != XVALUE_OBJECT) return "validation must be an object";
-	for (size_t i = 0; i < ValueCount(rules); i++) {
-		xstrview key;
-		const xvalue* rule = xrtValueObjectAt(rules, i, &key);
-		if (xrtStrEqual(key, XRT_STR_LITERAL("pattern"))) {
-			xstrview text;
-			if (!xrtValueGetString(rule, &text) || !text.Size || text.Size > 4096 || memchr(text.Data, 0, text.Size))
-				return "validation.pattern must be nonempty text";
-			xregex* regex = xrtRegexCompile(text);
-			if (!regex) return "validation.pattern is invalid";
-			xrtRegexRelease(regex);
-		} else if (xrtStrEqual(key, XRT_STR_LITERAL("min")) || xrtStrEqual(key, XRT_STR_LITERAL("max"))) {
-			double real;
-			int64 integer;
-			if (!xrtValueGetFloat(rule, &real) && !xrtValueGetInt(rule, &integer)) return "validation.min/max must be numeric";
-		} else if (xrtStrEqual(key, XRT_STR_LITERAL("minLength")) || xrtStrEqual(key, XRT_STR_LITERAL("maxLength")) ||
-			xrtStrEqual(key, XRT_STR_LITERAL("minItems")) || xrtStrEqual(key, XRT_STR_LITERAL("maxItems"))) {
-			int64 number;
-			if (!xrtValueGetInt(rule, &number) || number < 0 || number > 1073741824) return "validation size must be a nonnegative integer";
-		} else return "validation contains an unsupported rule";
-	}
-	return NULL;
-}
-
 static xvalue* Content_BuildAdvisor(xvalue* spec)
 {
 	xvalue* ret = ValueObject();
@@ -1191,8 +1232,14 @@ static xvalue* Content_BuildAdvisor(xvalue* spec)
 				errorCount++;
 				continue;
 			}
-			const char* issue = ContentCore_FieldIssue(field);
-			if (issue) {
+			bool legacyRule;
+			const char* issue = ContentCore_FieldIssue(field, &legacyRule);
+			if (issue && !legacyRule) {
+				char* message = xrtFormat("字段 %s：%s", name, issue);
+				ValueArrayOwn(items, Content_CreateAdvisorItem("error", message, name));
+				xrtFree(message);
+				errorCount++;
+			} else if (issue) {
 				legacyFields = true;
 				char* message = xrtFormat("字段 %s 需要兼容引擎：%s", name, issue);
 				ValueArrayOwn(items, Content_CreateAdvisorItem("warning", message, name));

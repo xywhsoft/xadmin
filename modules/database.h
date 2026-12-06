@@ -93,21 +93,35 @@ static bool DB_MigrateTimeUnits(void)
 		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
 		return false;
 	}
-	return sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
+	if (sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) return true;
+	sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	return false;
 }
 
-
-/* 浸泡实测：plugin_resource 无索引时台账清理全表扫描，20 万行后 p95 达 5.2s。
- * (xid, generation, status) 精确覆盖 CleanupResources 的 WHERE 子句。 */
-static bool DB_EnsureUrisEnhancedColumns(void)
+static bool DB_EnsureUrisColumns(void)
 {
-	sqlite3_exec(G_DB, "ALTER TABLE uris ADD COLUMN isPersistent INTEGER DEFAULT 0", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "ALTER TABLE uris ADD COLUMN namespace TEXT DEFAULT 'auto'", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "ALTER TABLE uris ADD COLUMN routeActive INTEGER DEFAULT 1", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "UPDATE uris SET namespace = 'auto' WHERE namespace IS NULL OR namespace = ''", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "UPDATE uris SET routeActive = 1 WHERE routeActive IS NULL", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_uris_namespace ON uris(namespace)", NULL, NULL, NULL);
-	return true;
+	static const struct { const char* name; const char* add; } columns[] = {
+		{"maskBody", "ALTER TABLE uris ADD COLUMN maskBody INTEGER NOT NULL DEFAULT 0"},
+		{"isPersistent", "ALTER TABLE uris ADD COLUMN isPersistent INTEGER DEFAULT 0"},
+		{"namespace", "ALTER TABLE uris ADD COLUMN namespace TEXT DEFAULT 'auto'"},
+		{"routeActive", "ALTER TABLE uris ADD COLUMN routeActive INTEGER DEFAULT 1"}
+	};
+	if (sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) return false;
+	bool ok = true;
+	for (size_t i = 0; ok && i < sizeof(columns) / sizeof(*columns); i++)
+		if (sqlite3_table_column_metadata(G_DB, NULL, "uris", columns[i].name,
+			NULL, NULL, NULL, NULL, NULL) != SQLITE_OK)
+			ok = sqlite3_exec(G_DB, columns[i].add, NULL, NULL, NULL) == SQLITE_OK;
+	if (ok) ok = sqlite3_exec(G_DB,
+		"UPDATE uris SET namespace='auto' WHERE namespace IS NULL OR namespace='';"
+		"UPDATE uris SET routeActive=1 WHERE routeActive IS NULL;"
+		"CREATE INDEX IF NOT EXISTS idx_uris_namespace ON uris(namespace);"
+		"COMMIT;", NULL, NULL, NULL) == SQLITE_OK;
+	if (!ok) {
+		printf("[xadmin][error] uris migration: %s\n", sqlite3_errmsg(G_DB));
+		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	}
+	return ok;
 }
 
 static bool DB_EnsurePluginResourceIndex(void)
@@ -118,20 +132,6 @@ static bool DB_EnsurePluginResourceIndex(void)
 	sqlite3_finalize(stmt);
 	if (bHas) return true;
 	return sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_plugin_resource_lookup ON plugin_resource(xid, generation, status);", NULL, NULL, NULL) == SQLITE_OK;
-}
-
-static bool DB_EnsureUrisMaskColumn(void)
-{
-	sqlite3_stmt* stmt; bool bHas = false;
-	if (sqlite3_prepare_v2(G_DB, "PRAGMA table_info(uris);", -1, &stmt, NULL) != SQLITE_OK) return false;
-	while (sqlite3_step(stmt) == SQLITE_ROW) {
-		const char* sName = (const char*)sqlite3_column_text(stmt, 1);
-		if (sName && strcmp(sName, "maskBody") == 0) { bHas = true; break; }
-	}
-	sqlite3_finalize(stmt);
-	if (bHas) return true;
-	return sqlite3_exec(G_DB, "ALTER TABLE uris ADD COLUMN maskBody INTEGER NOT NULL DEFAULT 0;",
-		NULL, NULL, NULL) == SQLITE_OK;
 }
 
 /* 调用方持有请求锁；在下一条 SQL 前读取影响行数，并释放借用的绑定值。

@@ -27,11 +27,12 @@ def server(site, port, ready_path='/admin/login'):
                                    cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     try:
-        for _ in range(80):
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
             if process.poll() is not None:
                 break
             try:
-                if request(port, 'GET', ready_path)[0] == 200:
+                if request(port, 'GET', ready_path, timeout=1)[0] == 200:
                     break
             except OSError:
                 pass

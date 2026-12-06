@@ -90,7 +90,7 @@ bool StaticCompat_Start(XAdminPluginHandle handle, const char* database, const c
 		sqlite3_busy_timeout(StaticCompat.db, 3000) != SQLITE_OK) return false;
 	StaticCompat.prefix = urlPrefix;
 	StaticCompat.publishStatus = publishStatus;
-	char* resource = XAdmin_PluginResourcePath(handle, "static", "index.html");
+	char* resource = XAdmin_ContentLegacyStaticPath(handle, "index.html");
 	StaticCompat.publicPath = resource ? xrtPathParent(resource) : NULL;
 	xrtFree(resource);
 	if (!StaticCompat.publicPath) return false;

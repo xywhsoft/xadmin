@@ -50,7 +50,8 @@
     const data = stats.data;
     $('summary').replaceChildren();
     table($('summary'), [['todoCount', '待办'], ['logCount', '流转次数'], ['unreadNotificationCount', '未读通知'],
-      ['dueCount', '到期数'], ['requiredApprovals', '所需通过次数'], ['requireDistinctApprovers', '要求不同审核人']],
+      ['dueCount', '到期数'], ['blockedTimestampCount', '时间格式不明（需重新排期）'],
+      ['requiredApprovals', '所需通过次数'], ['requireDistinctApprovers', '要求不同审核人']],
     [Object.assign({}, data, data.scheduledDue, data.approvalConfig)]);
     const plan = data.workflowPlan;
     $('plan').replaceChildren();

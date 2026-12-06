@@ -47,11 +47,18 @@ static bool Workflow_PrepareColumnSchedule(const ContentModelColumn* field)
 	char* index = sqlite3_mprintf("idx_content_due_%s", field->column);
 	char* create = timestamp && index ? sqlite3_mprintf("CREATE INDEX IF NOT EXISTS \"%w\" ON content_item(%s,id) "
 		"WHERE %s AND %s>0", index, timestamp, drafts, timestamp) : NULL;
-	char* due = timestamp && index ? sqlite3_mprintf("SELECT id FROM content_item INDEXED BY \"%w\" "
-		"WHERE %s AND %s>0 AND %s<=?1 ORDER BY %s,id LIMIT ?2",
-		index, drafts, timestamp, timestamp, timestamp) : NULL;
+	char* valid = timestamp ? sqlite3_mprintf(field->storage == CONTENT_VALUE_INTEGER ?
+		"typeof(\"%w\")='integer'" : "\"%w\"=CAST(CAST(\"%w\" AS INTEGER) AS TEXT)", field->column, field->column) : NULL;
+	char* due = valid && index ? sqlite3_mprintf("SELECT id FROM content_item INDEXED BY \"%w\" "
+		"WHERE %s AND %s>0 AND %s>=?3 AND %s<=?1 AND %s ORDER BY %s,id LIMIT ?2",
+		index, drafts, timestamp, timestamp, timestamp, valid, timestamp) : NULL;
+	char* blocked = valid ? sqlite3_mprintf("SELECT count(*) FROM content_item WHERE %s "
+		"AND \"%w\" IS NOT NULL AND CAST(\"%w\" AS TEXT) NOT IN ('','0') AND NOT (%s AND %s BETWEEN ?1 AND ?2)",
+		drafts, field->column, field->column, valid, timestamp) : NULL;
 	bool ok = create && Pack_Exec(Workflow.db, create) && Workflow_Prepare(WORKFLOW_DUE, due) &&
-		Content_PrepareStateWrite(&Workflow.scheduledState, field->name);
+		Workflow_Prepare(WORKFLOW_BLOCKED, blocked) && Content_PrepareStateWrite(&Workflow.scheduledState, field->name);
+	sqlite3_free(blocked);
+	sqlite3_free(valid);
 	sqlite3_free(due);
 	sqlite3_free(create);
 	sqlite3_free(index);
@@ -76,8 +83,10 @@ static bool Workflow_PrepareSchedule(void)
 		(field->storage == CONTENT_VALUE_INTEGER || field->storage == CONTENT_VALUE_TEXT))
 		return Workflow_PrepareColumnSchedule(field);
 	return Workflow_Prepare(WORKFLOW_DUE, "SELECT q.content_id FROM content_workflow_schedule q "
-			"JOIN content_item c ON c.id=q.content_id WHERE q.publish_at<=?1 AND c.delete_time=0 AND c.is_draft=1 "
-			"ORDER BY q.publish_at,q.content_id LIMIT ?2") &&
+			"JOIN content_item c ON c.id=q.content_id WHERE q.publish_at BETWEEN ?3 AND ?1 "
+			"AND typeof(q.publish_at)='integer' AND c.delete_time=0 AND c.is_draft=1 ORDER BY q.publish_at,q.content_id LIMIT ?2") &&
+		Workflow_Prepare(WORKFLOW_BLOCKED, "SELECT count(*) FROM content_workflow_schedule q JOIN content_item c ON c.id=q.content_id "
+			"WHERE c.delete_time=0 AND c.is_draft=1 AND (typeof(q.publish_at)<>'integer' OR q.publish_at NOT BETWEEN ?1 AND ?2)") &&
 		Workflow_Prepare(WORKFLOW_SCHEDULE_ADD, "INSERT INTO content_workflow_schedule VALUES(?1,?2) "
 			"ON CONFLICT(content_id) DO UPDATE SET publish_at=excluded.publish_at") &&
 		Workflow_Prepare(WORKFLOW_SCHEDULE_REMOVE, "DELETE FROM content_workflow_schedule WHERE content_id=?1");
@@ -98,13 +107,17 @@ bool Workflow_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 			"WHERE content_id=?1 AND action='approve' AND id>" WORKFLOW_ROUND " AND operator_id>0")) return false;
 	}
 	if (!Content_PrepareStateWrite(&Workflow.state, NULL) || !Workflow_PrepareSchedule() || !Workflow_PrepareReads()) return false;
+	int64 blocked;
+	if (!Workflow_CountBlocked(&blocked)) return false;
+	if (blocked) printf("[content.workflow] %s: %lld schedule values blocked; review and reschedule in XRT UTC milliseconds\n",
+		xid, (long long)blocked);
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_workflow", xid);
 	XAdminMenuDecl menu = {.key = "content.workflow", .parent_id = Content_PackMenuParent(), .title = "审核流程",
 		.type = 1, .open_type = "_component", .href = href, .sort = 260, .visible = true};
 	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
 	xrtFree(href);
 	return ok && (!Workflow.options.pollSeconds ||
-		XAdmin_RegisterPeriodicTask(handle, Workflow.options.pollSeconds, Workflow_RunPeriodic) == 0);
+		XAdmin_RegisterIsolatedPeriodicTask(handle, Workflow.options.pollSeconds, Workflow_RunPeriodic) == 0);
 }
 
 void Workflow_Stop(void)
@@ -128,10 +141,21 @@ bool Workflow_CollectDue(int64 now, int limit, int64* due, int* count)
 	sqlite3_stmt* stmt = Workflow.sql[WORKFLOW_DUE];
 	int rc = SQLITE_ERROR;
 	*count = 0;
-	if (Pack_BindInt(stmt, 1, now) && Pack_BindInt(stmt, 2, limit))
+	if (XAdmin_IsContentScheduleTime(now) && Pack_BindInt(stmt, 1, now) && Pack_BindInt(stmt, 2, limit) &&
+		Pack_BindInt(stmt, 3, XADMIN_SCHEDULE_TIME_MIN))
 		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) due[(*count)++] = sqlite3_column_int64(stmt, 0);
 	Pack_Reset(stmt);
 	return rc == SQLITE_DONE;
+}
+
+bool Workflow_CountBlocked(int64* count)
+{
+	sqlite3_stmt* stmt = Workflow.sql[WORKFLOW_BLOCKED];
+	bool ok = Pack_BindInt(stmt, 1, XADMIN_SCHEDULE_TIME_MIN) && Pack_BindInt(stmt, 2, XADMIN_SCHEDULE_TIME_MAX) &&
+		sqlite3_step(stmt) == SQLITE_ROW;
+	if (ok) *count = sqlite3_column_int64(stmt, 0);
+	Pack_Reset(stmt);
+	return ok;
 }
 
 int64 Workflow_NativeTime(int64 unixTimeUs)

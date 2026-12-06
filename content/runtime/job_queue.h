@@ -23,20 +23,38 @@ static bool Content_StartJobs(sqlite3* db)
 		"INSERT INTO content_job_queue(id,type,dedupe) VALUES(?1,?2,?3)",
 		"SELECT q.id,t.target_id,t.payload_json,q.attempts FROM content_job_queue q JOIN content_background_task t ON t.id=q.id "
 		"WHERE q.type=?1 AND q.active=1 AND q.due<=?2 AND q.lease<=?2 AND t.status IN(0,1) ORDER BY q.due,q.id LIMIT 1",
-		"UPDATE content_job_queue SET lease=?2,attempts=attempts+1 WHERE id=?1 AND active=1 AND lease<=?3 AND due<=?3 AND attempts=?4",
+		"UPDATE content_job_queue SET lease=?2,attempts=min(attempts+1,3) WHERE id=?1 AND active=1 AND lease<=?3 AND due<=?3 AND attempts=?4 "
+		"AND EXISTS(SELECT 1 FROM content_background_task WHERE id=?1 AND status IN(0,1))",
 		"UPDATE content_background_task SET status=?2,progress=?3,error_message=?4,update_time=?5,"
 		"finish_time=CASE WHEN ?2 IN(2,-1) THEN ?5 ELSE 0 END WHERE id=?1 AND status=1",
 		"UPDATE content_job_queue SET active=?2,due=?3,lease=0 WHERE id=?1 AND lease=?4",
 		"SELECT type FROM content_job_queue WHERE id=?1",
-		"UPDATE content_job_queue SET active=?2,due=0,lease=0,attempts=0 WHERE id=?1 AND lease<=?3",
+		"UPDATE content_job_queue SET active=?2,due=0,lease=0,attempts=CASE WHEN ?2=1 THEN 0 ELSE attempts END "
+		"WHERE id=?1 AND lease<=?3 AND EXISTS(SELECT 1 FROM content_background_task WHERE id=?1 AND "
+		"((?2=0 AND status IN(0,1)) OR (?2=1 AND status IN(-2,-1,2))))",
 	};
-	if (!Core_Exec(db, "CREATE TABLE IF NOT EXISTS content_job_queue("
+	/* Run inside startup's write transaction, before enabling the worker.
+	 * Old compatibility code changed task status without updating the queue.
+	 * Release stale dedupe keys, but never silently re-arm inactive work.
+	 * Operators can explicitly retry it through the owning native capability. */
+	if (sqlite3_get_autocommit(db) || !Core_Exec(db, "CREATE TABLE IF NOT EXISTS content_job_queue("
 		"id INTEGER PRIMARY KEY,type TEXT NOT NULL,dedupe TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,"
 		"due INTEGER NOT NULL DEFAULT 0,lease INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0);"
 		"CREATE UNIQUE INDEX IF NOT EXISTS idx_content_job_dedupe ON content_job_queue(type,dedupe) WHERE active=1;"
 		"CREATE INDEX IF NOT EXISTS idx_content_job_due ON content_job_queue(type,due,id) WHERE active=1;"
-		"CREATE TRIGGER IF NOT EXISTS content_job_claimed AFTER UPDATE OF lease ON content_job_queue WHEN new.lease>0 BEGIN "
-		"UPDATE content_background_task SET status=1,progress=0 WHERE id=new.id; END;")) return false;
+		"DROP TRIGGER IF EXISTS content_job_claimed;"
+		"CREATE TRIGGER IF NOT EXISTS content_job_claimed_v2 AFTER UPDATE OF lease,attempts ON content_job_queue BEGIN "
+		"UPDATE content_background_task SET status=CASE WHEN new.lease>0 THEN 1 ELSE status END,"
+		"progress=CASE WHEN new.lease>0 THEN 0 ELSE progress END,attempt_count=new.attempts WHERE id=new.id; END;"
+		"UPDATE content_job_queue SET active=0,due=0,lease=0 WHERE active=1 AND NOT EXISTS("
+			"SELECT 1 FROM content_background_task t WHERE t.id=content_job_queue.id AND t.status IN(0,1));")) return false;
+	sqlite3_stmt* stranded = NULL;
+	bool ok = Core_Prepare(db, &stranded, "UPDATE content_background_task SET status=-2,"
+		"error_message='queue inactive after upgrade; retry from the native capability',update_time=?1,finish_time=?1 "
+		"WHERE status IN(0,1) AND id IN(SELECT id FROM content_job_queue WHERE active=0)") &&
+		sqlite3_bind_int64(stranded, 1, xrtNow()) == SQLITE_OK && sqlite3_step(stranded) == SQLITE_DONE;
+	sqlite3_finalize(stranded);
+	if (!ok) return false;
 	for (size_t i = 0; i < JOB_SQL_COUNT; i++) if (!Core_Prepare(db, &ContentJobs.sql[i], sql[i])) return false;
 	return true;
 }
@@ -155,7 +173,7 @@ static void Content_PollJobs(int64 now)
 
 static bool Content_EnableJobs(XAdminPluginHandle handle)
 {
-	return !ContentJobs.count || XAdmin_RegisterPeriodicTask(handle, 1, Content_PollJobs) == 0;
+	return !ContentJobs.count || XAdmin_RegisterIsolatedPeriodicTask(handle, 1, Content_PollJobs) == 0;
 }
 
 #endif

@@ -77,7 +77,11 @@ static bool Logs_RunScheduledCleanup(sqlite3* db, str* message);
 #include "src/api/v1/application.c"
 #include "src/site/assetlinks.c"
 #include "src/api/v1/mfa.c"
-static bool G_SessionStarted, G_BusinessStarted; /* install.h 的向导流程与本段启动链共用 */
+enum XAdminStartupPhase {
+	XA_START_NONE, XA_START_SESSION, XA_START_AUTH, XA_START_STANDALONE,
+	XA_START_MAIL, XA_START_MENU, XA_START_LOGS, XA_START_FORM, XA_START_PLUGINS
+};
+static enum XAdminStartupPhase G_StartupPhase;
 #include "route_http/index.h"
 #include "route_http/login.h"
 #include "route_http/auth.h"
@@ -143,8 +147,7 @@ static bool XAdmin_BusinessStart(XS_HostInfo* host)
 		xrtFree(backup);
 		if (!migrated) { printf("[xadmin][error] business start: identity migration failed\n"); return false; }
 	}
-	if (!DB_EnsureUrisMaskColumn()) { printf("[xadmin][error] business start: uris mask column failed\n"); return false; }
-	if (!DB_EnsureUrisEnhancedColumns()) { printf("[xadmin][error] business start: uris enhanced columns failed\n"); return false; }
+	if (!DB_EnsureUrisColumns()) return false;
 	if (!DB_EnsurePluginResourceIndex()) { printf("[xadmin][error] business start: plugin resource index failed\n"); return false; }
 	if (!XA_ConfigInit() || !XA_MigrateComponent("auth",XA_AuthSchema1) || !XA_KeyInit()) {
 		printf("[xadmin][error] identity configuration or auth storage initialization failed\n"); return false;
@@ -163,27 +166,35 @@ static bool XAdmin_BusinessStart(XS_HostInfo* host)
 	if (!XA_MigrateComponent("application", XA_ApplicationSchema1)) {
 		printf("[xadmin][error] application authorization storage initialization failed\n"); return false;
 	}
-	G_SessionStarted = true;
+	G_StartupPhase = XA_START_SESSION;
 	if (!Session_Init()) { printf("[xadmin][error] business start: Session_Init failed\n"); return false; }
 	Guard_Init(); RouteHTTP_Init();
 	if (!RouteHTTP_Compile()) { printf("[xadmin][error] business start: RouteHTTP_Compile failed\n"); return false; }
 	/* SQL 与业务缓存复用 v1。这里不执行历史数据修复/重新安装。 */
-	Auth_CompileSQL(); ReloadCache_Auth_Auth(); ReloadCache_Auth_Group();
-	{ /* M4：trace 调试接口访问必须留痕（历史 uris 种子 needLog=0；Auth_Init 为未接线的历史入口，故置于此） */
-		char* sErr = NULL;
-		if ( sqlite3_exec(G_DB, "UPDATE uris SET needLog = 1 WHERE uri LIKE '/admin/trace%'", NULL, NULL, &sErr) != SQLITE_OK && sErr ) sqlite3_free(sErr);
-	}
-	Member_Init(); MemberAuth_Init(); Notify_Init(); Attachment_Init(); Sched_Init(); StandalonePage_Init();
+	G_StartupPhase = XA_START_AUTH;
+	if (!Auth_CompileSQL()) return false;
+	ReloadCache_Auth_Auth(); ReloadCache_Auth_Group();
+	/* Keep diagnostic access auditable on databases imported from older releases. */
+	if (sqlite3_exec(G_DB, "UPDATE uris SET needLog=1 WHERE uri LIKE '/admin/trace%'", NULL, NULL, NULL) != SQLITE_OK) return false;
+	Member_Init(); MemberAuth_Init(); Notify_Init(); Attachment_Init(); Sched_Init();
+	G_StartupPhase = XA_START_STANDALONE;
+	if (!StandalonePage_Init()) return false;
 #if XADMIN_WITH_SMTP
+	G_StartupPhase = XA_START_MAIL;
 	Mail_Init();
 #endif
-	Menu_Init(); Logs_Init(); Option_Init(); Form_Init();
+	G_StartupPhase = XA_START_MENU;
+	if (!Menu_Init()) return false;
+	G_StartupPhase = XA_START_LOGS;
+	if (!Logs_Init()) return false;
+	G_StartupPhase = XA_START_FORM;
+	Option_Init(); Form_Init();
 	Form_TemplateRegistryInit(); /* {{#form}} 扩展注册表，晚于全部模板编译点声明 */
-	if (!Content_Init()) return false; /* 内容系统：7 表 + 能力包装载 + 菜单（生成器阶段 2） */
+	if (!Content_Init()) return false;
+	G_StartupPhase = XA_START_PLUGINS;
 	PluginHost_ContextInit(host);
-	PluginHost_Init();
+	if (!PluginHost_Init()) return false;
 	Auth_SyncURIS(); MemberAuth_ReloadCache();
-	G_BusinessStarted = true;
 	G_Ready = true;
 	Sched_Start(); /* 全局配置与内建任务完成同步后再启动调度线程。 */
 	Session_StartTimer(host);
@@ -220,23 +231,26 @@ void ServiceInit(XS_HostInfo* host)
 void ServiceUnit(XS_HostInfo* host)
 {
 	(void)host;
-	if (G_BusinessStarted) {
-		Sched_Unit();
-		PluginHost_Unit();
-		Attachment_Unit();
-		StandalonePage_Unit();
+	G_Ready = false;
+	/* The scheduler can call plugins/logging, so join it before freeing those modules. */
+	if (G_StartupPhase >= XA_START_STANDALONE) Sched_Unit();
+	if (G_StartupPhase >= XA_START_PLUGINS) PluginHost_Unit();
+	if (G_StartupPhase >= XA_START_FORM) { Form_Unit(); Option_Unit(); }
+	if (G_StartupPhase >= XA_START_LOGS) Logs_Unit();
+	if (G_StartupPhase >= XA_START_MENU) Menu_Unit();
 #if XADMIN_WITH_SMTP
-		Mail_Unit();
+	if (G_StartupPhase >= XA_START_MAIL) Mail_Unit();
 #endif
-		Form_Unit(); Option_Unit(); Logs_Unit(); Menu_Unit(); MemberAuth_Unit(); Member_Unit();
-		Auth_Unit();
+	if (G_StartupPhase >= XA_START_STANDALONE) {
+		StandalonePage_Unit(); Attachment_Unit(); MemberAuth_Unit(); Member_Unit();
 	}
+	if (G_StartupPhase >= XA_START_AUTH) Auth_Unit();
 	XA_OAuthUnit();
 	XA_MFAKeyUnit();
 	xrtSecureZero(&G_Identity,sizeof(G_Identity));
 	Guard_Unit();
-	if (G_SessionStarted) Session_Unit();
-	G_Ready = false;
+	if (G_StartupPhase >= XA_START_SESSION) Session_Unit();
+	CacheRetireSweep();
 	Template_Unit();
 	Form_TemplateRegistryUnit(); /* 编译产物全部释放后再回收扩展注册表 */
 	if (G_PageRoot) xrtRootClose(G_PageRoot);

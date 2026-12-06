@@ -39,11 +39,6 @@ static bool Form_HasNonSpaceText(const char* sText)
 	return false;
 }
 
-static const char* Form_CStrOr(str sText, const char* sDefault)
-{
-	return sText ? (const char*)sText : sDefault;
-}
-
 static bool Form_IsValidFileName(const char* sFileName)
 {
 	size_t iLen;

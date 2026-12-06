@@ -44,8 +44,8 @@ void Revision_Detail(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 static bool Revision_CurrentTimes(xvalue* row)
 {
 	int64 created = ValueInt(row, "createTime"), updated = ValueInt(row, "updateTime");
-	return ValueSetOwnedText(row, "createTimeText", created > 0 ? TimeText(created, TIME_TEXT_DATETIME) : NULL) &&
-		ValueSetOwnedText(row, "updateTimeText", updated > 0 ? TimeText(updated, TIME_TEXT_DATETIME) : NULL);
+	return ValueSetOwnedText(row, "createTimeText", created > 0 ? XrtTimeText(created, TIME_TEXT_DATETIME) : NULL) &&
+		ValueSetOwnedText(row, "updateTimeText", updated > 0 ? XrtTimeText(updated, TIME_TEXT_DATETIME) : NULL);
 }
 
 static void Revision_Comparison(XS_RequestObject req, XS_ResponseObject resp, bool current)
@@ -111,8 +111,7 @@ static const char* Revision_RestoreItem(xvalue* row, int64 id, xvalue* reply, XS
 	const char* failure = ok ? NULL : change.error;
 	int status;
 	xvalue* saved = ok ? Content_ReadModelItem(contentId, &status) : NULL;
-	int64 nativeTime = xrtNow();
-	if (change.time > 0) xrtTimeFromUnixMs(change.time / 1000, &nativeTime);
+	xtime nativeTime = change.time > 0 ? change.time : xrtNow();
 	ok = saved && ValueSetInt(reply, "revisionId", id) && ValueSetInt(reply, "contentId", contentId) &&
 		ValueSetRef(reply, "title", ValueGet(saved, "title")) && ValueSetInt(reply, "status", ValueInt(saved, "status")) &&
 		ValueSetInt(reply, "categoryId", ValueInt(saved, "categoryId")) && ValueSetBool(reply, "isDraft", ValueBool(saved, "isDraft")) &&

@@ -181,7 +181,7 @@ static void Search_Query(XS_RequestObject req, XS_ResponseObject resp, xvalue* s
 	category = Pack_Query(req, "categoryId", 0);
 	if (category < 0) category = 0;
 #endif
-	terms.now = XAdmin_UnixNowUs();
+	terms.now = xrtNow();
 	bool tooShort = strlen(terms.normalized) < (size_t)Search.minLength;
 	xvalue* reply = ValueObject(), *results = ValueArray();
 	SearchRequest request = {.terms = &terms, .pair = &Search.reads[admin][terms.primaryGram >= 0],

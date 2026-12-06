@@ -122,12 +122,15 @@ def main():
         png = b'\x89PNG\r\n\x1a\n' + b'\0\0\0\rIHDR' + struct.pack('>II', 17, 19)
         gif = b'GIF89a' + struct.pack('<HH', 6, 8)
         jpg = bytes.fromhex('ffd8 ffe0 0004 1111 ffc0 000b 08 0008 000d 01 011100 ffd9')
-        for name, data, wh in [('thumb.png', png, (17, 19)), ('thumb.gif', gif, (6, 8)), ('thumb.jpg', jpg, (13, 8))]:
+        samples = [('thumb.png', png, (17, 19)), ('thumb.gif', gif, (6, 8)), ('thumb.jpg', jpg, (13, 8))]
+        for name, data, _ in samples:
             (local / name).write_bytes(data)
+        (local / 'large.png').write_bytes(png + bytes(1200))
+        api('POST', '/admin/plugin/reload', {'name': xid})
+        for name, data, wh in samples:
             ident = asset(name, url=f'/plugin-static/{xid}/media/{name}?source=thumb.txt', width=1, height=1, size=1)
             found = media(ident)['data']
             assert (found['width'], found['height']) == wh and found['size'] == len(data)
-        (local / 'large.png').write_bytes(png + bytes(1200))
         assert asset('large', url=f'/plugin-static/{xid}/media/large.png', size=1, ok=False).endswith('<= 1024 bytes')
         assert asset('too-wide', width=121, ok=False).endswith('<= 120')
         mime, payload = multipart({'modelName': 'media-test'}, 'file', 'picker.png', png)

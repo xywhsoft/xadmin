@@ -1,6 +1,9 @@
 #include "transfer_internal.h"
 
 static char* LegacyStageDirectory;
+static char* LegacyStageSource;
+
+#define TRANSFER_LEGACY_STAGE_MAX 4194304
 
 static bool Transfer_StageFilename(const char* name)
 {
@@ -10,38 +13,115 @@ static bool Transfer_StageFilename(const char* name)
 	return digits > 0 && digits <= 23 && !strcmp(number + digits, ".json");
 }
 
+static bool Transfer_CopyStage(const char* source, const char* target)
+{
+	size_t size = 0;
+	xfileinfo info;
+	if (xrtPathStat(target, false, &info)) return false; /* Never replace a conflicting private copy. */
+	if (xrtErrorKind(xrtGetError()) != XERR_NOT_FOUND) return false;
+	void* data = xrtFileReadAllLimit(source, TRANSFER_LEGACY_STAGE_MAX, &size);
+	bool ok = data && size && xrtFileWriteAtomic(target, (xbytesview){data, size});
+	xrtFree(data);
+	return ok;
+}
+
+static bool Transfer_SameStage(const char* source, const char* target)
+{
+	xfileinfo info;
+	if (!xrtPathStat(target, false, &info) || info.Type != XFILE_TYPE_FILE) return false;
+	size_t sourceSize = 0, targetSize = 0;
+	void* original = xrtFileReadAllLimit(source, TRANSFER_LEGACY_STAGE_MAX, &sourceSize);
+	void* privateCopy = original ? xrtFileReadAllLimit(target, TRANSFER_LEGACY_STAGE_MAX, &targetSize) : NULL;
+	bool same = privateCopy && sourceSize == targetSize && !memcmp(original, privateCopy, sourceSize);
+	xrtFree(privateCopy);
+	xrtFree(original);
+	return same;
+}
+
+static bool Transfer_MoveStages(const char* source, bool retire)
+{
+	xfileinfo info;
+	if (!xrtPathStat(source, false, &info)) return xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND;
+	if (info.Type != XFILE_TYPE_DIRECTORY) return false;
+	xdir dir = xrtDirOpen(source, XDIR_STAT);
+	if (!dir) return false;
+	xdirentry entry;
+	int step = XDIR_NEXT_ITEM;
+	bool ok = true;
+	while (ok && (step = xrtDirNext(dir, &entry)) == XDIR_NEXT_ITEM) {
+		if (entry.Info.Type != XFILE_TYPE_FILE || !Transfer_StageFilename(entry.Name.Data)) continue;
+		char* from = xrtDirEntryPath(dir, &entry);
+		char* to = xrtPathJoin(LegacyStageDirectory, entry.Name.Data);
+		if (retire) {
+			if (from && to && Transfer_SameStage(from, to)) xrtFileDelete(from);
+		} else {
+			ok = from && to && xrtDirCreateAll(LegacyStageDirectory) &&
+				(Transfer_SameStage(from, to) || (Transfer_CopyStage(from, to) && Transfer_SameStage(from, to))) &&
+				xrtFileDelete(from);
+		}
+		xrtFree(to);
+		xrtFree(from);
+	}
+	xrtDirClose(dir);
+	return ok && step == XDIR_NEXT_END;
+}
+
+/* Each recorded successful legacy stage must survive the image swap. An
+ * older package may have written only to its approved image; if the host
+ * did not supply/copy those files, reject activation rather than orphan it. */
+static bool Transfer_VerifyStages(void)
+{
+	sqlite3_stmt* stmt = NULL;
+	int rc = sqlite3_prepare_v2(TransferDb, "SELECT j.id,j.report_json FROM content_import_job j "
+		"WHERE j.status='staged' AND NOT EXISTS(SELECT 1 FROM content_import_payload p WHERE p.job_id=j.id)",
+		-1, &stmt, NULL);
+	bool ok = rc == SQLITE_OK;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		const char* json = (const char*)sqlite3_column_text(stmt, 1);
+		xvalue* report = json ? xrtJsonParse(xrtStrViewN(json, sqlite3_column_bytes(stmt, 1))) : NULL;
+		const char* relative = ValueText(report, "stagedPath");
+		if (ValueInt(report, "written") == 1) {
+			char* path = relative && !strncmp(relative, "import/", 7) && Transfer_StageFilename(relative + 7) ?
+				xrtPathJoin(LegacyStageDirectory, relative + 7) : NULL;
+			xfileinfo info;
+			size_t size = 0;
+			void* bytes = path && xrtPathStat(path, false, &info) && info.Type == XFILE_TYPE_FILE ?
+				xrtFileReadAllLimit(path, TRANSFER_LEGACY_STAGE_MAX, &size) : NULL;
+			ok = bytes && size && (int64)size == ValueInt(report, "bytes");
+			if (!ok) printf("[content.import-export] missing or invalid staged import #%lld; preserve the approved image and restore the payload before activation\n",
+				(long long)sqlite3_column_int64(stmt, 0));
+			xrtFree(bytes);
+			xrtFree(path);
+		}
+		xrtValueRelease(report);
+	}
+	sqlite3_finalize(stmt);
+	return ok && rc == SQLITE_DONE;
+}
+
 bool Transfer_MigrateStages(XAdminPluginHandle handle)
 {
 	const char* root = Content_PluginDataPath();
 	LegacyStageDirectory = root ? xrtPathJoin(root, "import") : NULL;
+	LegacyStageSource = XAdmin_ContentLegacyStaticPath(handle, "import");
 	char* source = XAdmin_PluginResourcePath(handle, "static", "import");
-	bool ok = LegacyStageDirectory && source;
-	if (ok && xrtPathExists(source)) {
-		xdir dir = xrtDirOpen(source, XDIR_STAT);
-		if (!dir) ok = false;
-		else {
-			xdirentry entry;
-			int step;
-			while (ok && (step = xrtDirNext(dir, &entry)) == XDIR_NEXT_ITEM) {
-				if (entry.Info.Type == XFILE_TYPE_FILE && Transfer_StageFilename(entry.Name.Data)) {
-					char* from = xrtDirEntryPath(dir, &entry);
-					char* to = xrtPathJoin(LegacyStageDirectory, entry.Name.Data);
-					ok = from && to && xrtDirCreateAll(LegacyStageDirectory) && xrtPathRename(from, to, false);
-					xrtFree(to);
-					xrtFree(from);
-				}
-			}
-			ok = ok && step == XDIR_NEXT_END;
-			xrtDirClose(dir);
-		}
-	}
+	/* Remove only the candidate copy during startup, after a verified copy.
+	 * A rejected activation can still serve the original. */
+	bool ok = LegacyStageDirectory && LegacyStageSource && source && Transfer_MoveStages(source, false) && Transfer_VerifyStages();
 	xrtFree(source);
 	return ok;
 }
 
+void Transfer_Ready(void)
+{
+	Transfer_MoveStages(LegacyStageSource, true);
+}
+
 void Transfer_StopStages(void)
 {
+	xrtFree(LegacyStageSource);
 	xrtFree(LegacyStageDirectory);
+	LegacyStageSource = NULL;
 	LegacyStageDirectory = NULL;
 }
 
@@ -95,7 +175,7 @@ static void* Transfer_ReadLegacyStage(sqlite3_stmt* stmt, size_t* size)
 	void* data = NULL;
 	if (relative && !strncmp(relative, "import/", 7) && Transfer_StageFilename(relative + 7)) {
 		char* path = xrtPathJoin(LegacyStageDirectory, relative + 7);
-		if (path) data = xrtFileReadAllLimit(path, 4194304, size);
+		if (path) data = xrtFileReadAllLimit(path, TRANSFER_LEGACY_STAGE_MAX, size);
 		xrtFree(path);
 	}
 	xrtValueRelease(report);

@@ -187,7 +187,7 @@ static bool Content_RunMutation(ContentMutation* mutation, ContentMutationBatch*
 		return false;
 	}
 	Content_NormalizeMutation(mutation);
-	mutation->time = (state || !save || CONTENT_AUDIT_TIME || CONTENT_PACK_TRANSACTION || CONTENT_PACK_AFTER_COMMIT) ? XAdmin_UnixNowUs() : 0;
+	mutation->time = (state || !save || CONTENT_AUDIT_TIME || CONTENT_PACK_TRANSACTION || CONTENT_PACK_AFTER_COMMIT) ? xrtNow() : 0;
 	if (!batch && !sqlite3_get_autocommit(G_Content.db)) {
 		mutation->error = "content mutation requires an idle connection";
 		return false;

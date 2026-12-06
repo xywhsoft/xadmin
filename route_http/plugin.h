@@ -175,8 +175,8 @@ void Request_Plugin_Reload(XS_ServerObject objServer, XS_HostObject objHost, XS_
 		return;
 	}
 	{
-		bool ok = PluginHost_Reload(sName);
 		PluginInstance* inst = Plugin_Find(sName);
+		bool ok = Plugin_WaitPeriodicForReload(inst) && PluginHost_Reload(sName);
 		PluginRoute_SendResult(objResp, ok, ok ? "插件已重载" :
 			inst && inst->activeIo ? "插件仍有请求执行中，请稍后重试" : "插件重载失败（详见服务端日志）");
 	}
@@ -188,10 +188,6 @@ void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, X
 	xvalue* tblBody;
 	str sNameValue;
 	PluginInstance* inst;
-	char* sPath;
-	char* sOldText = NULL;
-	size_t iOldSize = 0;
-	xvalue* newCfg;
 	(void)objServer; (void)objHost; (void)objSession;
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
@@ -201,7 +197,7 @@ void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, X
 		if (!inst) { PluginRoute_SendResult(objResp, false, "插件不存在"); return; }
 		{
 			xvalue* tblRet = ValueObject();
-			xvalue* tblData = inst->config ? xrtValueClone(inst->config) : ValueObject();
+			xvalue* tblData = inst->config ? xrtValueClone(inst->config) : Plugin_LoadConfig(inst);
 			ValueSetBool(tblRet, "result", true);
 			ValueSetOwn(tblRet, "config", tblData);
 			PluginRoute_SendJson(objResp, tblRet);
@@ -247,47 +243,38 @@ void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, X
 				}
 			}
 		}
-		sPath = xrtPathJoin(OptionPath, xrtFormat("plugin/%s.json", inst->xid));
-		if (!sPath) {
-			PluginRoute_SendResult(objResp, false, "配置写入失败");
+		if (inst->stopping || inst->activeIo || inst->periodicPaused) {
+			PluginRoute_SendResult(objResp, false, "插件正在处理请求或换代，请稍后重试");
 			xrtValueRelease(tblBody);
 			return;
 		}
-		sOldText = (char*)xrtFileReadAll(sPath, &iOldSize); /* 回滚快照 */
-		if (!JsonWriteFile(sPath, tblConfig, true)) {
-			PluginRoute_SendResult(objResp, false, "配置写入失败");
-			xrtFree(sOldText); xrtFree(sPath);
-			xrtValueRelease(tblBody);
-			return;
+		char* path = Plugin_ConfigPath(inst, true);
+		xvalue* previous = inst->config;
+		xvalue* next = inst->started ? Plugin_MergeConfig(inst, tblConfig) : NULL;
+		const char* error = "配置写入失败";
+		bool live = inst->started && next;
+		bool accepted = false, saved = false;
+		if (path && (!inst->started || live)) {
+			/* Validate live configuration before replacing the persisted override. */
+			if (live) Plugin_SetLiveConfig(inst, next);
+			accepted = !live || !inst->desc->OnConfigChanged || inst->desc->OnConfigChanged(inst, next) == 0;
+			if (accepted) saved = JsonWriteFile(path, tblConfig, true);
+			else error = "插件拒绝新配置";
 		}
-		xrtFree(sPath);
-	}
-	xrtValueRelease(tblBody);
-	if (inst->started) {
-		xvalue* old = inst->config;
-		newCfg = Plugin_LoadConfig(inst);
-		inst->config = newCfg;
-		inst->hostContext.option_table = newCfg; /* 聚合上下文随配置换代刷新 */
-		if (inst->desc && inst->desc->OnConfigChanged
-		    && inst->desc->OnConfigChanged(inst, newCfg) != 0) {
-			/* v1 SaveSettings 回滚：插件拒绝新配置 → 还原内存树与配置文件 */
-			char* sRollback = xrtPathJoin(OptionPath, xrtFormat("plugin/%s.json", inst->xid));
-			inst->config = old;
-			inst->hostContext.option_table = old;
-			CacheRetire(newCfg);
-			if (sRollback) {
-				if (sOldText) xrtFileWriteAtomic(sRollback, (xbytesview){(cbytes)sOldText, iOldSize});
-				else xrtFileDelete(sRollback);
-				xrtFree(sRollback);
+		if (live && saved) CacheRetire(previous);
+		else if (live && path) {
+			Plugin_SetLiveConfig(inst, previous);
+			/* Do not assume a callback left plugin state unchanged on failure. */
+			if (inst->desc->OnConfigChanged && inst->desc->OnConfigChanged(inst, previous) != 0) {
+				printf("[plugin][error] configuration rollback callback failed for %s\n", inst->xid);
+				error = "插件未能恢复原配置，请重载插件";
 			}
-			xrtFree(sOldText);
-			PluginRoute_SendResult(objResp, false, "插件拒绝新配置，已回滚");
-			return;
-		}
-		if (old) CacheRetire(old);
+			CacheRetire(next);
+		} else xrtValueRelease(next);
+		xrtFree(path);
+		xrtValueRelease(tblBody);
+		PluginRoute_SendResult(objResp, saved, saved ? "配置已保存" : error);
 	}
-	xrtFree(sOldText);
-	PluginRoute_SendResult(objResp, true, "配置已保存");
 }
 
 void Request_Plugin_Export(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

@@ -47,12 +47,27 @@ static bool StaticPack_ControlJob(xvalue* session)
 	return Content_PackHasPermission(session, "static.generate") || Content_PackHasPermission(session, "static.manage");
 }
 
+#ifdef XADMIN_CAP_CONTENT_ACCESS
+bool StaticPack_QueueAccess(sqlite3* db, int64 target)
+{
+	return db == StaticPack.db && StaticPublisher_QueueAccess(&StaticPack, target);
+}
+
+static void StaticPack_RefreshAccess(int64 now)
+{
+	StaticPublisher_RefreshAccess(&StaticPack, now);
+}
+#endif
+
 bool StaticPack_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 {
 	if (!StaticPublisher_Start(&StaticPack, db, handle, xid) || !StaticRules_Start(db) || !StaticJobs_Start(db) ||
 		!StaticLegacy_Start(db, handle, StaticPack.artifacts.urlPrefix) || !StaticPublisher_Backfill(&StaticPack) ||
 		!Content_RegisterJob("content.static.publish", StaticPack_RunJob, StaticPack_ControlJob) ||
 		XAdmin_RegisterStaticResponder(handle, StaticPack_Respond) != 0) return false;
+#ifdef XADMIN_CAP_CONTENT_ACCESS
+	if (XAdmin_RegisterIsolatedPeriodicTask(handle, 1, StaticPack_RefreshAccess) != 0) return false;
+#endif
 	StaticRoutePrefix = xrtFormat("%s%s", StaticPack.artifacts.urlPrefix, StaticPack.options.outputDir);
 	ContentRouteRuleProvider rules = {.package = "content.static", .type = "static", .prefix = StaticRoutePrefix,
 		.capture = "id", .description = "content.static static_rule.pathPattern", .handler = StaticPack_PublicPreview,

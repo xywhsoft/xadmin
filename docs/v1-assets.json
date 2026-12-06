@@ -225,6 +225,7 @@
   {
     "source": "dev/v1/hosts/xadmin/data/page/plugin/list.html",
     "target": "page/plugin/list.html",
+    "target_sha256": "e46e2ed580fa8dc3f810a76c2783c6e3f447f53644623b314188954df8329854",
     "sha256": "3976999abe0018b81c7a45c25d936e6fda1e12b3535657665691c9aec5bc43ee"
   },
   {

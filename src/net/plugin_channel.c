@@ -31,7 +31,7 @@ typedef struct PluginChannelState {
     PluginChannelPacket *first, *last;
     size_t queued_bytes, queued_count;
     uint16 close_code;
-    bool closing, closed, joining;
+    bool closing, joining;
 } PluginChannelState;
 static PluginChannelState* G_PluginChannels[PLUGIN_CHANNEL_MAX];
 static XAdminChannel G_PluginChannelSequence;
@@ -213,7 +213,7 @@ static int32 PluginChannel_Run(void* data)
     }
     if(channel->raw.tls){if(graceful)xrtTlsStreamClose(channel->raw.tls);else xrtTlsStreamAbort(channel->raw.tls);}
     else{if(graceful)xrtNetStreamClose(channel->raw.tcp);else xrtNetStreamAbort(channel->raw.tcp);}
-    xrtMutexLock(G_RequestLock);channel->closed=true;
+    xrtMutexLock(G_RequestLock);
     if(channel->config.on_close){G_PluginChannelCallbacks++;
         channel->config.on_close(channel->id,code,channel->config.data);G_PluginChannelCallbacks--;}
     xrtMutexUnlock(G_RequestLock);return 0;

@@ -1,6 +1,7 @@
 #include "xs_plugin.h"
 #include "value_util.h"
 #include "util.h"
+#include "xadmin/content_schedule_time.h"
 #include <sqlite3.h>
 #include <string.h>
 #include <stdio.h>
@@ -35,11 +36,11 @@ static int64 xrtFileGetSize(const char* path)
 	if (!path || !xrtPathStat(path, true, &info) || info.Type != XFILE_TYPE_FILE) return 0;
 	return (int64)info.Size;
 }
-static int64 xrtFileGetMTime(const char* path)
+static int64 Managed_FileModifiedUs(const char* path)
 {
 	xfileinfo info;
 	if (!path || !xrtPathStat(path, true, &info) || info.Type != XFILE_TYPE_FILE) return 0;
-	return (int64)info.Changed;
+	return XAdmin_UnixUsFromTime(info.Modified);
 }
 #define xrtFileGetAll(p, n) ((char*)xrtFileReadAll(p, n))
 static bool xrtFilePutAll(const char* path, const void* data, size_t size)
@@ -49,7 +50,6 @@ static bool xrtFilePutAll(const char* path, const void* data, size_t size)
 #define xrtFileExists(p) xrtPathExists(p)
 #define xrtDirScan(d, r, proc, ctx) DirScan(d, r, proc, ctx)
 #define xrtPathGetDir(p, n) xrtPathParent(p)
-#define xrtFileGetChangeTime(p) xrtFileGetMTime(p)
 static str xrtPathGetNameExt(const char* path, int unused)
 {
 	const char* name;
@@ -177,10 +177,9 @@ typedef struct {
 
 static XAdminPluginHandle G_Handle = NULL;
 static const char* G_RootPath = NULL;
+static const XAdminHostContext* G_ManagedHost;
 static const char* G_PrivateDbPath = NULL;
-#ifdef XADMIN_CAP_CONTENT_STATIC
 static const char* G_PluginDataPath = NULL;
-#endif
 static ManagedConfigState G_Config = {
 	20
 };
@@ -195,7 +194,8 @@ static const char* G_SchemaSql =
 	"is_draft INTEGER NOT NULL DEFAULT 0,"
 	"create_time INTEGER NOT NULL,"
 	"update_time INTEGER NOT NULL DEFAULT 0,"
-	"delete_time INTEGER NOT NULL DEFAULT 0"
+	"delete_time INTEGER NOT NULL DEFAULT 0,"
+	"publish_time INTEGER NOT NULL DEFAULT 0"
 	");"
 	"CREATE INDEX IF NOT EXISTS idx_content_item_public ON content_item(delete_time, is_draft, status, update_time DESC);"
 	"CREATE INDEX IF NOT EXISTS idx_content_item_admin ON content_item(delete_time, update_time DESC);"
@@ -281,14 +281,14 @@ void Managed_LinkDeclaredCapabilitySources(void)
 
 XADMIN_EXPORT void XAdmin_PluginSetGlobalData(int idx, void* ptr)
 {
-	if ( idx == XADMIN_GLOBAL_PLUGIN_ROOT_PATH ) {
+	if ( idx == XADMIN_GLOBAL_HOST_CONTEXT ) {
+		G_ManagedHost = (const XAdminHostContext*)ptr;
+	} else if ( idx == XADMIN_GLOBAL_PLUGIN_ROOT_PATH ) {
 		G_RootPath = (const char*)ptr;
 	} else if ( idx == XADMIN_GLOBAL_PLUGIN_PRIVATE_DB_PATH ) {
 		G_PrivateDbPath = (const char*)ptr;
-#ifdef XADMIN_CAP_CONTENT_STATIC
 	} else if ( idx == XADMIN_GLOBAL_PLUGIN_DATA_PATH ) {
 		G_PluginDataPath = (const char*)ptr;
-#endif
 	}
 }
 
@@ -601,6 +601,11 @@ void Managed_SetTimeText(xvalue* tblItem, const char* sKey, int iKeyLen, xtime i
 	ValueSetOwnedText(tblItem, sKey, sValue ? sValue : (str)"");
 }
 
+static void Managed_SetContentTimeText(xvalue* item, const char* key, xtime time)
+{
+	ValueSetOwnedText(item, key, time > 0 ? XrtTimeText(time, TIME_TEXT_DATETIME) : xrtStrDup(""));
+}
+
 bool Managed_SendAssetHtml(XS_ResponseObject objResp, const char* sFileName)
 {
 	str sPath;
@@ -719,9 +724,20 @@ xvalue* Managed_LoadContractsMeta(void)
 	return Managed_LoadJsonFile("runtime/contracts.json");
 }
 
+#define MANAGED_CUSTOM_MOUNTS "custom/capability.mounts.json"
+
 xvalue* Managed_LoadCustomMounts(void)
 {
-	return Managed_LoadJsonFile("custom/capability.mounts.json");
+	char* path = G_PluginDataPath ? xrtPathJoin(G_PluginDataPath, MANAGED_CUSTOM_MOUNTS) : NULL;
+	if (!path) return NULL;
+	xfileinfo info;
+	bool exists = xrtPathStat(path, false, &info);
+	/* Do not fall back to a package default if operator state exists but is
+	 * unreadable or invalid. An empty mounts array is an explicit override. */
+	xvalue* mounts = exists ? (info.Type == XFILE_TYPE_FILE ? Managed_LoadJsonPath(path) : NULL) :
+		xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND ? Managed_LoadJsonFile(MANAGED_CUSTOM_MOUNTS) : NULL;
+	xrtFree(path);
+	return mounts;
 }
 
 xvalue* Managed_LoadMountSample(void)
@@ -1020,10 +1036,10 @@ bool Managed_SaveCustomMountsFile(xvalue* tblRoot)
 	size_t iSize = 0;
 	bool bOK = false;
 
-	if ( (G_RootPath == NULL) || (tblRoot == NULL) || (xrtValueType(tblRoot) != XVALUE_OBJECT) ) {
+	if ( (G_PluginDataPath == NULL) || (tblRoot == NULL) || (xrtValueType(tblRoot) != XVALUE_OBJECT) ) {
 		return false;
 	}
-	sCustomDir = xrtPathJoin(G_RootPath, "custom");
+	sCustomDir = xrtPathJoin(G_PluginDataPath, "custom");
 	if ( sCustomDir == NULL ) {
 		return false;
 	}
@@ -1031,14 +1047,14 @@ bool Managed_SaveCustomMountsFile(xvalue* tblRoot)
 		xrtFree(sCustomDir);
 		return false;
 	}
-	sFilePath = xrtPathJoin(G_RootPath, "custom/capability.mounts.json");
+	sFilePath = xrtPathJoin(G_PluginDataPath, MANAGED_CUSTOM_MOUNTS);
 	xrtFree(sCustomDir);
 	if ( sFilePath == NULL ) {
 		return false;
 	}
 	sJson = xrtJsonStringify(tblRoot, true, &iSize);
 	if ( sJson ) {
-		bOK = xrtFilePutAll(sFilePath, sJson, iSize) == 0;
+		bOK = xrtFileWriteAtomic(sFilePath, (xbytesview){sJson, iSize});
 		xrtFree(sJson);
 	}
 	xrtFree(sFilePath);
@@ -1192,21 +1208,15 @@ xvalue* Managed_ScanCapabilityProviders(void)
 {
 	ManagedProviderScanContext ctx;
 	str sPluginDir;
-	str sCurrentPluginXid;
-
-	if ( G_RootPath == NULL ) {
-		return ValueArray();
-	}
-	sPluginDir = xrtPathGetDir((str)G_RootPath, 0);
+	if (!G_ManagedHost) return ValueArray();
+	sPluginDir = xrtPathJoin(G_ManagedHost->app_path, "plugin");
 	if ( sPluginDir == NULL ) {
 		return ValueArray();
 	}
-	sCurrentPluginXid = xrtPathGetNameExt((str)G_RootPath, 0);
 	ctx.arrProviders = ValueArray();
-	ctx.sCurrentPluginXid = sCurrentPluginXid;
+	ctx.sCurrentPluginXid = (str)G_ManagedHost->plugin_xid;
 	xrtDirScan(sPluginDir, false, Managed_ScanProviderPluginProc, &ctx);
 	xrtFree(sPluginDir);
-	if ( sCurrentPluginXid ) xrtFree(sCurrentPluginXid);
 	return ctx.arrProviders;
 }
 
@@ -2659,6 +2669,11 @@ void Managed_EnsurePublishedAtValue(xvalue* tblData, xvalue* tblSpec, bool bDraf
 	ValueSetInt(tblData, sPublishedAtField, iNow);
 }
 
+static int64 Managed_FirstPublishTime(xvalue* spec, bool draft, int status, int64 storedTime)
+{
+	return !draft && status >= Managed_PublicStatusThreshold(spec) ? storedTime : 0;
+}
+
 void Managed_AppendPayload(xvalue* tblItem, const char* sPayloadJson)
 {
 	xvalue* tblPayload = NULL;
@@ -2781,8 +2796,8 @@ void Managed_AppendRow(xvalue* arrList, sqlite3_stmt* stmt, xvalue* tblSpec)
 	ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 2));
 	Managed_AppendRowDataFromColumns(tblItem, stmt, sPayload);
 	ValueSetBool(tblItem, "isDraft", sqlite3_column_int(stmt, 4) ? true : false);
-	Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 5));
-	Managed_SetTimeText(tblItem, "updateTimeText", 14, sqlite3_column_int64(stmt, 6));
+	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 5));
+	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 6));
 	ValueSetInt(tblItem, "categoryId", sqlite3_column_int(stmt, 7));
 	if ( sqlite3_column_count(stmt) > 8 ) {
 		const char* sSlugValue = (const char*)sqlite3_column_text(stmt, 8);
@@ -2810,8 +2825,8 @@ xvalue* Managed_CreateItemFromStmt(sqlite3_stmt* stmt, xvalue* tblSpec)
 	ValueSetBool(tblItem, "isDraft", sqlite3_column_int(stmt, 4) ? true : false);
 	ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 5));
 	ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 6));
-	Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 5));
-	Managed_SetTimeText(tblItem, "updateTimeText", 14, sqlite3_column_int64(stmt, 6));
+	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 5));
+	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 6));
 	ValueSetInt(tblItem, "categoryId", sqlite3_column_int(stmt, 7));
 	if ( sqlite3_column_count(stmt) > 8 ) {
 		const char* sSlugValue = (const char*)sqlite3_column_text(stmt, 8);
@@ -3606,13 +3621,13 @@ bool Managed_UpdateContentSlugPayload(sqlite3* pDb, int64 iContentId, const char
 		if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET payload_json=?,slug_value=?,update_time=? WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
 			sqlite3_bind_text(stmt, 1, (const char*)(sNextJson ? sNextJson : (str)"{}"), -1, SQLITE_TRANSIENT);
 			sqlite3_bind_text(stmt, 2, sNewSlug ? sNewSlug : "", -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iNow);
+			sqlite3_bind_int64(stmt, 3, MANAGED_CONTENT_TIME(iNow));
 			sqlite3_bind_int64(stmt, 4, (sqlite3_int64)iContentId);
 			bOK = (sqlite3_step(stmt) == SQLITE_DONE);
 		}
 	} else if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET payload_json=?,update_time=? WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_text(stmt, 1, (const char*)(sNextJson ? sNextJson : (str)"{}"), -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iNow);
+		sqlite3_bind_int64(stmt, 2, MANAGED_CONTENT_TIME(iNow));
 		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iContentId);
 		bOK = (sqlite3_step(stmt) == SQLITE_DONE);
 	}
@@ -9517,7 +9532,7 @@ bool Managed_StaticWriteFile(const char* sRelPath, const char* sHtml, size_t iHt
 	if ( Managed_IsBlank(sRelPath) || (sHtml == NULL) || (G_Handle == NULL) ) {
 		return false;
 	}
-	sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", sRelPath);
+	sFilePath = XAdmin_ContentLegacyStaticPath(G_Handle, sRelPath);
 	if ( sFilePath == NULL ) {
 		return false;
 	}
@@ -9999,7 +10014,7 @@ bool Managed_StaticMaybeAutoClean(sqlite3* pDb, int64 iContentId)
 		while ( (iStep = sqlite3_step(stmt)) == SQLITE_ROW ) {
 			str sRelPath = Managed_StaticNormalizeRelPath((const char*)sqlite3_column_text(stmt, 0));
 			if ( sRelPath ) {
-				str sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", sRelPath);
+				str sFilePath = XAdmin_ContentLegacyStaticPath(G_Handle, sRelPath);
 				if ( sFilePath ) {
 					xrtFileDelete(sFilePath);
 					xrtFree(sFilePath);
@@ -11314,16 +11329,6 @@ int64 Managed_BackgroundTaskCreate(sqlite3* pDb, const char* sTaskType, const ch
 	return iTaskId;
 }
 
-int Managed_BackgroundTaskListLimit(XS_RequestObject objReq)
-{
-	int iLimit = Managed_ReadIntQuery(objReq, "limit", 0);
-	int iMax = Managed_AbilityPackConfigInt("content.static", "maxListRows", 500);
-	if ( iMax <= 0 ) iMax = 500;
-	if ( iMax > 5000 ) iMax = 5000;
-	if ( iLimit <= 0 || iLimit > iMax ) iLimit = iMax;
-	return iLimit;
-}
-
 void Managed_RequestTaskCreateAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblBody = NULL;
@@ -11428,6 +11433,28 @@ void Managed_RequestTaskDetailAdmin(XS_ServerObject objServer, XS_HostObject obj
 	Managed_SendJsonValue(objResp, tblRet);
 }
 
+static bool Managed_ChangeNativeQueue(sqlite3* db, int64 id, bool retry)
+{
+	if (!Managed_TableColumnExists(db, "content_job_queue", "id")) return true;
+	sqlite3_stmt* stmt = NULL;
+	int rc = sqlite3_prepare_v2(db, "SELECT type FROM content_job_queue WHERE id=?1", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	const char* type = rc == SQLITE_ROW ? (const char*)sqlite3_column_text(stmt, 0) : NULL;
+	bool isStatic = type && !strcmp(type, "content.static.publish");
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_ROW) return rc == SQLITE_DONE;
+	/* Compatibility has no native worker or job authorization callback.
+	 * Rearming native work requires an explicit retry on the native engine. */
+	if (retry || !isStatic || !Managed_AbilityPackMounted("content.static")) return false;
+	stmt = NULL;
+	bool ok = sqlite3_prepare_v2(db, "UPDATE content_job_queue SET active=0,due=0,lease=0 WHERE id=?1 AND lease<=?2",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, XAdmin_UnixNowUs()) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+	sqlite3_finalize(stmt);
+	return ok;
+}
+
 void Managed_RequestTaskStatusUpdateAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession, bool bRetry)
 {
 	xvalue* tblBody = NULL;
@@ -11443,13 +11470,15 @@ void Managed_RequestTaskStatusUpdateAdmin(XS_ServerObject objServer, XS_HostObje
 	if ( iId <= 0 ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "id is required"); return; }
 	if ( !Managed_BackgroundTaskPacksEnabled() ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "background task ability packs are not enabled"); return; }
 	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
-	if ( bRetry ) {
+	bool bTransaction = Managed_ExecSql(pDb, "BEGIN IMMEDIATE");
+	bool bCanChange = bTransaction && Managed_ChangeNativeQueue(pDb, iId, bRetry);
+	if ( bCanChange && bRetry ) {
 		if ( sqlite3_prepare_v2(pDb, "UPDATE content_background_task SET status=0,progress=0,error_message='',retry_count=retry_count+1,update_time=?,finish_time=0 WHERE id=?", -1, &stmt, NULL) == SQLITE_OK ) {
 			sqlite3_bind_int64(stmt, 1, (sqlite3_int64)xrtNow());
 			sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iId);
 			bOk = (sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) > 0);
 		}
-	} else {
+	} else if ( bCanChange ) {
 		if ( sqlite3_prepare_v2(pDb, "UPDATE content_background_task SET status=-2,error_message='cancelled',update_time=?,finish_time=? WHERE id=? AND status IN (0,1)", -1, &stmt, NULL) == SQLITE_OK ) {
 			int64 iNow = xrtNow();
 			sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iNow);
@@ -11459,10 +11488,16 @@ void Managed_RequestTaskStatusUpdateAdmin(XS_ServerObject objServer, XS_HostObje
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
-	Managed_AuditLogWithRequest(pDb, "content_background_task", iId, bRetry ? "task.retry" : "task.cancel", bRetry ? "retry task" : "cancel task", NULL, objReq, objSession);
+	if (bOk) bOk = Managed_ExecSql(pDb, "COMMIT");
+	if (!bOk && bTransaction) Managed_ExecSql(pDb, "ROLLBACK");
+	if (bOk) Managed_AuditLogWithRequest(pDb, "content_background_task", iId, bRetry ? "task.retry" : "task.cancel", bRetry ? "retry task" : "cancel task", NULL, objReq, objSession);
 	Managed_CloseDb(pDb);
 	if ( tblBody ) xrtValueRelease(tblBody);
-	if ( !bOk ) { Managed_SendError(objResp, bRetry ? "task retry failed" : "task cancel failed"); return; }
+	if ( !bOk ) {
+		Managed_SendError(objResp, bRetry && bTransaction && !bCanChange ?
+			"could not retry task; native jobs must be retried on the native engine" : bRetry ? "task retry failed" : "task cancel failed");
+		return;
+	}
 	tblRet = Managed_CreateResult(true, bRetry ? "retried" : "cancelled");
 	ValueSetInt(tblRet, "id", iId);
 	Managed_SendJsonValue(objResp, tblRet);
@@ -12072,7 +12107,7 @@ void Managed_RequestStaticCleanAdmin(XS_ServerObject objServer, XS_HostObject ob
 			ValueSetText(tblRow, "path", (str)(sPath ? sPath : ""));
 			ValueSetBool(tblRow, "fileDeleteAttempted", sRelPath ? true : false);
 			if ( sRelPath ) {
-				str sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", sRelPath);
+				str sFilePath = XAdmin_ContentLegacyStaticPath(G_Handle, sRelPath);
 				if ( sFilePath ) {
 					xrtFileDelete(sFilePath);
 					xrtFree(sFilePath);
@@ -14687,7 +14722,7 @@ int Managed_SearchFreshnessScore(int64 iNow, int64 iUpdateTime, int iWeight, int
 
 	if ( (iWeight <= 0) || (iWindowDays <= 0) || (iUpdateTime <= 0) ) return 0;
 	if ( iUpdateTime > iNow ) iUpdateTime = iNow;
-	iAgeDays = (iNow - iUpdateTime) / 86400;
+	iAgeDays = (iNow - iUpdateTime) / XRT_TIME_DAY;
 	if ( iAgeDays >= iWindowDays ) return 0;
 	return (int)(((int64)(iWindowDays - iAgeDays) * iWeight) / iWindowDays);
 }
@@ -14739,7 +14774,7 @@ void Managed_RequestSearchCommon(XS_ResponseObject objResp, XS_RequestObject obj
 	int iFreshnessWindowDays = Managed_AbilityPackConfigInt("content.search", "freshnessWindowDays", 30);
 	int iMinQueryLength = Managed_AbilityPackConfigInt("content.search", "minQueryLength", 1);
 	int iMaxResultLimit = Managed_AbilityPackConfigInt("content.search", "maxResultLimit", 100);
-	int64 iNow = xrtNow();
+	xtime iNow = xrtNow();
 	bool bAccessPack = Managed_AbilityPackMounted("content.access");
 	bool bCategoryFilter = Managed_AbilityPackMounted("content.category") && (iCategoryId > 0);
 	bool bCjkLooseLike = false;
@@ -15245,34 +15280,13 @@ int Managed_SitemapCacheTtlSeconds()
 	return iTtl;
 }
 
-bool Managed_SitemapCacheDirty()
-{
-	str sFilePath = NULL;
-	xvalue* tblDirty = NULL;
-	bool bDirty = false;
-
-	if ( !Managed_AbilityPackMounted("content.sitemap") || (G_Handle == NULL) ) return false;
-	sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", "sitemap/dirty.json");
-	if ( (sFilePath == NULL) || !xrtFileExists(sFilePath) ) {
-		if ( sFilePath ) xrtFree(sFilePath);
-		return false;
-	}
-	tblDirty = Managed_LoadJsonPath(sFilePath);
-	xrtFree(sFilePath);
-	if ( tblDirty && (xrtValueType(tblDirty) == XVALUE_OBJECT) ) {
-		bDirty = ValueBool(tblDirty, "dirty");
-	}
-	if ( tblDirty ) xrtValueRelease(tblDirty);
-	return bDirty;
-}
-
 xvalue* Managed_SitemapLoadDirtyMeta()
 {
 	str sFilePath = NULL;
 	xvalue* tblDirty = NULL;
 
 	if ( !Managed_AbilityPackMounted("content.sitemap") || (G_Handle == NULL) ) return NULL;
-	sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", "sitemap/dirty.json");
+	sFilePath = XAdmin_ContentLegacyStaticPath(G_Handle, "sitemap/dirty.json");
 	if ( (sFilePath == NULL) || !xrtFileExists(sFilePath) ) {
 		if ( sFilePath ) xrtFree(sFilePath);
 		return NULL;
@@ -15298,11 +15312,11 @@ void Managed_SitemapAppendCacheFileStatus(xvalue* arrFiles, const char* sRelPath
 	tblFile = ValueObject();
 	ValueSetText(tblFile, "path", (str)sRelPath);
 	if ( G_Handle != NULL ) {
-		sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", (str)sRelPath);
+		sFilePath = XAdmin_ContentLegacyStaticPath(G_Handle, (str)sRelPath);
 		bExists = (sFilePath != NULL) && xrtFileExists(sFilePath);
 		if ( bExists ) {
 			iSize = xrtFileGetSize(sFilePath);
-			iUpdateTime = xrtFileGetChangeTime(sFilePath);
+			iUpdateTime = Managed_FileModifiedUs(sFilePath);
 		}
 	}
 	ValueSetBool(tblFile, "exists", bExists);
@@ -15877,7 +15891,7 @@ bool Managed_SitemapWriteCacheFile(const char* sRelPath, const char* sContent)
 	bool bOK = false;
 
 	if ( Managed_IsBlank(sRelPath) || (sContent == NULL) || (G_Handle == NULL) ) return false;
-	sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", (str)sRelPath);
+	sFilePath = XAdmin_ContentLegacyStaticPath(G_Handle, (str)sRelPath);
 	if ( sFilePath == NULL ) return false;
 	sTmpPath = xrtFormat("%s.tmp.%lld", (const char*)sFilePath, (long long)xrtNow());
 	sDirPath = xrtPathGetDir(sFilePath, 0);
@@ -15940,7 +15954,7 @@ bool Managed_SitemapReplyCache(XS_ResponseObject objResp, const char* sRelPath, 
 	size_t iSize = 0;
 
 	if ( (objResp == NULL) || Managed_IsBlank(sRelPath) || (G_Handle == NULL) ) return false;
-	sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", (str)sRelPath);
+	sFilePath = XAdmin_ContentLegacyStaticPath(G_Handle, (str)sRelPath);
 	if ( (sFilePath == NULL) || !xrtFileExists(sFilePath) ) {
 		if ( sFilePath ) xrtFree(sFilePath);
 		return false;
@@ -19764,16 +19778,18 @@ void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject o
 					iContentId = iImportContentId;
 					bSkipped = true;
 				} else if ( bUpdateExisting && Managed_ContentExists(pDb, iImportContentId) ) {
-					if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET title=?,status=?,payload_json=?,category_id=?,is_draft=?,update_time=?{{CONTENT_FIELD_UPDATE_SETS}} WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
+					if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET title=?,status=?,payload_json=?,category_id=?,is_draft=?,update_time=?,publish_time=coalesce(nullif(publish_time,0),?){{CONTENT_FIELD_UPDATE_SETS}} WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
 						sqlite3_bind_text(stmt, 1, sTitle ? (const char*)sTitle : "", -1, SQLITE_TRANSIENT);
 						sqlite3_bind_int(stmt, 2, iStatus);
 						sqlite3_bind_text(stmt, 3, sPayloadJson ? (const char*)sPayloadJson : "{}", -1, SQLITE_TRANSIENT);
 						sqlite3_bind_int(stmt, 4, iCategoryId > 0 ? iCategoryId : 0);
 						sqlite3_bind_int(stmt, 5, bDraft ? 1 : 0);
-						sqlite3_bind_int64(stmt, 6, MANAGED_CONTENT_TIME((sqlite3_int64)iNow));
+						int64 storedTime = MANAGED_CONTENT_TIME(iNow);
+						sqlite3_bind_int64(stmt, 6, storedTime);
+						sqlite3_bind_int64(stmt, 7, Managed_FirstPublishTime(tblSpec, bDraft, iStatus, storedTime));
 						{
-							int iFieldCols = Managed_BindFieldColumns(stmt, 7, tblData);
-							sqlite3_bind_int64(stmt, 7 + iFieldCols, (sqlite3_int64)iImportContentId);
+							int iFieldCols = Managed_BindFieldColumns(stmt, 8, tblData);
+							sqlite3_bind_int64(stmt, 8 + iFieldCols, (sqlite3_int64)iImportContentId);
 						}
 						if ( sqlite3_step(stmt) == SQLITE_DONE ) {
 							iContentId = iImportContentId;
@@ -19785,15 +19801,17 @@ void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject o
 						bOk = false;
 						sError = xrtStrDup("prepare update failed");
 					}
-				} else if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_item(title,status,payload_json,category_id,is_draft,create_time,update_time,delete_time{{CONTENT_FIELD_INSERT_COLS}}) VALUES(?,?,?,?,?,?,?,0{{CONTENT_FIELD_INSERT_VALS}})", -1, &stmt, NULL) == SQLITE_OK ) {
+				} else if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_item(title,status,payload_json,category_id,is_draft,create_time,update_time,delete_time,publish_time{{CONTENT_FIELD_INSERT_COLS}}) VALUES(?,?,?,?,?,?,?,0,?{{CONTENT_FIELD_INSERT_VALS}})", -1, &stmt, NULL) == SQLITE_OK ) {
 					sqlite3_bind_text(stmt, 1, sTitle ? (const char*)sTitle : "", -1, SQLITE_TRANSIENT);
 					sqlite3_bind_int(stmt, 2, iStatus);
 					sqlite3_bind_text(stmt, 3, sPayloadJson ? (const char*)sPayloadJson : "{}", -1, SQLITE_TRANSIENT);
 					sqlite3_bind_int(stmt, 4, iCategoryId > 0 ? iCategoryId : 0);
 					sqlite3_bind_int(stmt, 5, bDraft ? 1 : 0);
-					sqlite3_bind_int64(stmt, 6, MANAGED_CONTENT_TIME((sqlite3_int64)iNow));
-					sqlite3_bind_int64(stmt, 7, MANAGED_CONTENT_TIME((sqlite3_int64)iNow));
-					Managed_BindFieldColumns(stmt, 8, tblData);
+					int64 storedTime = MANAGED_CONTENT_TIME(iNow);
+					sqlite3_bind_int64(stmt, 6, storedTime);
+					sqlite3_bind_int64(stmt, 7, storedTime);
+					sqlite3_bind_int64(stmt, 8, Managed_FirstPublishTime(tblSpec, bDraft, iStatus, storedTime));
+					Managed_BindFieldColumns(stmt, 9, tblData);
 					if ( sqlite3_step(stmt) == SQLITE_DONE ) {
 						iContentId = sqlite3_last_insert_rowid(pDb);
 					} else {
@@ -22213,7 +22231,7 @@ str Managed_MediaLocalStaticPath(const char* sUrl)
 	if ( strncmp(sUrl, MANAGED_STATIC_URL_PREFIX, strlen(MANAGED_STATIC_URL_PREFIX)) != 0 ) return NULL;
 	sRelPath = Managed_StaticNormalizeRelPath(sUrl);
 	if ( sRelPath == NULL ) return NULL;
-	sFilePath = XAdmin_PluginResourcePath(G_Handle, "static", sRelPath);
+	sFilePath = XAdmin_ContentLegacyStaticPath(G_Handle, sRelPath);
 	xrtFree(sRelPath);
 	return sFilePath;
 }
@@ -23442,16 +23460,19 @@ void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObjec
 		Managed_SendError(objResp, "revision not found");
 		return;
 	}
-	if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET title=?,status=?,payload_json=?,category_id=?,is_draft=?,update_time=?{{CONTENT_FIELD_UPDATE_SETS}} WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
+	tblSpec = Managed_LoadSpec();
+	if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET title=?,status=?,payload_json=?,category_id=?,is_draft=?,update_time=?,publish_time=coalesce(nullif(publish_time,0),?){{CONTENT_FIELD_UPDATE_SETS}} WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_text(stmt, 1, sTitle ? (const char*)sTitle : "", -1, SQLITE_TRANSIENT);
 		sqlite3_bind_int(stmt, 2, iStatus);
 		sqlite3_bind_text(stmt, 3, sPayloadJson ? (const char*)sPayloadJson : "{}", -1, SQLITE_TRANSIENT);
 		sqlite3_bind_int(stmt, 4, iCategoryId);
 		sqlite3_bind_int(stmt, 5, bDraft ? 1 : 0);
-		sqlite3_bind_int64(stmt, 6, MANAGED_CONTENT_TIME((sqlite3_int64)iNow));
+		int64 storedTime = MANAGED_CONTENT_TIME(iNow);
+		sqlite3_bind_int64(stmt, 6, storedTime);
+		sqlite3_bind_int64(stmt, 7, Managed_FirstPublishTime(tblSpec, bDraft, iStatus, storedTime));
 		{
-			int iFieldCols = Managed_BindFieldColumns(stmt, 7, tblData);
-			sqlite3_bind_int64(stmt, 7 + iFieldCols, (sqlite3_int64)iContentId);
+			int iFieldCols = Managed_BindFieldColumns(stmt, 8, tblData);
+			sqlite3_bind_int64(stmt, 8 + iFieldCols, (sqlite3_int64)iContentId);
 		}
 		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
 			bUpdated = sqlite3_changes(pDb) > 0 ? true : false;
@@ -23461,6 +23482,7 @@ void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObjec
 	if ( !bUpdated ) {
 		Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
+		if ( tblSpec ) xrtValueRelease(tblSpec);
 		if ( sTitle ) xrtFree(sTitle);
 		if ( sPayloadJson ) xrtFree(sPayloadJson);
 		Managed_SendError(objResp, "content not found or deleted");
@@ -23469,12 +23491,12 @@ void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObjec
 	if ( !Managed_CategoryBindSet(pDb, iContentId, iCategoryId > 0 ? iCategoryId : 0, iNow) ) {
 		Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
+		if ( tblSpec ) xrtValueRelease(tblSpec);
 		if ( sTitle ) xrtFree(sTitle);
 		if ( sPayloadJson ) xrtFree(sPayloadJson);
 		Managed_SendError(objResp, "category bind sync failed");
 		return;
 	}
-	tblSpec = Managed_LoadSpec();
 	tblData = Managed_IsBlank(sPayloadJson) ? NULL : JsonParseN(sPayloadJson, (int)strlen((const char*)sPayloadJson));
 	if ( tblData && (xrtValueType(tblData) == XVALUE_OBJECT) ) {
 		if ( tblSpec && !Managed_ContentSyncDerivedData(pDb, tblSpec, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow) ) {
@@ -23664,7 +23686,7 @@ bool Managed_WorkflowSetPayloadPublishedAt(sqlite3* pDb, xvalue* tblSpec, int64 
 	sNewJson = xrtJsonStringify(tblData, false, NULL);
 	if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET payload_json=?,update_time=? WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_text(stmt, 1, sNewJson ? (const char*)sNewJson : "{}", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)xrtNow());
+		sqlite3_bind_int64(stmt, 2, MANAGED_CONTENT_TIME(xrtNow()));
 		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iContentId);
 		bOk = (sqlite3_step(stmt) == SQLITE_DONE);
 	}
@@ -23676,7 +23698,22 @@ bool Managed_WorkflowSetPayloadPublishedAt(sqlite3* pDb, xvalue* tblSpec, int64 
 	return bOk;
 }
 
-int Managed_WorkflowPublishDue(sqlite3* pDb, xvalue* tblSpec, int iLimit, int64 iNow)
+static int64 Managed_WorkflowScheduleTime(const xvalue* value, int* blocked)
+{
+	if (!value || xrtValueType(value) == XVALUE_NULL) return 0;
+	int64 timestamp = 0;
+	xstrview text;
+	bool parsed = xrtValueGetInt(value, &timestamp);
+	if (!parsed && xrtValueGetString(value, &text)) {
+		if (!text.Size) return 0;
+		parsed = xrtIntParse(text, 10, 0, &timestamp);
+	}
+	if (parsed && XAdmin_IsContentScheduleTime(timestamp)) return timestamp;
+	if (!parsed || timestamp) ++*blocked;
+	return 0;
+}
+
+int Managed_WorkflowPublishDue(sqlite3* pDb, xvalue* tblSpec, int iLimit, int64 iNow, int* blocked)
 {
 	sqlite3_stmt* stmt = NULL;
 	sqlite3_stmt* stmtUpdate = NULL;
@@ -23697,12 +23734,12 @@ int Managed_WorkflowPublishDue(sqlite3* pDb, xvalue* tblSpec, int iLimit, int64 
 		bool bFromDraft = sqlite3_column_int(stmt, 5) ? true : false;
 		xvalue* tblData = Managed_IsBlank(sPayloadJson) ? NULL : JsonParseN((str)sPayloadJson, (int)strlen(sPayloadJson));
 		xvalue* objPublishedAt = (tblData && (xrtValueType(tblData) == XVALUE_OBJECT)) ? ValueGet(tblData, sPublishedAtField) : NULL;
-		int64 iPublishAt = Managed_ValueToInt64(objPublishedAt);
-		if ( (iPublishAt > 0) && (iPublishAt <= iNow) ) {
+		int64 iPublishAt = Managed_WorkflowScheduleTime(objPublishedAt, blocked);
+		if ( iPublishAt && iPublishAt <= iNow ) {
 			int iToStatus = Managed_PublicStatusThreshold(tblSpec);
-			if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET status=?,is_draft=0,update_time=? WHERE id=? AND delete_time=0", -1, &stmtUpdate, NULL) == SQLITE_OK ) {
+			if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET status=?1,is_draft=0,update_time=?2,publish_time=coalesce(nullif(publish_time,0),?2) WHERE id=?3 AND delete_time=0", -1, &stmtUpdate, NULL) == SQLITE_OK ) {
 				sqlite3_bind_int(stmtUpdate, 1, iToStatus);
-				sqlite3_bind_int64(stmtUpdate, 2, (sqlite3_int64)iNow);
+				sqlite3_bind_int64(stmtUpdate, 2, MANAGED_CONTENT_TIME(iNow));
 				sqlite3_bind_int64(stmtUpdate, 3, (sqlite3_int64)iContentId);
 				if ( (sqlite3_step(stmtUpdate) == SQLITE_DONE) && (sqlite3_changes(pDb) > 0) ) {
 					Managed_WorkflowAppendLog(pDb, iContentId, "scheduled-publish", iFromStatus, iToStatus, bFromDraft, false, "scheduled publish due", 0, 0, iNow, NULL);
@@ -23764,6 +23801,10 @@ bool Managed_WorkflowTransitionAllowed(xvalue* tblSpec, const char* sAction, int
 		return true;
 	}
 	if ( strcmp(sAction, "schedule") == 0 ) {
+		if ( !XAdmin_IsContentScheduleTime(iPublishAt) ) {
+			if ( psError ) *psError = "publishAt must use XRT UTC milliseconds";
+			return false;
+		}
 		if ( iPublishAt <= iNow ) {
 			if ( psError ) *psError = "publishAt must be a future timestamp";
 			return false;
@@ -23983,11 +24024,13 @@ void Managed_RequestWorkflowActionAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "unsupported workflow action");
 		return;
 	}
-	if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET status=?,is_draft=?,update_time=? WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
+	if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET status=?,is_draft=?,update_time=?,publish_time=coalesce(nullif(publish_time,0),?) WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_int(stmt, 1, iToStatus);
 		sqlite3_bind_int(stmt, 2, bToDraft ? 1 : 0);
-		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iNow);
-		sqlite3_bind_int64(stmt, 4, (sqlite3_int64)iId);
+		int64 storedTime = MANAGED_CONTENT_TIME(iNow);
+		sqlite3_bind_int64(stmt, 3, storedTime);
+		sqlite3_bind_int64(stmt, 4, Managed_FirstPublishTime(tblSpec, bToDraft, iToStatus, storedTime));
+		sqlite3_bind_int64(stmt, 5, (sqlite3_int64)iId);
 		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
 			bUpdated = sqlite3_changes(pDb) > 0 ? true : false;
 		}
@@ -24160,12 +24203,12 @@ void Managed_RequestWorkflowTodoListAdmin(XS_ServerObject objServer, XS_HostObje
 			ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 2));
 			ValueSetBool(tblItem, "isDraft", sqlite3_column_int(stmt, 3) ? true : false);
 			ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 4));
-			Managed_SetTimeText(tblItem, "updateTimeText", 14, sqlite3_column_int64(stmt, 4));
+			Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 4));
 			ValueSetInt(tblItem, "assigneeId", sqlite3_column_int64(stmt, 5));
 			ValueSetText(tblItem, "lastReason", (str)sqlite3_column_text(stmt, 6));
 			ValueSetText(tblItem, "lastAction", (str)sqlite3_column_text(stmt, 7));
 			ValueSetInt(tblItem, "logTime", sqlite3_column_int64(stmt, 8));
-			Managed_SetTimeText(tblItem, "logTimeText", 11, sqlite3_column_int64(stmt, 8));
+			Managed_SetContentTimeText(tblItem, "logTimeText", sqlite3_column_int64(stmt, 8));
 			ValueArrayOwn(arrList, tblItem);
 		}
 	}
@@ -24319,7 +24362,7 @@ xvalue* Managed_WorkflowBuildPlan(void)
 	return tblPlan;
 }
 
-int Managed_WorkflowCountScheduledDue(sqlite3* pDb, xvalue* tblSpec, int iScanLimit, int64 iNow, int* piScanned, bool* pbTruncated)
+int Managed_WorkflowCountScheduledDue(sqlite3* pDb, xvalue* tblSpec, int iScanLimit, int64 iNow, int* piScanned, bool* pbTruncated, int* blocked)
 {
 	sqlite3_stmt* stmt = NULL;
 	const char* sPublishedAtField = Managed_GetPublishedAtField(tblSpec);
@@ -24340,7 +24383,7 @@ int Managed_WorkflowCountScheduledDue(sqlite3* pDb, xvalue* tblSpec, int iScanLi
 		const char* sPayloadJson = (const char*)sqlite3_column_text(stmt, 0);
 		xvalue* tblData = NULL;
 		xvalue* objPublishedAt = NULL;
-		int64 iPublishAt = 0;
+		int64 iPublishAt;
 		if ( iScanned >= iScanLimit ) {
 			bTruncated = true;
 			break;
@@ -24348,8 +24391,8 @@ int Managed_WorkflowCountScheduledDue(sqlite3* pDb, xvalue* tblSpec, int iScanLi
 		iScanned++;
 		tblData = Managed_IsBlank(sPayloadJson) ? NULL : JsonParseN((str)sPayloadJson, (int)strlen(sPayloadJson));
 		objPublishedAt = (tblData && (xrtValueType(tblData) == XVALUE_OBJECT)) ? ValueGet(tblData, sPublishedAtField) : NULL;
-		iPublishAt = Managed_ValueToInt64(objPublishedAt);
-		if ( (iPublishAt > 0) && (iPublishAt <= iNow) ) iDue++;
+		iPublishAt = Managed_WorkflowScheduleTime(objPublishedAt, blocked);
+		if ( iPublishAt && iPublishAt <= iNow ) iDue++;
 		if ( tblData ) xrtValueRelease(tblData);
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -24371,7 +24414,7 @@ void Managed_RequestWorkflowStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 	xvalue* tblWorkflowPlan = NULL;
 	xvalue* tblSpec = NULL;
 	int iScanLimit = Managed_AbilityPackConfigInt("content.workflow", "maxListRows", 200);
-	int iScheduledScanned = 0;
+	int iScheduledScanned = 0, blocked = 0;
 	bool bScheduledTruncated = false;
 	int iScheduledDue = 0;
 	int64 iNow = xrtNow();
@@ -24424,7 +24467,7 @@ void Managed_RequestWorkflowStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
 	tblSpec = Managed_LoadSpec();
-	iScheduledDue = Managed_WorkflowCountScheduledDue(pDb, tblSpec, iScanLimit, iNow, &iScheduledScanned, &bScheduledTruncated);
+	iScheduledDue = Managed_WorkflowCountScheduledDue(pDb, tblSpec, iScanLimit, iNow, &iScheduledScanned, &bScheduledTruncated, &blocked);
 	if ( tblSpec ) xrtValueRelease(tblSpec);
 	Managed_CloseDb(pDb);
 	ValueSetInt(tblApprovalConfig, "requiredApprovals", Managed_WorkflowRequiredApprovals());
@@ -24432,6 +24475,7 @@ void Managed_RequestWorkflowStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 	ValueSetBool(tblApprovalConfig, "multiApprovalEnabled", Managed_WorkflowRequiredApprovals() > 1 ? true : false);
 	ValueSetText(tblApprovalConfig, "diagnosticMode", "read-only");
 	ValueSetInt(tblScheduledDue, "dueCount", iScheduledDue);
+	ValueSetInt(tblScheduledDue, "blockedTimestampCount", blocked);
 	ValueSetInt(tblScheduledDue, "scannedDraftCount", iScheduledScanned);
 	ValueSetInt(tblScheduledDue, "scanLimit", iScanLimit);
 	ValueSetBool(tblScheduledDue, "truncated", bScheduledTruncated);
@@ -24491,7 +24535,8 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 		Managed_SendError(objResp, "workflow scheduled transaction failed");
 		return;
 	}
-	iPublished = Managed_WorkflowPublishDue(pDb, tblSpec, iLimit, iNow);
+	int blocked = 0;
+	iPublished = Managed_WorkflowPublishDue(pDb, tblSpec, iLimit, iNow, &blocked);
 	if ( sqlite3_exec(pDb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK ) {
 		sqlite3_exec(pDb, "ROLLBACK", NULL, NULL, NULL);
 		Managed_CloseDb(pDb);
@@ -24506,7 +24551,8 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 		if ( sDetail ) xrtFree(sDetail);
 	}
 	Managed_CloseDb(pDb);
-	tblRet = Managed_CreateResult(true, "scheduled publish processed");
+	tblRet = Managed_CreateResult(true, blocked ? "unsupported schedule timestamps skipped; review and reschedule" : "scheduled publish processed");
+	ValueSetInt(tblRet, "blockedTimestampCount", blocked);
 	ValueSetInt(tblRet, "published", iPublished);
 	ValueSetInt(tblRet, "limit", iLimit);
 	Managed_SetTimeText(tblRet, "processTimeText", 15, iNow);
@@ -25006,7 +25052,7 @@ void Managed_RequestSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	sPayloadJson = xrtJsonStringify(tblData, false, NULL);
 
 	if ( iId > 0 ) {
-		if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET title = ?, status = ?, payload_json = ?, category_id = ?, is_draft = ?, update_time = ?{{CONTENT_FIELD_UPDATE_SETS}} WHERE id = ? AND delete_time = 0", -1, &stmt, NULL) != SQLITE_OK ) {
+		if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET title = ?, status = ?, payload_json = ?, category_id = ?, is_draft = ?, update_time = ?, publish_time = coalesce(nullif(publish_time,0),?){{CONTENT_FIELD_UPDATE_SETS}} WHERE id = ? AND delete_time = 0", -1, &stmt, NULL) != SQLITE_OK ) {
 			Managed_CloseDb(pDb);
 			xrtValueRelease(tblSpec);
 			xrtValueRelease(tblForm);
@@ -25023,16 +25069,18 @@ void Managed_RequestSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		sqlite3_bind_text(stmt, 3, sPayloadJson ? (const char*)sPayloadJson : "{}", -1, SQLITE_TRANSIENT);
 		sqlite3_bind_int(stmt, 4, iCategoryId > 0 ? iCategoryId : 0);
 		sqlite3_bind_int(stmt, 5, bDraft ? 1 : 0);
-		sqlite3_bind_int64(stmt, 6, MANAGED_CONTENT_TIME(iNow));
+		int64 storedTime = MANAGED_CONTENT_TIME(iNow);
+		sqlite3_bind_int64(stmt, 6, storedTime);
+		sqlite3_bind_int64(stmt, 7, Managed_FirstPublishTime(tblSpec, bDraft, iStatus, storedTime));
 		{
-			int iFieldCols = Managed_BindFieldColumns(stmt, 7, tblData);
-			sqlite3_bind_int64(stmt, 7 + iFieldCols, (sqlite3_int64)iId);
+			int iFieldCols = Managed_BindFieldColumns(stmt, 8, tblData);
+			sqlite3_bind_int64(stmt, 8 + iFieldCols, (sqlite3_int64)iId);
 		}
 		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
 			bSaved = sqlite3_changes(pDb) > 0 ? true : false;
 		}
 	} else {
-		if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_item(title, status, payload_json, category_id, is_draft, create_time, update_time, delete_time{{CONTENT_FIELD_INSERT_COLS}}) VALUES(?, ?, ?, ?, ?, ?, ?, 0{{CONTENT_FIELD_INSERT_VALS}})", -1, &stmt, NULL) != SQLITE_OK ) {
+		if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_item(title, status, payload_json, category_id, is_draft, create_time, update_time, delete_time, publish_time{{CONTENT_FIELD_INSERT_COLS}}) VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?{{CONTENT_FIELD_INSERT_VALS}})", -1, &stmt, NULL) != SQLITE_OK ) {
 			Managed_CloseDb(pDb);
 			xrtValueRelease(tblSpec);
 			xrtValueRelease(tblForm);
@@ -25048,9 +25096,11 @@ void Managed_RequestSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		sqlite3_bind_text(stmt, 3, sPayloadJson ? (const char*)sPayloadJson : "{}", -1, SQLITE_TRANSIENT);
 		sqlite3_bind_int(stmt, 4, iCategoryId > 0 ? iCategoryId : 0);
 		sqlite3_bind_int(stmt, 5, bDraft ? 1 : 0);
-		sqlite3_bind_int64(stmt, 6, MANAGED_CONTENT_TIME(iNow));
-		sqlite3_bind_int64(stmt, 7, MANAGED_CONTENT_TIME(iNow));
-		Managed_BindFieldColumns(stmt, 8, tblData);
+		int64 storedTime = MANAGED_CONTENT_TIME(iNow);
+		sqlite3_bind_int64(stmt, 6, storedTime);
+		sqlite3_bind_int64(stmt, 7, storedTime);
+		sqlite3_bind_int64(stmt, 8, Managed_FirstPublishTime(tblSpec, bDraft, iStatus, storedTime));
+		Managed_BindFieldColumns(stmt, 9, tblData);
 		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
 			iId = sqlite3_last_insert_rowid(pDb);
 			bSaved = iId > 0 ? true : false;
@@ -26404,7 +26454,7 @@ int Managed_OnLoad(XAdminPluginHandle* out_handle)
 
 {{CONTENT_LEGACY_PAYLOAD_BRIDGE}}
 
-static bool Managed_MigrateNativePayload(void)
+static bool Managed_MigrateNativePayload(xvalue* spec)
 {
 	sqlite3* db = NULL;
 	sqlite3_stmt* state = NULL;
@@ -26413,13 +26463,23 @@ static bool Managed_MigrateNativePayload(void)
 		-1, &state, NULL) == SQLITE_OK;
 	int rc = ok ? sqlite3_step(state) : SQLITE_ERROR;
 	sqlite3_finalize(state);
-	if (rc == SQLITE_DONE) { sqlite3_close(db); return true; }
-	ok = rc == SQLITE_ROW && Managed_ExecSql(db, "BEGIN IMMEDIATE");
-	state = NULL;
-	ok = ok && sqlite3_prepare_v2(db, "SELECT native_active FROM content_core_state", -1, &state, NULL) == SQLITE_OK &&
-		sqlite3_step(state) == SQLITE_ROW;
-	bool sync = ok && sqlite3_column_int(state, 0) != 0;
-	sqlite3_finalize(state);
+	ok = (rc == SQLITE_ROW || rc == SQLITE_DONE) && Managed_ExecSql(db, "BEGIN IMMEDIATE");
+	bool sync = false;
+	if (ok && rc == SQLITE_ROW) {
+		state = NULL;
+		ok = sqlite3_prepare_v2(db, "SELECT native_active FROM content_core_state", -1, &state, NULL) == SQLITE_OK &&
+			sqlite3_step(state) == SQLITE_ROW;
+		sync = ok && sqlite3_column_int(state, 0) != 0;
+		sqlite3_finalize(state);
+	}
+	if (ok && !Managed_TableColumnExists(db, "content_item", "publish_time"))
+		ok = Managed_ExecSql(db, "ALTER TABLE content_item ADD COLUMN publish_time INTEGER NOT NULL DEFAULT 0");
+	/* Even databases with the column may have rows published by older
+	 * compatibility code. Backfill once, after repairing mixed units. */
+	ok = ok && XAdmin_MigrateContentTimesToXrt(db) &&
+		Managed_ExecSql(db, "INSERT OR IGNORE INTO content_time_migration VALUES(2)");
+	if (ok && sqlite3_changes(db))
+		ok = XAdmin_BackfillContentPublishTimes(db, Managed_PublicStatusThreshold(spec));
 	if (sync) {
 		for (size_t i = 0; ok && CONTENT_LEGACY_PAYLOAD_SQL[i]; i++)
 			ok = Managed_ExecSql(db, CONTENT_LEGACY_PAYLOAD_SQL[i]);
@@ -26479,7 +26539,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 	bool bTaskPack = bStaticPack || bSitemapPack || bImportExportPack || bSearchPack || bFormPack || bAuditLogPack;
 
 	Managed_LinkDeclaredCapabilitySources();
-	if ( !Managed_EnsureSchema() || !Managed_MigrateNativePayload() ) {
+	if ( !Managed_EnsureSchema() || !Managed_MigrateNativePayload(tblSpec) ) {
 		printf("        [ManagedPlugin] start failed during schema ensure: xid={{PLUGIN_XID}}\n");
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		return -1;

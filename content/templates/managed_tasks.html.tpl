@@ -111,7 +111,8 @@ layui.use(['table','layer'], function(){
         {field:'targetId',title:'目标ID',width:110},
         {field:'status',title:'状态',width:100,templet:function(d){return statusText(d.status);}},
         {field:'progress',title:'进度',width:90},
-        {field:'retryCount',title:'重试',width:80},
+        {field:'attemptCount',title:'队列执行',width:95,templet:function(d){return d.attemptCount == null ? '—' : esc(d.attemptCount);}},
+        {field:'retryCount',title:'手动重试',width:95},
         {field:'errorMessage',title:'错误信息',minWidth:180},
         {field:'updateTimeText',title:'更新时间',width:170},
         {title:'操作',toolbar:'#TaskToolbar_' + domBase,width:170}
@@ -124,7 +125,8 @@ layui.use(['table','layer'], function(){
     byId('TaskDetailRows_' + domBase).innerHTML =
       '<tr><td>ID</td><td>'+esc(currentTask.id)+'</td><td>状态</td><td>'+esc(statusText(currentTask.status))+'</td></tr>' +
       '<tr><td>任务类型</td><td>'+esc(currentTask.taskType)+'</td><td>目标</td><td>'+esc(currentTask.targetType)+' / '+esc(currentTask.targetId)+'</td></tr>' +
-      '<tr><td>进度</td><td>'+esc(currentTask.progress)+'</td><td>重试次数</td><td>'+esc(currentTask.retryCount)+'</td></tr>' +
+      '<tr><td>进度</td><td>'+esc(currentTask.progress)+'</td><td>手动重试</td><td>'+esc(currentTask.retryCount)+'</td></tr>' +
+      '<tr><td>队列执行</td><td colspan="3">'+(currentTask.attemptCount == null ? '—' : esc(currentTask.attemptCount))+'</td></tr>' +
       '<tr><td>创建时间</td><td>'+esc(currentTask.createTimeText)+'</td><td>完成时间</td><td>'+esc(currentTask.finishTimeText)+'</td></tr>' +
       '<tr><td>错误信息</td><td colspan="3">'+esc(currentTask.errorMessage)+'</td></tr>';
     byId('TaskPayload_' + domBase).textContent = currentTask.payload || '{}';

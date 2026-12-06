@@ -154,7 +154,7 @@ void Search_Rank(const SearchTerms* terms, const char* const text[4], int64 upda
 	if (weights[SEARCH_BIGRAM])
 		score->bigram = weights[SEARCH_BIGRAM] * Search_Coverage(terms->bigrams, terms->bigramCount, fields);
 	if (weights[SEARCH_FRESH] && updated > 0) {
-		int64 days = updated >= terms->now ? 0 : (terms->now - updated) / SEARCH_DAY_US;
+		int64 days = updated >= terms->now ? 0 : (terms->now - updated) / XRT_TIME_DAY;
 		if (days < Search.recentDays) score->freshness = (int)((Search.recentDays - days) * weights[SEARCH_FRESH] / Search.recentDays);
 	}
 }

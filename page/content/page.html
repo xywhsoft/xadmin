@@ -43,19 +43,12 @@
 					<option value="draft">草稿</option>
 				</select>
 			</div>
-			<label class="layui-form-label">模板渲染</label>
-			<div class="layui-input-inline">
-				<input type="checkbox" name="useTemplate" lay-skin="switch" lay-text="开启|关闭" value="1">
-			</div>
-			<label class="layui-form-label">缓存秒数</label>
-			<div class="layui-input-inline">
-				<input type="number" min="0" name="cacheSeconds" placeholder="0" autocomplete="off" class="layui-input">
-			</div>
 		</div>
 		<div class="layui-form-item">
 			<label class="layui-form-label">绑定 URI</label>
 			<div class="layui-input-block">
-				<textarea name="uris" required lay-verify="required" placeholder="/&#10;/index.html" class="layui-textarea"></textarea>
+				<textarea name="uris" required lay-verify="required" placeholder="/about&#10;/about.html" class="layui-textarea"></textarea>
+				<div class="layui-form-mid layui-word-aux">每行一个 URI；已注册的路由优先，/plugin-static/ 由插件处理。</div>
 			</div>
 		</div>
 		<div class="layui-form-item">
@@ -68,6 +61,7 @@
 			<label class="layui-form-label">页面内容</label>
 			<div class="layui-input-block">
 				<textarea name="content" class="layui-textarea page-content-input"></textarea>
+				<div class="layui-form-mid layui-word-aux">页面按原文输出，不渲染模板。</div>
 			</div>
 		</div>
 		<div class="layui-form-item">
@@ -102,17 +96,6 @@
 
 <script type="text/html" id="Tpl_Standalone_Page_Uris">
 	<div class="page-uri-list">{{= d.uris || '' }}</div>
-</script>
-
-<script type="text/html" id="Tpl_Standalone_Page_Mode">
-	{{# if(Number(d.useTemplate || 0)){ }}
-		<span class="layui-badge layui-bg-blue">模板</span>
-	{{# } else { }}
-		<span class="layui-badge-rim">静态</span>
-	{{# } }}
-	{{# if(Number(d.cacheSeconds || 0) > 0){ }}
-		<span class="layui-badge layui-bg-orange">{{= Number(d.cacheSeconds || 0) }}s</span>
-	{{# } }}
 </script>
 
 <script type="text/html" id="Tool_Standalone_Page">
@@ -179,12 +162,9 @@
 				status: "enabled",
 				uris: "",
 				header: "",
-				useTemplate: 0,
-				content: "",
-				cacheSeconds: 0
+				content: ""
 			};
-			/* 直接 DOM 赋值：form.val 依赖 layui 内部 filter 查找且对 switch/select
-			 * 的赋值时序敏感，此处逐字段设原生值后用 form.render 同步假控件 */
+			/* 先逐字段设置原生值，再用 form.render 同步控件。 */
 			var formEl = document.getElementById("Standalone_Page_Form");
 			formEl.querySelector('[name=id]').value = data.id || 0;
 			formEl.querySelector('[name=title]').value = data.title || "";
@@ -195,9 +175,7 @@
 			}
 			formEl.querySelector('[name=uris]').value = data.uris || "";
 			formEl.querySelector('[name=header]').value = data.header || "";
-			formEl.querySelector('[name=useTemplate]').checked = !!Number(data.useTemplate || 0);
 			formEl.querySelector('[name=content]').value = data.content || "";
-			formEl.querySelector('[name=cacheSeconds]').value = Number(data.cacheSeconds || 0);
 			editorIndex = layer.open({
 				title: data.id ? "编辑独立页面" : "新建独立页面",
 				type: 1,
@@ -222,9 +200,7 @@
 				status: data.field.status || "draft",
 				uris: data.field.uris || "",
 				header: data.field.header || "",
-				useTemplate: data.field.useTemplate ? 1 : 0,
-				content: data.field.content || "",
-				cacheSeconds: Number(data.field.cacheSeconds || 0)
+				content: data.field.content || ""
 			};
 			fetch("/admin/content/page/save", {
 				method: "POST",
@@ -289,7 +265,6 @@
 				{field: "title", minWidth: 180, title: "页面标题"},
 				{title: "URI", minWidth: 260, templet: "#Tpl_Standalone_Page_Uris"},
 				{title: "状态", width: 90, templet: "#Tpl_Standalone_Page_Status"},
-				{title: "渲染", width: 130, templet: "#Tpl_Standalone_Page_Mode"},
 				{field: "updateTime", width: 150, title: "更新时间", sort: true},
 				{width: 130, title: "操作", fixed: "right", templet: "#Tool_Standalone_Page"}
 			]]

@@ -109,6 +109,16 @@ def main():
         old_due = save('Legacy schedule')
         action(old_due, 'schedule', publishAt=native_time() + 3600000)
         old_date = json.loads(select('SELECT payload_json FROM content_item WHERE id=?', (old_due,))[0][0])['launchAt']
+        legacy_seconds = 62167219200 + int(time.time()) + 7200
+        blocked = save('Legacy timestamp must stay private')
+        invalid = save('Malformed timestamp must stay private')
+        for item_id, timestamp in ((blocked, legacy_seconds), (invalid, str(native_time()) + 'bad')):
+            change("UPDATE content_item SET payload_json=json_set(payload_json,'$.launchAt',?) WHERE id=?", (timestamp, item_id))
+        compat_due = api('GET', flow + '/stats')['data']['scheduledDue']
+        assert compat_due['dueCount'] == 0 and compat_due['blockedTimestampCount'] == 2
+        compat_run = api('POST', flow + '/scheduled-publish', {'limit': 20})
+        assert compat_run['published'] == 0 and compat_run['blockedTimestampCount'] == 2
+        assert state(blocked) == state(invalid) == (0, 1)
 
         model['capabilities'].pop()
         manifest = generate('native-core')
@@ -124,6 +134,13 @@ def main():
         assert history(legacy_item) == old_log and notifications(legacy_item) == old_notifications
         assert select('SELECT f_launch_at FROM content_item WHERE id=?', (old_due,)) == [(old_date,)]
         assert select("SELECT name FROM sqlite_master WHERE name='idx_content_due_f_launch_at'")
+        native_due = api('GET', flow + '/stats')['data']['scheduledDue']
+        assert native_due['dueCount'] == 0 and native_due['blockedTimestampCount'] == 2
+        assert select('SELECT f_launch_at FROM content_item WHERE id=?', (blocked,)) == [(legacy_seconds,)]
+        assert not search('Legacy timestamp must stay private')
+        assert action(blocked, 'schedule', publishAt=10**17, ok=False)['message'].endswith('UTC milliseconds')
+        action(blocked, 'schedule', publishAt=native_time() + 3600000)
+        assert api('GET', flow + '/stats')['data']['scheduledDue']['blockedTimestampCount'] == 1
 
         with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
             grant_ids = [row[0] for row in db.execute('SELECT id FROM auth WHERE name IN (?,?) AND isDelete=0',
@@ -203,6 +220,7 @@ def main():
         assert run['published'] == run['limit'] == 1
         assert api('POST', flow + '/scheduled-publish', {})['published'] == 1
         assert state(work) == state(old_due) == (2, 0)
+        assert state(blocked) == state(invalid) == (0, 1)
         assert cards(work, action='scheduled-publish')[0]['operatorId'] == 0
         assert [row['id'] for row in search('Pending')] == [work]
         notice = api('GET', flow + f'/notification/list?contentId={work}&readStatus=0&action=schedule&limit=500')
@@ -229,7 +247,9 @@ def main():
         api('POST', '/admin/content/generate', {'xid': auto_xid})
         api('POST', '/admin/plugin/enable', {'name': auto_xid})
         auto_item = api('POST', auto_admin + '/save', {'isDraft': True, 'data': {'title': 'Automatic'}})['id']
-        api('POST', auto_admin + '/workflow/action', {'id': auto_item, 'action': 'schedule', 'publishAt': native_time() + 10000})
+        api('POST', auto_admin + '/workflow/action', {'id': auto_item, 'action': 'schedule', 'publishAt': native_time() + 60000})
+        paused = api('POST', auto_admin + '/save', {'isDraft': True, 'data': {'title': 'Archived automatic'}})['id']
+        api('POST', auto_admin + '/workflow/action', {'id': paused, 'action': 'schedule', 'publishAt': native_time() + 60000})
         api('POST', '/admin/plugin/disable', {'name': auto_xid})
 
         def queued():
@@ -238,6 +258,7 @@ def main():
 
         with closing(sqlite3.connect(auto_db)) as db, db:
             db.execute('UPDATE content_workflow_schedule SET publish_at=? WHERE content_id=?', (native_time() - 3000, auto_item))
+            db.execute('UPDATE content_workflow_schedule SET publish_at=? WHERE content_id=?', (legacy_seconds, paused))
         time.sleep(2.1)
         assert queued() == (0, 1)
         api('POST', '/admin/plugin/enable', {'name': auto_xid})
@@ -246,7 +267,8 @@ def main():
             time.sleep(.08)
         assert queued() == (1, 0)
         with closing(sqlite3.connect(auto_db)) as db:
-            assert db.execute('SELECT count(*) FROM content_workflow_schedule').fetchone() == (0,)
+            assert db.execute('SELECT content_id,publish_at FROM content_workflow_schedule').fetchall() == [(paused, legacy_seconds)]
+            assert db.execute('SELECT is_draft FROM content_item WHERE id=?', (paused,)).fetchone() == (1,)
             assert db.execute("SELECT count(*) FROM content_workflow_log WHERE action='scheduled-publish'").fetchone() == (1,)
             assert db.execute("SELECT count(*) FROM content_background_task WHERE task_type='workflow.scheduledPublish'").fetchone() == (1,)
 

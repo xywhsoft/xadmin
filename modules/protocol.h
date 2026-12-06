@@ -67,8 +67,19 @@ static void XAdmin_Dispatch(XAdminRequest* req, const RouteInfo* route, bool ali
 		xrtValueRelease(snapshot);
 		xrtMutexLock(G_RequestLock);
 		owner->activeIo--;
-	} else if (proc) proc(req->raw->server, req->raw->host, req, req, session);
-	else RouteHTTP_Reply405(req, route);
+	} else if (proc) {
+		xpattern* matcher = NULL;
+		if (owner && owner->periodicGate) {
+			if (req->param_count) matcher = xrtPatternRef(G_DynamicPattern);
+			Plugin_LockPeriodicGate(owner);
+			/* Another request may have matched while we waited. */
+			G_PluginRouteParamCount = req->param_count;
+			memcpy(G_PluginRouteParams, req->param_value, req->param_count * sizeof(*G_PluginRouteParams));
+		}
+		proc(req->raw->server, req->raw->host, req, req, session);
+		if (owner && owner->periodicGate) Plugin_UnlockPeriodicGate(owner);
+		if (matcher) xrtPatternRelease(matcher);
+	} else RouteHTTP_Reply405(req, route);
 done:
 	xrtValueRelease(session);
 }

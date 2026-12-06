@@ -3059,7 +3059,6 @@ Invoke-Step 'sitemap cache metadata wiring' {
 		'cacheEntryCount',
 		'cachePolicy',
 		'Managed_SitemapCacheTtlSeconds',
-		'Managed_SitemapCacheDirty',
 		'Managed_SitemapLoadDirtyMeta',
 		'Managed_SitemapAppendCacheFileStatus',
 		'xrtFileGetSize(sFilePath)',

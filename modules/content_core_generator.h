@@ -9,8 +9,10 @@ typedef struct ContentCoreFile {
 static bool ContentCore_Eligible(xvalue* spec)
 {
 	xvalue* fields = ValueGet(spec, "fields");
-	for (size_t i = 0; i < ValueCount(fields); i++)
-		if (ContentCore_FieldIssue(xrtValueArrayGet(fields, i))) return false;
+	for (size_t i = 0; i < ValueCount(fields); i++) {
+		bool legacy;
+		if (ContentCore_FieldIssue(xrtValueArrayGet(fields, i), &legacy)) return false;
+	}
 	return true;
 }
 
@@ -116,11 +118,6 @@ static char* ContentCore_PublicContracts(const char* contracts)
 static bool ContentCore_Selected(const xvalue* fields, const char* name)
 {
 	return !ValueCount(fields) || Content_ValueArrayTextContains((xvalue*)fields, name);
-}
-
-static bool ContentCore_ArrayField(const xvalue* field)
-{
-	return ContentCore_ArrayType(ValueText(field, "type")) || ContentCore_ArrayType(ValueText(ValueGet(field, "component"), "type"));
 }
 
 static const char* ContentCore_FieldKind(xvalue* field, const char** affinity)

@@ -75,7 +75,14 @@ def main():
         legacy_stage = api('POST', transfer + '/import/stage', {'items': [{'title': 'Legacy staged'}]})
         old_path = folder / 'static' / legacy_stage['stagedPath']
         raw_stage = old_path.read_bytes()
+        image_only = api('POST', transfer + '/import/stage', {'items': [{'title': 'Staged in old image'}]})
+        image_only_path = folder / 'static' / image_only['stagedPath']
+        image_only_bytes = image_only_path.read_bytes()
         with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            approved, = db.execute('SELECT approved FROM plugin_content_activation WHERE xid=?', (xid,)).fetchone()
+            approved_stage = site / '.live' / xid / str(approved) / 'static' / image_only['stagedPath']
+            approved_stage.parent.mkdir(parents=True, exist_ok=True)
+            image_only_path.rename(approved_stage)
             view = db.execute('SELECT id FROM auth WHERE name=? AND isDelete=0', (xid + '.import_export.view',)).fetchone()[0]
             db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([1, view]),))
         reader = login(USER + '_denied')
@@ -112,6 +119,30 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
 '''
         main.write_text(entry.replace(before_mutation, probe + before_mutation), encoding='utf-8')
         change('CREATE TABLE transfer_probe(content_id INTEGER,title TEXT)')
+        private_stage = site / 'plugin_data' / xid / legacy_stage['stagedPath']
+        private_stage.parent.mkdir(parents=True, exist_ok=True)
+        private_stage.write_bytes(b'conflicting private version')
+        api('POST', '/admin/plugin/reload', {'name': xid}, ok=False)
+        assert old_path.read_bytes() == raw_stage and private_stage.read_bytes() == b'conflicting private version'
+        private_stage.unlink()
+        # A record from an older image may be missing from the candidate. Do
+        # not approve an activation whose staged job would become unreadable.
+        parked = old_path.with_suffix('.parked')
+        old_path.rename(parked)
+        try:
+            api('POST', '/admin/plugin/reload', {'name': xid}, ok=False)
+            assert parked.read_bytes() == raw_stage
+        finally:
+            parked.rename(old_path)
+        with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            generation, = db.execute('SELECT max(generation) FROM plugin_generation WHERE xid=?', (xid,)).fetchone()
+            db.execute(f"CREATE TRIGGER reject_transfer_activation BEFORE UPDATE OF active_generation ON plugin_runtime "
+                       f"WHEN new.xid='{xid}' AND new.active_generation={generation + 1} "
+                       "BEGIN SELECT RAISE(ABORT,'test activation failure'); END")
+        api('POST', '/admin/plugin/reload', {'name': xid}, ok=False)
+        assert old_path.read_bytes() == raw_stage
+        with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            db.execute('DROP TRIGGER reject_transfer_activation')
         api('POST', '/admin/plugin/reload', {'name': xid})
 
         assert not old_path.exists()
@@ -119,6 +150,10 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
         assert request(port, 'GET', static_path)[0] == 404
         s, _, r = request(port, 'GET', transfer + f'/import/staged/download?id={legacy_stage["jobId"]}', cookie=cookie)
         assert s == 200 and r == raw_stage
+        assert not approved_stage.exists() and not image_only_path.exists()
+        assert (site / 'plugin_data' / xid / image_only['stagedPath']).read_bytes() == image_only_bytes
+        s, _, r = request(port, 'GET', transfer + f'/import/staged/download?id={image_only["jobId"]}', cookie=cookie)
+        assert s == 200 and r == image_only_bytes
         new_bytes = b'{"sourceName":"new \\"upload\\"", "items":[{"title":"new staged"}] }'
         staged = api('POST', transfer + '/import/stage', new_bytes)
         assert rows('SELECT payload FROM content_import_payload WHERE job_id=?', (staged['jobId'],)) == [(new_bytes,)]

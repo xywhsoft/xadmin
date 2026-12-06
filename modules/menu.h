@@ -14,49 +14,50 @@ sqlite3_stmt* stmt_menu_tree = NULL;
 
 
 // 预编译菜单管理 SQL 语句
-void Menu_CompileSQL()
+static bool Menu_CompileSQL(void)
 {
 	int iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime FROM menu WHERE isDelete = 0 ORDER BY sort ASC, id ASC", -1, SQL_PREPARE_DEFAULT, &stmt_menu_all, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_all] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		exit(0);
+		return false;
 	}
 
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime FROM menu WHERE id = ?", -1, SQL_PREPARE_DEFAULT, &stmt_menu_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		exit(0);
+		return false;
 	}
 
 	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO menu (parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime, isDelete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", -1, SQL_PREPARE_DEFAULT, &stmt_menu_add, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		exit(0);
+		return false;
 	}
 
 	iRet = sqlite3_prepare_v3(G_DB, "UPDATE menu SET parent = ?, title = ?, icon = ?, type = ?, openType = ?, href = ?, sort = ?, visible = ?, remark = ?, updateTime = ? WHERE id = ?", -1, SQL_PREPARE_DEFAULT, &stmt_menu_put, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_put] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		exit(0);
+		return false;
 	}
 
 	iRet = sqlite3_prepare_v3(G_DB, "UPDATE menu SET isDelete = 1, updateTime = ? WHERE id = ?", -1, SQL_PREPARE_DEFAULT, &stmt_menu_del, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_del] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		exit(0);
+		return false;
 	}
 
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) as cnt FROM menu WHERE parent = ? AND isDelete = 0", -1, SQL_PREPARE_DEFAULT, &stmt_menu_chk, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_chk] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		exit(0);
+		return false;
 	}
 
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href, sort FROM menu WHERE isDelete = 0 AND visible = 1 ORDER BY sort ASC, id ASC", -1, SQL_PREPARE_DEFAULT, &stmt_menu_tree, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_tree] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		exit(0);
+		return false;
 	}
+	return true;
 }
 
 
@@ -164,62 +165,11 @@ int Menu_HasChildren(int iID)
 
 
 
-static void Menu_EnsureOptionManagerMenu()
-{
-	sqlite3_stmt* stmt = NULL;
-	int iRet;
-	int iMenuID = 0;
-	int iParentID = 0;
-	xtime now = XAdmin_UnixNowUs();
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent FROM menu WHERE isDelete = 0 AND title = '设置管理' ORDER BY id ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet == SQLITE_OK ) {
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iMenuID = sqlite3_column_int(stmt, 0);
-			iParentID = sqlite3_column_int(stmt, 1);
-		}
-		sqlite3_finalize(stmt);
-	}
-
-	if ( iParentID <= 0 ) {
-		iRet = sqlite3_prepare_v3(G_DB, "SELECT id FROM menu WHERE isDelete = 0 AND type = 0 AND title = '设置' ORDER BY id ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-		if ( iRet == SQLITE_OK ) {
-			if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-				iParentID = sqlite3_column_int(stmt, 0);
-			}
-			sqlite3_finalize(stmt);
-		}
-	}
-
-	if ( iMenuID > 0 ) {
-		iRet = sqlite3_prepare_v3(G_DB, "UPDATE menu SET parent = ?, icon = 'layui-icon layui-icon-set-fill', openType = '_component', href = '/admin/view/option/files', visible = 1, remark = '管理设置文件和配置结构', updateTime = ? WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-		if ( iRet == SQLITE_OK ) {
-			sqlite3_bind_int(stmt, 1, iParentID);
-			sqlite3_bind_int64(stmt, 2, now);
-			sqlite3_bind_int(stmt, 3, iMenuID);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
-		return;
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO menu (parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime, isDelete) VALUES (?, '设置管理', 'layui-icon layui-icon-set-fill', 1, '_component', '/admin/view/option/files', 600900, 1, '管理设置文件和配置结构', ?, ?, 0);", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet == SQLITE_OK ) {
-		sqlite3_bind_int(stmt, 1, iParentID);
-		sqlite3_bind_int64(stmt, 2, now);
-		sqlite3_bind_int64(stmt, 3, now);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	}
-}
-
-
-
 // 初始化菜单模块
-void Menu_Init()
+static bool Menu_Init(void)
 {
 	printf("        Menu_Init \n");
-	Menu_CompileSQL();
+	return Menu_CompileSQL();
 }
 
 

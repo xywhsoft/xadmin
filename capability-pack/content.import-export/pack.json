@@ -44,6 +44,7 @@
     "adminPermission": "import_export.view",
     "configure": "Transfer_Configure",
     "start": "Transfer_Start",
+    "ready": "Transfer_Ready",
     "stop": "Transfer_Stop",
     "routes": [
       {"scope": "admin", "path": "/import-export/import/preview", "handler": "Transfer_Preview", "permission": "import_export.import"},

@@ -383,6 +383,10 @@ int XAdmin_EmitEvent(XAdminPluginHandle plugin_handle, const char* event_name, v
  * Keep callbacks bounded and leave plugin transactions closed on return. */
 typedef void (*XAdminPeriodicTaskProc)(int64 now_us);
 int XAdmin_RegisterPeriodicTask(XAdminPluginHandle handle, uint32 interval_seconds, XAdminPeriodicTaskProc proc);
+/* Isolated callbacks may use instance-owned state and thread-safe SDK calls.
+ * Serialized HTTP routes and the static responder share its instance gate. The
+ * task must not access host state that requires the request lock. */
+int XAdmin_RegisterIsolatedPeriodicTask(XAdminPluginHandle handle, uint32 interval_seconds, XAdminPeriodicTaskProc proc);
 
 int XAdmin_RegisterHook(XAdminPluginHandle plugin_handle, const XAdminHookDecl* decl, XAdminHookToken* token);
 int XAdmin_UnregisterHook(XAdminHookToken token);
@@ -408,6 +412,9 @@ xtemplate* XAdmin_CompilePluginTemplateWith(xstrview source, const xtemplateexte
 xvalue* XAdmin_PluginOptionLoad(XAdminPluginHandle plugin_handle, const char* file_name);
 int XAdmin_PluginOptionSave(XAdminPluginHandle plugin_handle, const char* file_name, xvalue* values);
 char* XAdmin_PluginResourcePath(XAdminPluginHandle plugin_handle, const char* resource_dir, const char* rel_path);
+/* Stable location of deprecated, writable static output from managed content.
+ * The result is owned by the caller. Package assets use PluginResourcePath. */
+char* XAdmin_ContentLegacyStaticPath(XAdminPluginHandle handle, const char* rel_path);
 
 /* Register during OnStart to handle owned GET/HEAD paths under
  * /plugin-static/<xid>/. Return false to use normal resource serving.

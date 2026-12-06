@@ -149,9 +149,10 @@ def fixture(port, protected=False, register_interval=0, source_db=None, *, legac
 CSRF = {}
 HTTP_TIMEOUT = float(os.environ.get('XADMIN_TEST_HTTP_TIMEOUT', '5'))
 
-def request(port, method, path, data=None, cookie=None, extra_headers=None, *, tls_context=None):
-    conn = (http.client.HTTPSConnection('127.0.0.1', port, timeout=HTTP_TIMEOUT, context=tls_context)
-            if tls_context else http.client.HTTPConnection('127.0.0.1', port, timeout=HTTP_TIMEOUT))
+def request(port, method, path, data=None, cookie=None, extra_headers=None, *, tls_context=None, timeout=None):
+    timeout = HTTP_TIMEOUT if timeout is None else timeout
+    conn = (http.client.HTTPSConnection('127.0.0.1', port, timeout=timeout, context=tls_context)
+            if tls_context else http.client.HTTPConnection('127.0.0.1', port, timeout=timeout))
     headers = {}
     if data is not None:
         data = json.dumps(data).encode() if not isinstance(data, bytes) else data

@@ -8,7 +8,6 @@
 #define SEARCH_SCOPE_COUNT 2
 #define SEARCH_QUERY_VARIANTS 2
 #define SEARCH_SNIPPET_BYTES 240
-#define SEARCH_DAY_US 86400000000LL
 #define SEARCH_CONTEXT_TYPE "xadmin.search.terms"
 
 enum SearchWeight {

@@ -1,6 +1,10 @@
 static bool Content_ParseCursor(const char* cursor, bool byId, int64* key, int64* id)
 {
 	if (!strcmp(cursor, "start")) return true;
+	if (!byId) {
+		if (strncmp(cursor, "xrt:", 4)) return false;
+		cursor += 4;
+	}
 	if (*cursor < '0' || *cursor > '9') return false;
 	if (byId) return Core_ParseInteger(cursor, key) && *key > 0;
 	const char* end = strchr(cursor, ':');
@@ -101,7 +105,7 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 	if (ok && (rc == SQLITE_DONE || more)) {
 		char next[48] = {0};
 		if (more && byId) snprintf(next, sizeof(next), "%lld", (long long)cursorId);
-		else if (more) snprintf(next, sizeof(next), "%lld:%lld", (long long)cursorKey, (long long)cursorId);
+		else if (more) snprintf(next, sizeof(next), "xrt:%lld:%lld", (long long)cursorKey, (long long)cursorId);
 		result = Core_Result(NULL);
 		if (result) {
 			ok = (!count || ValueSetInt(result, "count", sqlite3_column_int64(count, 0))) &&

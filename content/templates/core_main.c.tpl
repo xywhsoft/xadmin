@@ -253,7 +253,6 @@ static int Content_OnStart(XAdminPluginHandle handle)
 	if (!RouteRules_Start(G_Content.db, handle, CONTENT_XID)) goto failed;
 #endif
 	if (!Core_Exec(G_Content.db, "COMMIT")) goto failed;
-{{CORE_READY}}
 	return 0;
 
 failed:
@@ -261,6 +260,11 @@ failed:
 	printf("[content] compiled core startup failed: %s\n", CONTENT_XID);
 	/* The host calls OnStop after a rejected start. */
 	return -1;
+}
+
+XADMIN_EXPORT void XAdmin_ContentActivated(void)
+{
+{{CORE_READY}}
 }
 
 static int Content_OnConfigChanged(XAdminPluginHandle handle, xvalue* config)

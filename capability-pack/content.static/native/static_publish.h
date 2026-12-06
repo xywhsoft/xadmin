@@ -19,6 +19,15 @@ typedef struct StaticPublisher {
 	sqlite3_stmt* automaticRules;
 	sqlite3_stmt* task;
 	sqlite3_stmt* published;
+#ifdef XADMIN_CAP_CONTENT_ACCESS
+	sqlite3_stmt* accessNext;
+	sqlite3_stmt* accessDone;
+	sqlite3_stmt* accessRetry;
+	sqlite3_stmt* accessContent;
+#ifdef XADMIN_CAP_CONTENT_CATEGORY
+	sqlite3_stmt* accessCategory;
+#endif
+#endif
 } StaticPublisher;
 
 typedef struct StaticPublication {
@@ -41,6 +50,10 @@ bool StaticPublisher_Configure(StaticPublisher* publisher, const xvalue* config)
 bool StaticPublisher_Start(StaticPublisher* publisher, sqlite3* db, XAdminPluginHandle handle, const char* xid);
 void StaticPublisher_Stop(StaticPublisher* publisher);
 bool StaticPublisher_Backfill(StaticPublisher* publisher);
+#ifdef XADMIN_CAP_CONTENT_ACCESS
+bool StaticPublisher_QueueAccess(StaticPublisher* publisher, int64 target);
+void StaticPublisher_RefreshAccess(StaticPublisher* publisher, int64 now);
+#endif
 /* The result owns its path. Failure may still return a recorded task. */
 bool StaticPublisher_Generate(StaticPublisher* publisher, const StaticPublication* publication, StaticPublicationResult* result);
 bool StaticPublisher_Invalidate(StaticPublisher* publisher, const ContentMutation* mutation);

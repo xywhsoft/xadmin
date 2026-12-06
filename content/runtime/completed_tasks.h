@@ -3,29 +3,39 @@
 
 typedef struct ContentCompletedTasks {
 	sqlite3_stmt* insert;
-	sqlite3_stmt* list;
+	sqlite3_stmt* recent;
+	sqlite3_stmt* filtered;
 	sqlite3_stmt* detail;
 } ContentCompletedTasks;
 
 static ContentCompletedTasks G_CompletedTasks;
 
 #define CONTENT_TASK_ROW "SELECT id,task_type,target_type,target_id,status,progress,payload_json,result_json," \
-	"error_message,retry_count,create_time,update_time,finish_time FROM content_background_task"
+	"error_message,retry_count,create_time,update_time,finish_time,attempt_count FROM content_background_task"
 
 static bool Content_StartCompletedTasks(sqlite3* db)
 {
-	return Core_Exec(db, "CREATE TABLE IF NOT EXISTS content_background_task("
+	if (!Core_Exec(db, "CREATE TABLE IF NOT EXISTS content_background_task("
 		"id INTEGER PRIMARY KEY AUTOINCREMENT,task_type TEXT NOT NULL DEFAULT '',target_type TEXT NOT NULL DEFAULT '',"
 		"target_id INTEGER NOT NULL DEFAULT 0,status INTEGER NOT NULL DEFAULT 0,progress INTEGER NOT NULL DEFAULT 0,"
 		"payload_json TEXT NOT NULL DEFAULT '{}',result_json TEXT NOT NULL DEFAULT '{}',error_message TEXT NOT NULL DEFAULT '',"
 		"retry_count INTEGER NOT NULL DEFAULT 0,create_time INTEGER NOT NULL DEFAULT 0,update_time INTEGER NOT NULL DEFAULT 0,"
-		"finish_time INTEGER NOT NULL DEFAULT 0);"
+		"finish_time INTEGER NOT NULL DEFAULT 0,attempt_count INTEGER NOT NULL DEFAULT 0);"
 		"CREATE INDEX IF NOT EXISTS idx_content_background_task_status ON content_background_task(task_type,status,update_time DESC);"
-		"CREATE INDEX IF NOT EXISTS idx_content_background_task_target ON content_background_task(target_type,target_id,update_time DESC);") &&
-		Core_Prepare(db, &G_CompletedTasks.insert, "INSERT INTO content_background_task("
+		"CREATE INDEX IF NOT EXISTS idx_content_background_task_target ON content_background_task(target_type,target_id,update_time DESC);"
+		"CREATE INDEX IF NOT EXISTS idx_content_background_task_recent ON content_background_task(update_time DESC,id DESC);")) return false;
+	if (sqlite3_table_column_metadata(db, NULL, "content_background_task", "attempt_count", NULL, NULL, NULL, NULL, NULL) != SQLITE_OK) {
+		if (!Core_Exec(db, "ALTER TABLE content_background_task ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0"))
+			return false;
+		if (sqlite3_table_column_metadata(db, NULL, "content_job_queue", "attempts", NULL, NULL, NULL, NULL, NULL) == SQLITE_OK &&
+			!Core_Exec(db, "UPDATE content_background_task SET attempt_count=coalesce((SELECT attempts "
+				"FROM content_job_queue q WHERE q.id=content_background_task.id),0)")) return false;
+	}
+	return Core_Prepare(db, &G_CompletedTasks.insert, "INSERT INTO content_background_task("
 			"task_type,target_type,target_id,status,progress,payload_json,result_json,create_time,update_time,finish_time,error_message) "
 			"VALUES(?1,?2,?3,?7,?8,?4,?5,?6,?6,?6,?9)") &&
-		Core_Prepare(db, &G_CompletedTasks.list, CONTENT_TASK_ROW " WHERE (?1='' OR task_type=?1) "
+		Core_Prepare(db, &G_CompletedTasks.recent, CONTENT_TASK_ROW " ORDER BY update_time DESC,id DESC LIMIT ?1") &&
+		Core_Prepare(db, &G_CompletedTasks.filtered, CONTENT_TASK_ROW " WHERE (?1='' OR task_type=?1) "
 			"AND (?2='' OR target_type=?2) AND (?3=999 OR status=?3) ORDER BY update_time DESC,id DESC LIMIT ?4") &&
 		Core_Prepare(db, &G_CompletedTasks.detail, CONTENT_TASK_ROW " WHERE id=?1");
 }
@@ -35,7 +45,8 @@ static bool Content_StartCompletedTasks(sqlite3* db)
 static void Content_StopCompletedTasks(void)
 {
 	sqlite3_finalize(G_CompletedTasks.insert);
-	sqlite3_finalize(G_CompletedTasks.list);
+	sqlite3_finalize(G_CompletedTasks.recent);
+	sqlite3_finalize(G_CompletedTasks.filtered);
 	sqlite3_finalize(G_CompletedTasks.detail);
 	memset(&G_CompletedTasks, 0, sizeof(G_CompletedTasks));
 }
@@ -66,12 +77,6 @@ int64 Content_RecordTaskResult(const char* type, const char* target, int64 targe
 	return id;
 }
 
-static bool Content_TaskTime(xvalue* row, const char* key, int64 time)
-{
-	int64 unixMs;
-	return Core_SetDate(row, key, time > 0 && xrtTimeToUnixMs(time, &unixMs) && unixMs >= 0 && unixMs <= INT64_MAX / 1000 ? unixMs * 1000 : 0);
-}
-
 static bool Content_AppendTask(xvalue* rows, sqlite3_stmt* stmt)
 {
 	xvalue* row = ValueObject();
@@ -80,9 +85,10 @@ static bool Content_AppendTask(xvalue* rows, sqlite3_stmt* stmt)
 		Core_ReadInteger(row, "status", stmt, 4) && Core_ReadInteger(row, "progress", stmt, 5) &&
 		Core_ReadText(row, "payload", stmt, 6) && Core_ReadText(row, "result", stmt, 7) &&
 		Core_ReadText(row, "error", stmt, 8) && Core_ReadInteger(row, "retryCount", stmt, 9) &&
-		Content_TaskTime(row, "createTimeText", sqlite3_column_int64(stmt, 10)) &&
-		Content_TaskTime(row, "updateTimeText", sqlite3_column_int64(stmt, 11)) &&
-		Content_TaskTime(row, "finishTimeText", sqlite3_column_int64(stmt, 12)) && ValueArrayRef(rows, row);
+		Core_ReadInteger(row, "attemptCount", stmt, 13) &&
+		Core_SetDate(row, "createTimeText", sqlite3_column_int64(stmt, 10)) &&
+		Core_SetDate(row, "updateTimeText", sqlite3_column_int64(stmt, 11)) &&
+		Core_SetDate(row, "finishTimeText", sqlite3_column_int64(stmt, 12)) && ValueArrayRef(rows, row);
 	xrtValueRelease(row);
 	return ok;
 }
@@ -93,7 +99,7 @@ static void Content_TaskRead(XS_RequestObject req, XS_ResponseObject resp, bool 
 		Core_Reply(resp, 405, Core_Result("method not allowed"));
 		return;
 	}
-	sqlite3_stmt* stmt = detail ? G_CompletedTasks.detail : G_CompletedTasks.list;
+	sqlite3_stmt* stmt = G_CompletedTasks.detail;
 	int64 limit = 500;
 	bool bound;
 	char type[96] = {0}, target[96] = {0};
@@ -106,10 +112,17 @@ static void Content_TaskRead(XS_RequestObject req, XS_ResponseObject resp, bool 
 		xsReqQueryValue(req, "targetType", target, sizeof(target));
 		limit = Core_QueryInteger(req, "limit", 500);
 		if (limit <= 0 || limit > 500) limit = 500;
-		bound = sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC) == SQLITE_OK &&
-			sqlite3_bind_text(stmt, 2, target, -1, SQLITE_STATIC) == SQLITE_OK &&
-			sqlite3_bind_int64(stmt, 3, Core_QueryInteger(req, "status", 999)) == SQLITE_OK &&
-			sqlite3_bind_int64(stmt, 4, limit) == SQLITE_OK;
+		int64 status = Core_QueryInteger(req, "status", 999);
+		if (!*type && !*target && status == 999) {
+			stmt = G_CompletedTasks.recent;
+			bound = sqlite3_bind_int64(stmt, 1, limit) == SQLITE_OK;
+		} else {
+			stmt = G_CompletedTasks.filtered;
+			bound = sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC) == SQLITE_OK &&
+				sqlite3_bind_text(stmt, 2, target, -1, SQLITE_STATIC) == SQLITE_OK &&
+				sqlite3_bind_int64(stmt, 3, status) == SQLITE_OK &&
+				sqlite3_bind_int64(stmt, 4, limit) == SQLITE_OK;
+		}
 	}
 	xvalue* rows = ValueArray();
 	bool ok = bound && rows;

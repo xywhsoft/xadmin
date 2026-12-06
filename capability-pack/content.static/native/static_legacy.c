@@ -14,7 +14,7 @@ static struct {
 
 bool StaticLegacy_Start(sqlite3* db, XAdminPluginHandle handle, const char* prefix)
 {
-	char* resource = XAdmin_PluginResourcePath(handle, "static", "index.html");
+	char* resource = XAdmin_ContentLegacyStaticPath(handle, "index.html");
 	Legacy.publicPath = resource ? xrtPathParent(resource) : NULL;
 	xrtFree(resource);
 	Legacy.prefix = prefix;

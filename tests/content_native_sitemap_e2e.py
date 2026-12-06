@@ -77,10 +77,32 @@ def main():
 
         build(model, 'managed-compat')
         api('POST', '/admin/plugin/enable', {'name': xid})
+        # Compatibility mount overrides must live outside approved images.
+        mounts = admin + '/contracts'
+        custom = {'mounts': [{'slotKey': 'qa.content-panel', 'status': 'configured'}]}
+        assert api('POST', mounts, custom)['customMounts'] == custom
+        stable = site / 'plugin_data' / xid / 'custom/capability.mounts.json'
+        assert json.loads(stable.read_bytes()) == custom
+        build(model, 'managed-compat')
+        package_mounts = site / 'plugin' / xid / 'custom/capability.mounts.json'
+        package_mounts.parent.mkdir(parents=True, exist_ok=True)
+        package_mounts.write_text(json.dumps({'mounts': [{'slotKey': 'qa.package-default'}]}), encoding='utf-8')
+        api('POST', '/admin/plugin/reload', {'name': xid})
+        assert api('GET', mounts)['customMounts'] == custom
+        assert json.loads(stable.read_bytes()) == custom
         original = article('Original', 'original')['id']
         original_rows = records()
         assert [row[1] for row in original_rows] == [original]
         assert api('GET', admin + '/sitemap/entry/list')['limit'] == 2
+        # Compatibility writes through on save; supply a pending marker as
+        # would remain after an interrupted/failed cache refresh.
+        dirty = site / 'plugin' / xid / 'static/sitemap/dirty.json'
+        dirty.parent.mkdir(parents=True, exist_ok=True)
+        dirty.write_text(json.dumps({'dirty': True, 'reason': 'fixture', 'contentId': original}), encoding='utf-8')
+        dirty_stats = stats()
+        assert dirty_stats['cacheDirty'] and dirty_stats['dirtyContentId'] == original
+        assert api('POST', admin + '/sitemap/refresh', {})['cacheWritten']
+        assert not stats()['cacheDirty']
         archived_task = api('POST', admin + '/task/create', {
             'taskType': 'content.sitemap.generate', 'targetType': 'sitemap', 'payload': '{}',
         })['id']

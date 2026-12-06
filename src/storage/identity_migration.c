@@ -38,16 +38,21 @@ static bool XA_IdentityPreflight(sqlite3* db)
 }
 static bool XA_IdentityBackup(sqlite3* db, const char* path)
 {
-    sqlite3* copy = NULL; sqlite3_backup* backup = NULL; int rc;
-    /* Never overwrite an earlier snapshot; an interrupted/failed backup must
-     * be inspected explicitly. SQLite backup includes committed WAL contents. */
-    if (xrtFileExists(path)) { printf("[xadmin][identity] backup already exists; inspect/remove it before retrying migration\n"); return false; }
-    rc = sqlite3_open_v2(path, &copy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL);
-    if (rc == SQLITE_OK) backup = sqlite3_backup_init(copy, "main", db, "main");
+    sqlite3* copy = NULL; sqlite3_backup* backup = NULL; int rc = SQLITE_ERROR;
+    /* Back up the current pre-migration state on each retry without overwriting
+     * earlier snapshots. An interrupted copy never occupies the final name. */
+    char* token = Util_Token();
+    char* staging = token ? xrtFormat("%s.%s.tmp", path, token) : NULL;
+    char* retry = token ? xrtFormat("%s.retry-%s.db", path, token) : NULL;
+    if (staging && retry && sqlite3_open_v2(staging, &copy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) == SQLITE_OK)
+        backup = sqlite3_backup_init(copy, "main", db, "main");
     if (backup) { rc = sqlite3_backup_step(backup, -1); if (sqlite3_backup_finish(backup) != SQLITE_OK) rc = SQLITE_ERROR; }
-    else rc = SQLITE_ERROR;
-    if (copy && sqlite3_close(copy) != SQLITE_OK) rc = SQLITE_ERROR;
-    return rc == SQLITE_DONE;
+    if (copy && sqlite3_close_v2(copy) != SQLITE_OK) rc = SQLITE_ERROR;
+    bool ok = rc == SQLITE_DONE && (xrtPathRename(staging, path, false) ||
+        (xrtPathExists(path) && xrtPathRename(staging, retry, false)));
+    if (!ok && staging && xrtPathExists(staging)) xrtFileDelete(staging);
+    xrtFree(retry); xrtFree(staging); xrtFree(token);
+    return ok;
 }
 static bool XA_IdentityMigrate(sqlite3* db, const char* backup_path)
 {

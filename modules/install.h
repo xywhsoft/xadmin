@@ -8,7 +8,6 @@ static bool G_Install;     /* install.lock 存在 */
 static bool G_InstallMode; /* 向导接管中（未安装） */
 static bool G_InstallBusy; /* 安装事务执行中（防并发重复提交） */
 
-static bool G_BusinessStarted; /* main.c 暂定定义合并：向导据此判断业务段是否已拉起 */
 static bool XAdmin_BusinessStart(XS_HostInfo* host); /* main.c 后段定义 */
 
 /* The previous installer could leave an empty SQLite file before reading

@@ -526,70 +526,6 @@ static char* Content_BuildAbilityPackAuthCode(const char* pluginXid, const char*
 	return code;
 }
 
-/* 解析 "key|标题:f1,f2" 多行分组映射 → [{key,title,fields:[name]}]（行分隔为换行符） */
-static xvalue* Content_ParseGroupAssignments(const char* text)
-{
-	xvalue* arr = ValueArray();
-	const char* p = text ? text : "";
-	while (*p) {
-		const char* lineEnd = strchr(p, 10);
-		size_t lineLen = lineEnd ? (size_t)(lineEnd - p) : strlen(p);
-		const char* colon = NULL;
-		size_t i;
-		char sKey[96];
-		char sTitle[96];
-		xvalue* grp;
-		xvalue* names;
-		const char* q;
-		if (lineLen < 2) { p = lineEnd ? lineEnd + 1 : p + lineLen; continue; }
-		for (i = 0; i < lineLen; i++) {
-			if (p[i] == ':') { colon = p + i; break; }
-		}
-		if (!colon || colon == p) { p = lineEnd ? lineEnd + 1 : p + lineLen; continue; }
-		{
-			size_t keyLen = (size_t)(colon - p);
-			const char* bar = NULL;
-			for (i = 0; i < keyLen; i++) {
-				if (p[i] == '|') { bar = p + i; break; }
-			}
-			if (bar) {
-				size_t t1 = (size_t)(bar - p);
-				size_t t2 = keyLen - t1 - 1;
-				if (t1 >= sizeof(sKey)) t1 = sizeof(sKey) - 1;
-				if (t2 >= sizeof(sTitle)) t2 = sizeof(sTitle) - 1;
-				memcpy(sKey, p, t1); sKey[t1] = 0;
-				memcpy(sTitle, bar + 1, t2); sTitle[t2] = 0;
-			} else {
-				if (keyLen >= sizeof(sKey)) keyLen = sizeof(sKey) - 1;
-				memcpy(sKey, p, keyLen); sKey[keyLen] = 0;
-				snprintf(sTitle, sizeof(sTitle), "%s", sKey);
-			}
-		}
-		grp = ValueObject();
-		ValueSetText(grp, "key", sKey);
-		ValueSetText(grp, "title", sTitle);
-		names = ValueArray();
-		q = colon + 1;
-		for (;;) {
-			const char* comma = q;
-			char sName[96];
-			size_t n = 0;
-			while (comma < p + lineLen && *comma != ',') comma++;
-			n = (size_t)(comma - q);
-			if (n > 0 && n < sizeof(sName)) {
-				memcpy(sName, q, n); sName[n] = 0;
-				ValueArrayOwn(names, xrtValueString(xrtStrView(sName)));
-			}
-			if (comma >= p + lineLen) break;
-			q = comma + 1;
-		}
-		ValueSetOwn(grp, "fields", names);
-		ValueArrayOwn(arr, grp);
-		p = lineEnd ? lineEnd + 1 : p + lineLen;
-	}
-	return arr;
-}
-
 /* 逗号分隔字段名 → 字符串数组 */
 static xvalue* Content_ParseNameList(const char* text)
 {
@@ -1691,7 +1627,7 @@ static char* Content_BuildManagedMainC(const char* pluginXid, const char* plugin
 		char* sFilterFn = xrtStrDup("static void Managed_ApplyDetailFieldFilter(xvalue* tblItem)\n{\n\t(void)tblItem;\n}\n");
 		snprintf(sDefines, sizeof(sDefines),
 			"#define MANAGED_CONTENT_TIME(now) (%s)\n#define MANAGED_CREATE_AUTH_LEVEL %lld\n#define MANAGED_MANAGE_AUTH_LEVEL %lld",
-			bAuditTime ? "now" : "0", (long long)createLevel, (long long)manageLevel);
+			bAuditTime ? "(now)" : "0", (long long)createLevel, (long long)manageLevel);
 		if ( bSoftDelete ) {
 			sDeleteExec = xrtFormat(
 				"{\n"
@@ -1710,7 +1646,7 @@ static char* Content_BuildManagedMainC(const char* pluginXid, const char* plugin
 				"		}\n"
 				"	}\n"
 				"	if ( sqlite3_prepare_v2(pDb, \"UPDATE content_item SET delete_time = ?, update_time = ? WHERE id = ? AND delete_time = 0\", -1, &stmt, NULL) == SQLITE_OK ) {\n"
-				"		xtime iNow = XAdmin_UnixNowUs();\n"
+				"		xtime iNow = xrtNow();\n"
 				"		sqlite3_bind_int64(stmt, 1, iNow);\n"
 				"		sqlite3_bind_int64(stmt, 2, MANAGED_CONTENT_TIME(iNow));\n"
 				"		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iId);\n"
@@ -2553,6 +2489,7 @@ static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char*
 	ValueSetText(runtime, "language", "c");
 	ValueSetText(runtime, "xadminManaged", "content");
 	ValueSetText(runtime, "contentEngine", nativeCore ? "native-core" : "managed-compat");
+	ValueSetText(runtime, "contentTimeFormat", "xrt-ms");
 	ValueSetInt(runtime, "contentModelId", modelId);
 	ValueSetInt(runtime, "contentRevision", revision);
 	ValueSetInt(runtime, "contentGenerationId", record);
@@ -2945,6 +2882,7 @@ static bool Content_RunPluginGeneration(const XAdminGeneratedPluginSpec* spec, c
 	*restored = true;
 	if (!paths.root || !paths.staged || !paths.previous || !Content_PackageOwnedBy(paths.root, modelXid)) goto done;
 	bool replacing = xrtPathExists(paths.root);
+	if (replacing && !PluginContent_PreserveApplied(spec->xid, paths.root)) goto done;
 	if (!Content_RemoveStaging(paths.staged) || !Content_RemoveStaging(paths.previous)) goto done;
 	char* stageParent = xrtPathParent(paths.staged);
 	char* previousParent = xrtPathParent(paths.previous);

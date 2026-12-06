@@ -6,6 +6,7 @@
 bool Transfer_Configure(const xvalue* config);
 bool Transfer_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid);
 void Transfer_Stop(void);
+void Transfer_Ready(void);
 
 void Transfer_Preview(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Transfer_Import(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);

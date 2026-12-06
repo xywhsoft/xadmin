@@ -46,10 +46,10 @@ static bool Workflow_ReadRow(xvalue* row, sqlite3_stmt* stmt, WorkflowQuery kind
 		return Pack_ReadColumns(row, stmt, notifications, 7, (1u << 2) | (1u << 3)) &&
 			Pack_SetTime(row, "createTimeText", sqlite3_column_int64(stmt, 6));
 	default: {
-		int64 updated = Workflow_NativeTime(sqlite3_column_int64(stmt, 4));
+		xtime updated = sqlite3_column_int64(stmt, 4);
 		return Pack_ReadColumns(row, stmt, todo, 9, (1u << 1) | (1u << 6) | (1u << 7)) &&
 			ValueSetBool(row, "isDraft", sqlite3_column_int(stmt, 3) != 0) &&
-			ValueSetInt(row, "updateTime", updated) && Pack_SetTime(row, "updateTimeText", updated) &&
+			Pack_SetTime(row, "updateTimeText", updated) &&
 			Pack_SetTime(row, "logTimeText", sqlite3_column_int64(stmt, 8));
 	}
 	}
@@ -179,12 +179,14 @@ static bool Workflow_StatsDue(xvalue* stats)
 {
 	int64 due[1001];
 	int count, limit = Workflow.options.listLimit;
+	int64 blocked;
 	xvalue* info = ValueObject();
-	bool ok = info && Workflow_CollectDue(xrtNow(), limit + 1, due, &count);
+	bool ok = info && Workflow_CollectDue(xrtNow(), limit + 1, due, &count) && Workflow_CountBlocked(&blocked);
 	if (ok) {
 		int visible = count > limit ? limit : count;
 		ok = ValueSetInt(info, "dueCount", visible) && ValueSetInt(info, "scannedDraftCount", visible) &&
 			ValueSetInt(info, "scanLimit", limit) && ValueSetBool(info, "truncated", count > limit) &&
+			ValueSetInt(info, "blockedTimestampCount", blocked) &&
 			ValueSetText(info, "diagnosticMode", "read-only") && ValueSetRef(stats, "scheduledDue", info);
 	}
 	xrtValueRelease(info);

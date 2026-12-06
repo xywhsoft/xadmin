@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include "xs_plugin.h"
 #include "value_util.h"
+#include "xadmin/content_time.h"
 
 enum ContentProjection { CONTENT_PROJECT_ADMIN, CONTENT_PROJECT_DETAIL, CONTENT_PROJECT_LIST, CONTENT_PROJECT_MODEL };
 
@@ -112,13 +113,8 @@ static bool Core_Migrate(sqlite3* db, const ContentColumnMigration* columns, con
 	sqlite3_finalize(state);
 	if (ok && sqlite3_table_column_metadata(db, NULL, "content_item", "publish_time", NULL, NULL, NULL, NULL, NULL) != SQLITE_OK)
 		ok = Core_Exec(db, "ALTER TABLE content_item ADD COLUMN publish_time INTEGER NOT NULL DEFAULT 0");
-	if (ok && legacyWasActive) {
-		sqlite3_stmt* publish = NULL;
-		ok = sqlite3_prepare_v2(db, "UPDATE content_item SET publish_time=create_time "
-			"WHERE publish_time=0 AND create_time>0 AND is_draft=0 AND status>=?", -1, &publish, NULL) == SQLITE_OK &&
-			sqlite3_bind_int(publish, 1, publishStatus) == SQLITE_OK && sqlite3_step(publish) == SQLITE_DONE;
-		sqlite3_finalize(publish);
-	}
+	ok = ok && XAdmin_MigrateContentTimesToXrt(db);
+	if (ok && legacyWasActive) ok = XAdmin_BackfillContentPublishTimes(db, publishStatus);
 	return ok && Core_MigrateColumns(db, columns, legacyWasActive) && Core_MigratePacks(db, packs) &&
 		(!legacyWasActive || Core_Exec(db, "UPDATE content_core_state SET native_active=1"));
 }
@@ -354,9 +350,9 @@ static bool Core_BindBoolean(sqlite3_stmt* stmt, int index, const xvalue* value)
 		sqlite3_bind_int(stmt, index, text[0] == 't') == SQLITE_OK;
 }
 
-static bool Core_SetDate(xvalue* object, const char* key, int64 microseconds)
+static bool Core_SetDate(xvalue* object, const char* key, xtime time)
 {
-	char* text = microseconds > 0 ? TimeText(microseconds, TIME_TEXT_DATETIME) : NULL;
+	char* text = time > 0 ? XrtTimeText(time, TIME_TEXT_DATETIME) : NULL;
 	return ValueSetOwnedText(object, key, text);
 }
 

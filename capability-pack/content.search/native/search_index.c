@@ -143,9 +143,7 @@ static bool Search_WriteGrams(sqlite3_stmt* source, int64 id)
 static bool Search_WriteDoc(sqlite3_stmt* source, bool force)
 {
 	int64 id = sqlite3_column_int64(source, 0);
-	xtime updated = 0;
-	int64 timestamp = sqlite3_column_int64(source, 2);
-	if (timestamp > 0) (void)XAdmin_TimeFromUnixUs(timestamp, &updated);
+	xtime updated = sqlite3_column_int64(source, 2);
 	sqlite3_stmt* write = Search.stmt[SEARCH_WRITE_DOC];
 	bool bound = Pack_BindInt(write, 1, id) && Pack_BindInt(write, 2, sqlite3_column_int64(source, 1)) &&
 		Pack_BindInt(write, 3, updated) && Pack_BindInt(write, 11, force);

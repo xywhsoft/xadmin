@@ -458,11 +458,6 @@ static bool Sched_IsOverlapPolicy(const SchedTaskSnapshot* task, const char* pol
 	return Sched_TextEquals(task->sOverlapPolicy, policy);
 }
 
-static bool Sched_IsMisfirePolicy(const SchedTaskSnapshot* task, const char* policy)
-{
-	return Sched_TextEquals(task->sMisfirePolicy, policy);
-}
-
 static bool Sched_TaskCanRetry(const SchedTaskSnapshot* task, const char* finalStatus)
 {
 	if (task->retryCount <= 0) return false;

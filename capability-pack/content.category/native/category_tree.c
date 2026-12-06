@@ -114,6 +114,20 @@ static bool Category_SaveNode(const xvalue* form, int64* id, int64 parentId, con
 	return ok;
 }
 
+#if defined(XADMIN_CAP_CONTENT_STATIC) && defined(XADMIN_CAP_CONTENT_ACCESS)
+#include "packs/content.static/native/static_pack.h"
+#endif
+
+static bool Category_RefreshMovedAccess(int64 id)
+{
+#if defined(XADMIN_CAP_CONTENT_STATIC) && defined(XADMIN_CAP_CONTENT_ACCESS)
+	return StaticPack_QueueAccess(Category.db, -id);
+#else
+	(void)id;
+	return true;
+#endif
+}
+
 static bool Category_CommitTree(bool changed)
 {
 #if defined(XADMIN_CAP_CONTENT_SITEMAP) && defined(XADMIN_CAP_CONTENT_ACCESS)
@@ -145,6 +159,7 @@ void Category_Save(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 		int64 now = xrtNow();
 		if (!error && !Category_SaveNode(form, &id, parentId, &placement, now)) error = "category save failed";
 		if (!error && !Category_MoveChildren(id, &placement, now)) error = "descendant path rewrite failed";
+		if (!error && !create && !Category_RefreshMovedAccess(id)) error = "could not queue static access refresh";
 		if (!error && !Category_Audit(create ? "category.create" : "category.update", id, title, req, session))
 			error = "could not write category audit";
 		if (!error && !Category_CommitTree(true)) error = "could not commit category save";
@@ -225,7 +240,7 @@ static bool Category_SortItem(const xvalue* item, xvalue* rows, size_t index, in
 			else if (move && !Category_MoveChildren(id, &placement, now)) {
 				(*pathFailures)++;
 				error = "descendant path rewrite failed";
-			}
+			} else if (move && !Category_RefreshMovedAccess(id)) error = "could not queue static access refresh";
 			if (error) ok = Category_Exec("ROLLBACK TO category_sort_item");
 			ok = ok && Category_Exec("RELEASE category_sort_item");
 			if (ok && !error) (*updated)++;

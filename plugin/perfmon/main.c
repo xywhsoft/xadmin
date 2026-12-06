@@ -51,7 +51,12 @@ static int64 G_PMLastNetTx = 0;
 static int64 G_PMLastNetRx = 0;
 static int64 G_PMLastDiskRead = 0;
 static int64 G_PMLastDiskWrite = 0;
-static volatile long G_PMRunning = 0;
+/* The host serializes lifecycle and request callbacks for this image. The
+ * collector shares the stop predicate, config and latest sample under this lock. */
+static xthread* G_PMThread = NULL;
+static xmutex* G_PMLock = NULL;
+static xcond* G_PMWake = NULL;
+static bool G_PMStopping = false;
 
 static const char* G_PMSchemaSql =
 	"CREATE TABLE IF NOT EXISTS performance ("
@@ -636,24 +641,26 @@ static void PM_CollectData(PMData* pData)
 	G_PMLastTime = now;
 }
 
-#ifdef _WIN32
-static DWORD WINAPI PM_CollectThread(LPVOID param)
-#else
-static void* PM_CollectThread(void* param)
-#endif
+static int32 PM_CollectThread(ptr param)
 {
 	int iCleanupCounter = 0;
-	int iInterval = G_PMConfig.iCollectInterval;
-	if ( iInterval < 1 ) iInterval = 3;
+	(void)param;
 
-	while ( G_PMRunning ) {
+	xrtMutexLock(G_PMLock);
+	while ( !G_PMStopping ) {
+		int iRetentionDays = G_PMConfig.iHistoryRetentionDays;
 		PMData data;
 		sqlite3* pDb;
 		sqlite3_stmt* stmt;
+		double iWaitStart;
 
+		xrtMutexUnlock(G_PMLock);
 		memset(&data, 0, sizeof(data));
 		PM_CollectData(&data);
+		xrtMutexLock(G_PMLock);
+		if ( G_PMStopping ) break;
 		G_PMLastData = data;
+		xrtMutexUnlock(G_PMLock);
 
 		if ( PM_OpenDb(&pDb) ) {
 			if ( sqlite3_prepare_v2(pDb,
@@ -677,7 +684,7 @@ static void* PM_CollectThread(void* param)
 
 		iCleanupCounter++;
 		if ( iCleanupCounter >= 600 ) {
-			xtime iCutoff = XAdmin_UnixNowUs() - ((int64)G_PMConfig.iHistoryRetentionDays * 24 * 60 * 60 * 1000);
+			xtime iCutoff = XAdmin_UnixNowUs() - ((int64)iRetentionDays * 24 * 60 * 60 * 1000);
 			str sSQL = xrtFormat("DELETE FROM performance WHERE timestamp < %lld;", iCutoff);
 			if ( PM_OpenDb(&pDb) ) {
 				sqlite3_exec(pDb, sSQL, NULL, NULL, NULL);
@@ -687,37 +694,51 @@ static void* PM_CollectThread(void* param)
 			iCleanupCounter = 0;
 		}
 
-#ifdef _WIN32
-		Sleep(iInterval * 1000);
-#else
-		sleep(iInterval);
-#endif
+		iWaitStart = xrtTimer();
+		xrtMutexLock(G_PMLock);
+		while ( !G_PMStopping ) {
+			/* Recompute against the same monotonic baseline on config changes
+			 * and spurious wakeups. Neither wake is itself a sample request. */
+			int64 iRemaining = XAdmin_DeadlineRemainingMs(iWaitStart + G_PMConfig.iCollectInterval);
+			xwaitresult result;
+			if ( iRemaining == 0 ) break;
+			result = xrtCondWaitFor(G_PMWake, G_PMLock, iRemaining);
+			if ( result != XWAIT_OK && result != XWAIT_TIMEOUT ) {
+				xrtMutexUnlock(G_PMLock);
+				printf("[perfmon][error] collector wait failed\n");
+				return -1;
+			}
+		}
 	}
-
-#ifdef _WIN32
+	xrtMutexUnlock(G_PMLock);
 	return 0;
-#else
-	return NULL;
-#endif
 }
 
-static void PM_StartCollectThread()
+static bool PM_StartCollectThread(void)
 {
-	G_PMRunning = 1;
-#ifdef _WIN32
-	CreateThread(NULL, 0, PM_CollectThread, NULL, 0, NULL);
-#else
-	{
-		pthread_t thread;
-		pthread_create(&thread, NULL, PM_CollectThread, NULL);
-		pthread_detach(thread);
+	if ( G_PMThread ) return true;
+	/* No collector can observe the predicate until after creation. */
+	G_PMStopping = false;
+	G_PMThread = xrtThreadCreate(PM_CollectThread, NULL, 0);
+	return G_PMThread != NULL;
+}
+
+static void PM_StopCollectThread(void)
+{
+	if ( !G_PMThread ) return;
+	xrtMutexLock(G_PMLock);
+	G_PMStopping = true;
+	xrtCondSignal(G_PMWake);
+	xrtMutexUnlock(G_PMLock);
+
+	/* Destroy only releases the handle; Wait joins the plugin callback. A
+	 * void stop/unload callback cannot veto image destruction on join failure. */
+	if ( xrtThreadWait(G_PMThread) != XWAIT_OK ) {
+		fprintf(stderr, "[perfmon][error] cannot confirm collector exit; refusing unsafe unload\n");
+		abort();
 	}
-#endif
-}
-
-static void PM_StopCollectThread()
-{
-	G_PMRunning = 0;
+	xrtThreadDestroy(G_PMThread);
+	G_PMThread = NULL;
 }
 
 #ifdef _WIN32
@@ -1019,7 +1040,9 @@ void PM_Req_ApiCurrent(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
 
+	xrtMutexLock(G_PMLock);
 	data = G_PMLastData;
+	xrtMutexUnlock(G_PMLock);
 
 	tblRet = PM_CreateResult(true, NULL);
 	tblData = ValueObject();
@@ -1143,6 +1166,14 @@ void PM_Req_ApiServerInfo(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 
 int PM_OnLoad(XAdminPluginHandle* out_handle)
 {
+	G_PMLock = xrtMutexCreate();
+	if ( !G_PMLock ) return -1;
+	G_PMWake = xrtCondCreate();
+	if ( !G_PMWake ) {
+		xrtMutexDestroy(G_PMLock);
+		G_PMLock = NULL;
+		return -1;
+	}
 	if ( out_handle ) G_PMHandle = *out_handle;
 	return 0;
 }
@@ -1166,8 +1197,6 @@ int PM_OnStart(XAdminPluginHandle handle)
 	G_PMHandle = handle;
 
 	if ( !PM_EnsureSchema() ) return -1;
-
-	PM_StartCollectThread();
 
 	memset(&authGroup, 0, sizeof(authGroup));
 	authGroup.scope = XADMIN_AUTH_SCOPE_ADMIN;
@@ -1254,22 +1283,27 @@ int PM_OnStart(XAdminPluginHandle handle)
 	menu.remark = "Detailed performance charts";
 	if ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) return -1;
 
+	/* Do not launch until all other fallible startup work has succeeded. */
+	if ( !PM_StartCollectThread() ) return -1;
+
 	printf("[perfmon] started\n");
 	return 0;
 }
 
 int PM_OnConfigChanged(XAdminPluginHandle handle, xvalue* new_cfg)
 {
+	PMConfigState config = { 3, 30 };
 	(void)handle;
-	memset(&G_PMConfig, 0, sizeof(G_PMConfig));
-	G_PMConfig.iCollectInterval = 3;
-	G_PMConfig.iHistoryRetentionDays = 30;
 	if ( new_cfg && (xrtValueType(new_cfg) == XVALUE_OBJECT) ) {
 		int64 iVal = ValueInt(new_cfg, "collectInterval");
-		if ( iVal >= 1 && iVal <= 60 ) G_PMConfig.iCollectInterval = (int)iVal;
+		if ( iVal >= 1 && iVal <= 60 ) config.iCollectInterval = (int)iVal;
 		iVal = ValueInt(new_cfg, "historyRetentionDays");
-		if ( iVal >= 1 && iVal <= 365 ) G_PMConfig.iHistoryRetentionDays = (int)iVal;
+		if ( iVal >= 1 && iVal <= 365 ) config.iHistoryRetentionDays = (int)iVal;
 	}
+	xrtMutexLock(G_PMLock);
+	G_PMConfig = config;
+	xrtCondSignal(G_PMWake);
+	xrtMutexUnlock(G_PMLock);
 	return 0;
 }
 
@@ -1294,6 +1328,15 @@ void PM_OnStop(XAdminPluginHandle handle)
 void PM_OnUnload(XAdminPluginHandle handle)
 {
 	(void)handle;
+	PM_StopCollectThread();
+	if ( G_PMWake ) {
+		xrtCondDestroy(G_PMWake);
+		G_PMWake = NULL;
+	}
+	if ( G_PMLock ) {
+		xrtMutexDestroy(G_PMLock);
+		G_PMLock = NULL;
+	}
 	G_PMHandle = NULL;
 	G_PMMainDb = NULL;
 	G_PMXid = NULL;

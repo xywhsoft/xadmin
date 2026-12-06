@@ -59,6 +59,7 @@ static const char* Workflow_Transition(WorkflowChange* change)
 		if (change->fromDraft && change->fromStatus < publicStatus) return "draft content is not online";
 		break;
 	case WORKFLOW_SCHEDULE:
+		if (!XAdmin_IsContentScheduleTime(change->publishAt)) return "publishAt must use XRT UTC milliseconds";
 		if (change->publishAt <= change->now) return "publishAt must be a future timestamp";
 		if (online) return "published content cannot be scheduled";
 		change->toDraft = true;

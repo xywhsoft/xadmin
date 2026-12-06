@@ -1,0 +1,144 @@
+"""Standalone page regressions on loopback with a disposable install-seed DB."""
+
+from contextlib import closing
+import json
+import shutil
+import sqlite3
+
+from mainline_recovery_e2e import server as start, spare_port
+from smoke import PASSWORD, USER, client_hash, fixture, request
+
+
+PAGES = '/admin/content/pages'
+PAGE = '/admin/content/page'
+SAVE = PAGE + '/save'
+DELETE = PAGE + '/delete'
+PRIMARY = '/standalone-test/page'
+ALIAS = '/standalone-test/alias'
+NEW = '/standalone-test/updated'
+RAW = 'Standalone raw {{ unchanged }} 页面'
+
+
+def checks(site, port):
+    database = site / 'db/main.db'
+    cookie = None
+
+    def sql(statement, params=()):
+        with closing(sqlite3.connect(database)) as db, db:
+            return db.execute(statement, params).fetchall()
+
+    def login():
+        _, headers, body = request(port, 'POST', '/admin/login',
+                                   {'username': USER, 'password': client_hash(USER, PASSWORD)})
+        assert json.loads(body)['result'], body
+        return headers['Set-Cookie'].split(';')[0]
+
+    def api(method, path, body=None, ok=True):
+        status, headers, raw = request(port, method, path, body, cookie)
+        result = json.loads(raw)
+        assert status == 200 and result['result'] is ok, (path, status, result)
+        assert headers.get('Content-Type', '').startswith('application/json'), headers
+        return result.get('data')
+
+    def check_page(path, text, media='text/html; charset=utf-8'):
+        status, headers, body = request(port, 'GET', path)
+        assert (status, body) == (200, text.encode()), (path, status, body[:200])
+        assert headers.get('Content-Type') == media, headers
+        return headers
+
+    base = {'title': 'Legacy page', 'status': 'enabled', 'content': RAW,
+            'header': 'Content-Type: text/plain; charset=utf-8\nX-Standalone: regression',
+            'uris': '\n ' + PRIMARY + '\t\r\n\n ' + ALIAS + '\n/features\n/plugin-static/standalone-test/readme.txt',
+            'useTemplate': 1, 'cacheSeconds': 120}
+    # Synthesize a legacy import with a nullable column, so we can exercise a
+    # staged scan failing after it has already processed a valid enabled row.
+    schema = sql("SELECT sql FROM sqlite_master WHERE name='standalone_page'")[0][0]
+    legacy = schema.replace("header TEXT NOT NULL DEFAULT ''", "header TEXT DEFAULT ''")
+    assert legacy != schema
+    sql('DROP TABLE standalone_page')
+    sql(legacy)
+    poisoned = sql("INSERT INTO standalone_page (title,status,uris) VALUES ('Legacy row','enabled',?) RETURNING id",
+                   ('/standalone-test/imported',))[0][0]
+    with start(site, port):
+        cookie = login()
+        assert request(port, 'GET', PAGES)[0] == 302
+        status, _, editor = request(port, 'GET', '/admin/view/content/page', cookie=cookie)
+        assert status == 200 and b'Standalone_Page_Editor' in editor
+        assert all(name not in editor for name in (b'useTemplate', b'cacheSeconds', b'Tpl_Standalone_Page_Mode'))
+        assert request(port, 'GET', '/features')[0] == 200
+        features = request(port, 'GET', '/features')[2]
+        page_id = api('POST', SAVE, base)['id']
+        detail = api('GET', f'{PAGE}?id={page_id}')
+        assert (detail['useTemplate'], detail['cacheSeconds'], detail['content']) == (1, 120, RAW)
+        assert check_page(PRIMARY, RAW, 'text/plain; charset=utf-8')['X-Standalone'] == 'regression'
+        assert request(port, 'GET', '/features')[::2] == (200, features)
+        assert request(port, 'GET', '/plugin-static/standalone-test/readme.txt')[0] == 404
+        assert request(port, 'GET', PRIMARY + '/')[0] == 404
+        draft_id = api('POST', SAVE, {'title': 'Draft', 'status': 'draft', 'uris': PRIMARY,
+                                     'content': 'draft'})['id']
+        api('GET', f'{PAGE}?id={draft_id}')
+        assert len(api('GET', PAGES)) == 3
+
+        newer = api('POST', SAVE, {'title': 'Duplicate URI', 'status': 'enabled', 'uris': PRIMARY,
+                                  'content': 'newest'})['id']
+        check_page(PRIMARY, 'newest')
+        api('POST', DELETE, {'id': newer})
+        check_page(PRIMARY, RAW, 'text/plain; charset=utf-8')
+
+        # Keep an overlapping binding in the DB across restart. The admin
+        # route must retain its own permission settings and still win.
+        edited = {'id': page_id, 'title': 'Edited', 'status': 'enabled', 'uris': NEW + '\n' + PAGES,
+                  'content': 'Saved as raw'}
+        permissions = sql('SELECT isBackend, needAuth FROM uris WHERE uri=?', (PAGES,))
+        assert permissions == [(1, 1)]
+        # A rejected write must not publish anything.
+        sql("CREATE TRIGGER test_reject_delete BEFORE UPDATE ON standalone_page "
+            "WHEN NEW.status='deleted' BEGIN SELECT RAISE(ABORT, 'fixture write error'); END")
+        api('POST', DELETE, {'id': page_id}, ok=False)
+        api('POST', SAVE, dict(edited, id=999999), ok=False)
+        assert api('GET', f'{PAGE}?id={page_id}') == detail
+        sql('DROP TRIGGER test_reject_delete')
+
+        # The UPDATE can succeed, but a subsequent staged read cannot. Both
+        # the committed row and all live bindings must keep their old values.
+        sql('UPDATE standalone_page SET header=NULL WHERE id=?', (poisoned,))
+        api('POST', SAVE, edited, ok=False)
+        api('POST', DELETE, {'id': page_id}, ok=False)
+        assert api('GET', f'{PAGE}?id={page_id}') == detail
+        assert request(port, 'GET', NEW)[0] == 404
+        check_page(ALIAS, RAW, 'text/plain; charset=utf-8')
+        check_page('/standalone-test/imported', '')
+        sql("UPDATE standalone_page SET header='' WHERE id=?", (poisoned,))
+        api('POST', SAVE, edited)
+        detail = api('GET', f'{PAGE}?id={page_id}')
+        assert (detail['useTemplate'], detail['cacheSeconds']) == (1, 120)
+        check_page(NEW, 'Saved as raw')
+        assert request(port, 'GET', ALIAS)[0] == 404
+        assert sql('SELECT isBackend, needAuth FROM uris WHERE uri=?', (PAGES,)) == permissions
+
+    with start(site, port):
+        assert request(port, 'GET', PAGES)[0] == 302
+        check_page(NEW + '?preview=1', 'Saved as raw')
+        status, headers, body = request(port, 'HEAD', NEW)
+        assert status == 200 and not body and headers.get('Content-Length') == str(len('Saved as raw'))
+        assert request(port, 'GET', PRIMARY)[0] == 404  # draft and deleted only
+        cookie = login()
+        api('POST', DELETE, {'id': page_id})
+        api('POST', DELETE, {'id': page_id}, ok=False)
+        api('POST', SAVE, edited, ok=False)
+        api('GET', f'{PAGE}?id={page_id}', ok=False)
+        assert request(port, 'GET', NEW)[0] == 404
+
+    with start(site, port):
+        assert request(port, 'GET', NEW)[0] == 404
+        check_page('/standalone-test/imported', '')
+
+
+if __name__ == '__main__':
+    port = spare_port()
+    site = fixture(port)
+    try:
+        checks(site, port)
+    finally:
+        shutil.rmtree(site)
+    print('PASS standalone CRUD, startup restore, exact aliases, route boundaries and rollback')

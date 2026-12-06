@@ -9,7 +9,15 @@
 #include "packs/content.sitemap/native/sitemap.h"
 #endif
 
-enum AccessStatement { RULE_LIST, RULE_TOTALS, RULE_MODES, RULE_INSERT, RULE_UPDATE, RULE_DELETE, RULE_TARGET, RULE_STATEMENT_COUNT };
+#ifdef XADMIN_CAP_CONTENT_STATIC
+#include "packs/content.static/native/static_pack.h"
+#endif
+
+enum AccessStatement { RULE_LIST, RULE_TOTALS, RULE_MODES, RULE_INSERT, RULE_UPDATE, RULE_DELETE, RULE_TARGET,
+#ifdef XADMIN_CAP_CONTENT_STATIC
+	RULE_OLD_TARGET,
+#endif
+	RULE_STATEMENT_COUNT };
 
 #ifdef XADMIN_CAP_CONTENT_CATEGORY
 #define RULE_TITLE "CASE WHEN r.content_id<0 THEN c.title ELSE i.title END"
@@ -37,6 +45,9 @@ static const char* const RuleSql[RULE_STATEMENT_COUNT] = {
 		"password_hash=coalesce(?5,password_hash),price=?6,status=?7,update_time=?8 WHERE id=?9 AND delete_time=0 "
 		"AND (?5 IS NOT NULL OR (content_id=?1 AND password_hash<>''))",
 	[RULE_DELETE] = "UPDATE content_access_rule SET delete_time=?1,update_time=?1 WHERE id=?2 AND delete_time=0",
+#ifdef XADMIN_CAP_CONTENT_STATIC
+	[RULE_OLD_TARGET] = "SELECT content_id FROM content_access_rule WHERE id=?1 AND delete_time=0",
+#endif
 	[RULE_TARGET] = "SELECT 1 FROM content_item WHERE ?1>0 AND id=?1 AND delete_time=0" RULE_CATEGORY_TARGET
 };
 
@@ -228,8 +239,32 @@ static bool Access_Exec(const char* sql)
 	return sqlite3_exec(AccessDb, sql, NULL, NULL, NULL) == SQLITE_OK;
 }
 
-static bool Access_Commit(bool saved, int64 id, const char* action, const char* summary, XS_RequestObject req, xvalue* session)
+static bool Access_OldTarget(int64 id, int64* target)
 {
+	*target = 0;
+#ifdef XADMIN_CAP_CONTENT_STATIC
+	if (id > 0) {
+		sqlite3_stmt* stmt = RuleStatements[RULE_OLD_TARGET];
+		int rc = Access_Int(stmt, 1, id) ? sqlite3_step(stmt) : SQLITE_ERROR;
+		if (rc == SQLITE_ROW) *target = sqlite3_column_int64(stmt, 0);
+		Access_Reset(stmt);
+		return rc == SQLITE_DONE || rc == SQLITE_ROW;
+	}
+#else
+	(void)id;
+#endif
+	return true;
+}
+
+static bool Access_Commit(bool saved, int64 id, int64 oldTarget, int64 target,
+	const char* action, const char* summary, XS_RequestObject req, xvalue* session)
+{
+#ifdef XADMIN_CAP_CONTENT_STATIC
+	if (saved) saved = StaticPack_QueueAccess(AccessDb, target) &&
+		(oldTarget == target || StaticPack_QueueAccess(AccessDb, oldTarget));
+#else
+	(void)oldTarget; (void)target;
+#endif
 #ifdef XADMIN_CAP_CONTENT_SITEMAP
 	if (saved) saved = Sitemap_Invalidate(AccessDb, "access-change");
 #endif
@@ -273,14 +308,15 @@ static const char* Access_SaveRule(xvalue* body, XS_RequestObject req, xvalue* s
 	bool exists = Access_Int(lookup, 1, target) && sqlite3_step(lookup) == SQLITE_ROW;
 	Access_Reset(lookup);
 	sqlite3_stmt* stmt = RuleStatements[id > 0 ? RULE_UPDATE : RULE_INSERT];
-	bool saved = exists && Access_Int(stmt, 1, target) && Access_Text(stmt, 2, mode) && Access_Int(stmt, 3, level) &&
+	int64 oldTarget;
+	bool saved = Access_OldTarget(id, &oldTarget) && exists && Access_Int(stmt, 1, target) && Access_Text(stmt, 2, mode) && Access_Int(stmt, 3, level) &&
 		Access_Text(stmt, 4, groups ? groups : "") && (!protect ? Access_Text(stmt, 5, "") : !encoded || Access_Text(stmt, 5, encoded)) &&
 		Access_Int(stmt, 6, ValueInt(body, "price")) && Access_Int(stmt, 7, ValueInt(body, "status") != 0) &&
 		Access_Int(stmt, 8, xrtNow()) && (id <= 0 || Access_Int(stmt, 9, id)) && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(AccessDb) > 0;
 	if (saved && id <= 0) id = sqlite3_last_insert_rowid(AccessDb);
 	Access_Reset(stmt);
 	xrtFree(encoded);
-	if (Access_Commit(saved, id, "access_rule.save", mode, req, session)) return NULL;
+	if (Access_Commit(saved, id, oldTarget, target, "access_rule.save", mode, req, session)) return NULL;
 	return exists ? "access rule save failed" : "access target not found";
 }
 
@@ -310,10 +346,11 @@ void Access_Delete(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 		if (!Access_Exec("BEGIN IMMEDIATE")) error = "access rule delete failed";
 		else {
 			sqlite3_stmt* stmt = RuleStatements[RULE_DELETE];
-			bool saved = Access_Int(stmt, 1, xrtNow()) && Access_Int(stmt, 2, id) &&
+			int64 target;
+			bool saved = Access_OldTarget(id, &target) && Access_Int(stmt, 1, xrtNow()) && Access_Int(stmt, 2, id) &&
 				sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(AccessDb) > 0;
 			Access_Reset(stmt);
-			if (!Access_Commit(saved, id, "access_rule.delete", "delete access rule", req, session)) error = "access rule not found";
+			if (!Access_Commit(saved, id, target, 0, "access_rule.delete", "delete access rule", req, session)) error = "access rule not found";
 		}
 	}
 	xvalue* result = ValueObject();

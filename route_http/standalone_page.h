@@ -4,7 +4,7 @@ static void Standalone_ReplyJson(XS_ResponseObject resp, xvalue* ret)
 {
 	size_t size = 0;
 	char* json = xrtJsonStringify(ret, false, &size);
-	xsHttpReplyAuto(resp, 200, "application/json; charset=utf-8", json, 0);
+	xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
 	xrtFree(json);
 	xrtValueRelease(ret);
 }
@@ -53,6 +53,7 @@ void Request_Content_Pages(XS_ServerObject s, XS_HostObject h, XS_RequestObject 
 {
 	sqlite3_stmt* stmt = NULL;
 	xvalue* data = ValueArray();
+	int rc;
 
 	(void)s; (void)h; (void)r; (void)sess;
 	if (sqlite3_prepare_v3(G_DB,
@@ -63,9 +64,13 @@ void Request_Content_Pages(XS_ServerObject s, XS_HostObject h, XS_RequestObject 
 		xrtValueRelease(data);
 		return;
 	}
-	while (sqlite3_step(stmt) == SQLITE_ROW)
+	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
 		ValueArrayOwn(data, Standalone_RowToValue(stmt));
-	sqlite3_finalize(stmt);
+	if (sqlite3_finalize(stmt) != SQLITE_OK || rc != SQLITE_DONE) {
+		xrtValueRelease(data);
+		Standalone_ReplyError(w, "query pages failed");
+		return;
+	}
 	Standalone_ReplySuccess(w, data);
 }
 
@@ -75,6 +80,7 @@ void Request_Content_Page(XS_ServerObject s, XS_HostObject h, XS_RequestObject r
 	char idText[32] = {0};
 	int64 id;
 	sqlite3_stmt* stmt = NULL;
+	int rc;
 
 	(void)s; (void)h; (void)sess;
 	xsReqQueryValue(r, "id", idText, sizeof(idText));
@@ -90,15 +96,16 @@ void Request_Content_Page(XS_ServerObject s, XS_HostObject h, XS_RequestObject r
 		Standalone_ReplyError(w, "query page failed");
 		return;
 	}
-	sqlite3_bind_int64(stmt, 1, id);
-	if (sqlite3_step(stmt) == SQLITE_ROW) {
+	rc = sqlite3_bind_int64(stmt, 1, id);
+	if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+	if (rc == SQLITE_ROW) {
 		xvalue* row = Standalone_RowToValue(stmt);
 		sqlite3_finalize(stmt);
 		Standalone_ReplySuccess(w, row);
 		return;
 	}
 	sqlite3_finalize(stmt);
-	Standalone_ReplyError(w, "page not found");
+	Standalone_ReplyError(w, rc == SQLITE_DONE ? "page not found" : "query page failed");
 }
 
 // 独立页面保存（POST）
@@ -111,6 +118,8 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 	int64 useTemplate, cacheSeconds;
 	sqlite3_stmt* stmt = NULL;
 	xtime now = XAdmin_UnixNowUs();
+	bool begun = false, written = false;
+	const char* error = "save page failed";
 
 	(void)s; (void)h; (void)sess;
 	if (xsReqMethodID(r) != XHTTP_METHOD_POST) {
@@ -140,62 +149,45 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 	if (!status || (strcmp(status, "enabled") != 0 && strcmp(status, "draft") != 0))
 		status = "draft";
 
-	normalizedHeader = Standalone_NormalizeHeader(header, NULL);
+	normalizedHeader = Standalone_NormalizeHeader(header);
 	if (!normalizedHeader) {
-		xrtValueRelease(body);
-		Standalone_ReplyError(w, "header normalize failed");
-		return;
+		error = "header normalize failed";
+		goto done;
 	}
+	begun = Standalone_BeginWrite();
+	if (!begun) goto done;
+	const char* sql = id > 0 ?
+		"UPDATE standalone_page SET title=?,status=?,uris=?,header=?,"
+		"useTemplate=COALESCE(?,useTemplate),content=?,cacheSeconds=COALESCE(?,cacheSeconds),updateTime=? "
+		"WHERE id=? AND status<>'deleted'" :
+		"INSERT INTO standalone_page (title,status,uris,header,useTemplate,content,cacheSeconds,createTime,updateTime) "
+		"VALUES (?,?,?,?,COALESCE(?,0),?,COALESCE(?,0),?,?)";
+	/* Editor omits the unsupported fields; old clients can still read/write them. */
+	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 2, status, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 3, uris ? uris : "", -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 4, normalizedHeader, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+		(ValueHas(body, "useTemplate") && sqlite3_bind_int(stmt, 5, useTemplate ? 1 : 0) != SQLITE_OK) ||
+		sqlite3_bind_text(stmt, 6, content ? content : "", -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+		(ValueHas(body, "cacheSeconds") && sqlite3_bind_int64(stmt, 7, cacheSeconds > 0 ? cacheSeconds : 0) != SQLITE_OK) ||
+		sqlite3_bind_int64(stmt, 8, now) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 9, id > 0 ? id : now) != SQLITE_OK ||
+		sqlite3_step(stmt) != SQLITE_DONE) goto done;
+	written = sqlite3_changes(G_DB) == 1;
+	if (written && id <= 0) id = sqlite3_last_insert_rowid(G_DB);
 
-	if (id > 0) {
-		if (sqlite3_prepare_v3(G_DB,
-			"UPDATE standalone_page SET title=?,status=?,uris=?,header=?,useTemplate=?,content=?,cacheSeconds=?,updateTime=? WHERE id=?",
-			-1, 0, &stmt, NULL) != SQLITE_OK) {
-			xrtValueRelease(body); xrtFree(normalizedHeader);
-			Standalone_ReplyError(w, "prepare update failed");
-			return;
-		}
-	} else {
-		if (sqlite3_prepare_v3(G_DB,
-			"INSERT INTO standalone_page (title,status,uris,header,useTemplate,content,cacheSeconds,createTime,updateTime) VALUES (?,?,?,?,?,?,?,?,?)",
-			-1, 0, &stmt, NULL) != SQLITE_OK) {
-			xrtValueRelease(body); xrtFree(normalizedHeader);
-			Standalone_ReplyError(w, "prepare insert failed");
-			return;
-		}
-	}
-	sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_text(stmt, 2, status, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_text(stmt, 3, uris ? uris : "", -1, SQLITE_TRANSIENT);
-	sqlite3_bind_text(stmt, 4, normalizedHeader, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int(stmt, 5, useTemplate ? 1 : 0);
-	sqlite3_bind_text(stmt, 6, content ? content : "", -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt, 7, cacheSeconds > 0 ? cacheSeconds : 0);
-	if (id > 0) {
-		sqlite3_bind_int64(stmt, 8, now);
-		sqlite3_bind_int64(stmt, 9, id);
-	} else {
-		sqlite3_bind_int64(stmt, 8, now);
-		sqlite3_bind_int64(stmt, 9, now);
-	}
-	if (sqlite3_step(stmt) != SQLITE_DONE) {
-		sqlite3_finalize(stmt);
-		xrtValueRelease(body); xrtFree(normalizedHeader);
-		Standalone_ReplyError(w, "save page failed");
-		return;
-	}
-	if (id <= 0) id = sqlite3_last_insert_rowid(G_DB);
-	sqlite3_finalize(stmt);
+done:
+	if (sqlite3_finalize(stmt) != SQLITE_OK) written = false;
 	xrtFree(normalizedHeader);
 	xrtValueRelease(body);
-
-	/* 重载页面路由 */
-	Standalone_LoadAll();
-	{
-		xvalue* ret = ValueObject();
-		ValueSetInt(ret, "id", id);
-		Standalone_ReplySuccess(w, ret);
+	if (!begun || !Standalone_FinishWrite(written)) {
+		Standalone_ReplyError(w, error);
+		return;
 	}
+	xvalue* ret = ValueObject();
+	ValueSetInt(ret, "id", id);
+	Standalone_ReplySuccess(w, ret);
 }
 
 // 独立页面删除（POST）
@@ -204,6 +196,7 @@ void Request_Content_Page_Delete(XS_ServerObject s, XS_HostObject h, XS_RequestO
 	xvalue* body = NULL;
 	int64 id;
 	sqlite3_stmt* stmt = NULL;
+	bool written;
 
 	(void)s; (void)h; (void)sess;
 	if (xsReqMethodID(r) != XHTTP_METHOD_POST) {
@@ -222,18 +215,19 @@ void Request_Content_Page_Delete(XS_ServerObject s, XS_HostObject h, XS_RequestO
 		Standalone_ReplyError(w, "invalid page id");
 		return;
 	}
-	if (sqlite3_prepare_v3(G_DB, "UPDATE standalone_page SET status='deleted', updateTime=? WHERE id=?",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		Standalone_ReplyError(w, "prepare delete failed");
+	if (!Standalone_BeginWrite()) {
+		Standalone_ReplyError(w, "delete page failed");
 		return;
 	}
-	sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
-	sqlite3_bind_int64(stmt, 2, id);
-	sqlite3_step(stmt);
-	sqlite3_finalize(stmt);
-
-	Standalone_LoadAll();
-	Standalone_ReplySuccess(w, NULL);
+	written = sqlite3_prepare_v2(G_DB,
+		"UPDATE standalone_page SET status='deleted', updateTime=? WHERE id=? AND status<>'deleted'",
+		-1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs()) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, id) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(G_DB) == 1;
+	if (sqlite3_finalize(stmt) != SQLITE_OK) written = false;
+	if (Standalone_FinishWrite(written)) Standalone_ReplySuccess(w, NULL);
+	else Standalone_ReplyError(w, "delete page failed");
 }
 
 // ---- 前台站点路由 ----

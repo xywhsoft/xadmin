@@ -42,17 +42,48 @@ bool StaticPublisher_Configure(StaticPublisher* publisher, const xvalue* config)
 bool StaticPublisher_Start(StaticPublisher* publisher, sqlite3* db, XAdminPluginHandle handle, const char* xid)
 {
 	publisher->db = db;
-	return StaticArtifacts_Start(&publisher->artifacts, db, xid) && StaticRenderer_Start(&publisher->renderer, handle) &&
+	bool ok = StaticArtifacts_Start(&publisher->artifacts, db, xid) && StaticRenderer_Start(&publisher->renderer, handle) &&
 		StaticPublisher_Prepare(db, &publisher->rule, "SELECT path_pattern,template_name FROM static_rule WHERE id=?1 AND status=1") &&
 		StaticPublisher_Prepare(db, &publisher->automaticRules, "SELECT id FROM static_rule WHERE status=1 ORDER BY id LIMIT ?1") &&
 		StaticPublisher_Prepare(db, &publisher->task, "INSERT INTO static_task(rule_id,target_type,target_id,status,message,create_time,finish_time) "
 			"VALUES(?1,'content',?2,?3,?4,?5,?5)") &&
 		StaticPublisher_Prepare(db, &publisher->published,
 			"SELECT 1 FROM content_item WHERE id=?1 AND delete_time=0 AND is_draft=0 AND status>=?2");
+#ifdef XADMIN_CAP_CONTENT_ACCESS
+	return ok && StaticPublisher_Prepare(db, &publisher->accessContent,
+			"INSERT INTO static_access_refresh(artifact_id) SELECT id FROM static_artifact "
+			"WHERE target_type='content' AND target_id=?1 ON CONFLICT(artifact_id) DO UPDATE SET due=0")
+#ifdef XADMIN_CAP_CONTENT_CATEGORY
+		&& StaticPublisher_Prepare(db, &publisher->accessCategory,
+			"WITH RECURSIVE descendants(id) AS (SELECT ?1 UNION "
+			"SELECT c.id FROM content_category c JOIN descendants d ON d.id=c.parent_id WHERE c.delete_time=0) "
+			"INSERT INTO static_access_refresh(artifact_id) SELECT a.id FROM descendants d "
+			"JOIN content_item c ON c.category_id=d.id AND c.delete_time=0 JOIN static_artifact a ON a.target_id=c.id "
+			"WHERE a.target_type='content' ON CONFLICT(artifact_id) DO UPDATE SET due=0")
+#endif
+		&& StaticPublisher_Prepare(db, &publisher->accessNext,
+			"SELECT q.artifact_id,c.id,r.template_name FROM static_access_refresh q "
+			"LEFT JOIN static_artifact a ON a.id=q.artifact_id "
+			"LEFT JOIN content_item c ON c.id=a.target_id AND c.delete_time=0 AND c.is_draft=0 AND c.status>=?2 "
+			"LEFT JOIN static_rule r ON r.id=a.rule_id WHERE q.due<=?1 ORDER BY q.due,q.artifact_id LIMIT 1")
+		&& StaticPublisher_Prepare(db, &publisher->accessDone, "DELETE FROM static_access_refresh WHERE artifact_id=?1")
+		&& StaticPublisher_Prepare(db, &publisher->accessRetry, "UPDATE static_access_refresh SET due=?2 WHERE artifact_id=?1");
+#else
+	return ok;
+#endif
 }
 
 void StaticPublisher_Stop(StaticPublisher* publisher)
 {
+#ifdef XADMIN_CAP_CONTENT_ACCESS
+	sqlite3_finalize(publisher->accessNext);
+	sqlite3_finalize(publisher->accessDone);
+	sqlite3_finalize(publisher->accessRetry);
+	sqlite3_finalize(publisher->accessContent);
+#ifdef XADMIN_CAP_CONTENT_CATEGORY
+	sqlite3_finalize(publisher->accessCategory);
+#endif
+#endif
 	sqlite3_finalize(publisher->published);
 	sqlite3_finalize(publisher->task);
 	sqlite3_finalize(publisher->automaticRules);
@@ -61,6 +92,22 @@ void StaticPublisher_Stop(StaticPublisher* publisher)
 	StaticArtifacts_Stop(&publisher->artifacts);
 	xrtFree(publisher->options.outputDir);
 	memset(publisher, 0, sizeof(*publisher));
+}
+
+static bool StaticPublisher_Rebuild(StaticPublisher* publisher, int64 artifact, int64 target, const char* templateName)
+{
+	int status;
+	xvalue* item = Content_ReadPublicDetail(target, NULL, NULL, &status);
+	xstrbuf html = {0};
+	bool ok = (item || status == 404) && StaticRenderer_Render(&publisher->renderer, templateName, item, &html);
+	if (!ok && item && templateName && *templateName) {
+		xrtStrBufClear(&html);
+		ok = StaticRenderer_Render(&publisher->renderer, NULL, item, &html);
+	}
+	ok = ok && StaticArtifacts_Backfill(&publisher->artifacts, artifact, html.Data, html.Size, !item);
+	xrtStrBufFree(&html);
+	xrtValueRelease(item);
+	return ok;
 }
 
 bool StaticPublisher_Backfill(StaticPublisher* publisher)
@@ -89,25 +136,54 @@ bool StaticPublisher_Backfill(StaticPublisher* publisher)
 		}
 		Pack_Reset(next);
 		if (rc != SQLITE_ROW) { ok = rc == SQLITE_DONE; break; }
-		if (relative && Static_IsHtmlPath(relative)) {
-			int status;
-			xvalue* item = Content_ReadPublicDetail(target, NULL, NULL, &status);
-			xstrbuf html = {0};
-			bool built = (item || status == 404) && StaticRenderer_Render(&publisher->renderer, templateName, item, &html);
-			if (!built && item && templateName && *templateName) {
-				xrtStrBufClear(&html);
-				built = StaticRenderer_Render(&publisher->renderer, NULL, item, &html);
-			}
-			ok = built && StaticArtifacts_Backfill(&publisher->artifacts, cursor, html.Data, html.Size, !item);
-			xrtStrBufFree(&html);
-			xrtValueRelease(item);
-		}
+		if (relative && Static_IsHtmlPath(relative))
+			ok = StaticPublisher_Rebuild(publisher, cursor, target, templateName);
 		xrtFree(relative);
 		xrtFree(templateName);
 	}
 	sqlite3_finalize(next);
 	return ok;
 }
+
+#ifdef XADMIN_CAP_CONTENT_ACCESS
+bool StaticPublisher_QueueAccess(StaticPublisher* publisher, int64 target)
+{
+	sqlite3_stmt* stmt = publisher->accessContent;
+	if (!target) return true;
+#ifdef XADMIN_CAP_CONTENT_CATEGORY
+	if (target < 0) stmt = publisher->accessCategory;
+#else
+	if (target < 0) return true;
+#endif
+	return Pack_Done(stmt, Pack_BindInt(stmt, 1, target < 0 ? -target : target));
+}
+
+void StaticPublisher_RefreshAccess(StaticPublisher* publisher, int64 now)
+{
+	/* This callback shares the scheduler; cap time between artifacts as well as count. */
+	XAdminDeadline budget = XAdmin_DeadlineAfterMs(25);
+	for (int i = 0; i < 8 && (i == 0 || !XAdmin_DeadlineExpired(budget)); i++) {
+		sqlite3_stmt* next = publisher->accessNext;
+		int rc = Pack_BindInt(next, 1, now) && Pack_BindInt(next, 2, Content_PublicStatus()) ?
+			sqlite3_step(next) : SQLITE_ERROR;
+		if (rc != SQLITE_ROW) { Pack_Reset(next); return; }
+		int64 artifact = sqlite3_column_int64(next, 0);
+		int64 target = sqlite3_column_int64(next, 1);
+		const char* name = (const char*)sqlite3_column_text(next, 2);
+		char* templateName = name ? xrtStrDup(name) : NULL;
+		bool ok = !name || templateName != NULL;
+		Pack_Reset(next);
+		if (ok && Pack_Exec(publisher->db, "BEGIN IMMEDIATE")) {
+			ok = (!target || StaticPublisher_Rebuild(publisher, artifact, target, templateName)) &&
+				Pack_Done(publisher->accessDone, Pack_BindInt(publisher->accessDone, 1, artifact));
+			ok = Pack_Commit(publisher->db, ok);
+		} else ok = false;
+		xrtFree(templateName);
+		if (!ok && !Pack_Done(publisher->accessRetry, Pack_BindInt(publisher->accessRetry, 1, artifact) &&
+			Pack_BindInt(publisher->accessRetry, 2, now + 30000000))) return;
+	}
+}
+#endif
 
 static bool StaticPublisher_Rule(StaticPublisher* publisher, int64 id, char** pattern, char** templateName)
 {

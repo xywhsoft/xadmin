@@ -3,6 +3,10 @@
 
 #include "content_pack.h"
 
+#ifdef XADMIN_CAP_CONTENT_ACCESS
+bool StaticPack_QueueAccess(sqlite3* db, int64 target);
+#endif
+
 bool StaticPack_Configure(const xvalue* config);
 bool StaticPack_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid);
 void StaticPack_Ready(void);

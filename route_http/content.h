@@ -8,6 +8,7 @@ static void Content_SendData(XS_ResponseObject objResp, bool result, const char*
 	if (message) ValueSetText(ret, "message", message);
 	if (data) ValueSetOwn(ret, "data", data);
 	PluginRoute_SendJson(objResp, ret);
+	xrtValueRelease(ret);
 }
 
 static xvalue* Content_ReadBodyJson(XS_RequestObject objReq)

@@ -52,11 +52,12 @@ static bool PluginHost_Reload(const char* sXid);
 typedef struct PluginPeriodicTask {
 	XAdminPeriodicTaskProc proc;
 	int64 interval, next;
+	bool isolated;
 } PluginPeriodicTask;
 
 typedef struct PluginInstance {
 	char xid[PLUGIN_NAME_MAX];
-	char rootPath[PLUGIN_PATH_MAX];   /* AppPath/plugin/<xid> */
+	char rootPath[PLUGIN_PATH_MAX];   /* package root of the loaded image */
 	char dataPath[PLUGIN_PATH_MAX];   /* AppPath/plugin_data/<xid> */
 	char dbPath[PLUGIN_PATH_MAX];     /* AppPath/db/plugin/<xid>/plugin.db */
 	char pageDir[32];                 /* manifest resources.page，缺省 page */
@@ -71,19 +72,24 @@ typedef struct PluginInstance {
 	void (*setGlobal)(int idx, void* ptr);
 	sqlite3_int64 genRowId;
 	int generation;
+	int contentImage;
 	int activeLeases; /* 未归还的服务租借数：>0 时代际停用不得销毁代码镜像 */
-	int activeIo; /* unlocked outbound calls; disable/reload must reject while nonzero */
+	int activeIo; /* callbacks or gate waiters pinning this generation outside the request lock */
 	bool started;
 	bool stopping; /* unlocked channel join: reject concurrent restart/unload */
 	str routePaths[PLUGIN_ROUTES_MAX]; /* RouteInfo.Path 指针的所有权在实例 */
 	size_t routeCount;
 	PluginPeriodicTask periodic[PLUGIN_PERIODIC_TASKS_MAX];
 	size_t periodicCount;
+	xmutex* periodicGate;
+	int periodicPins;
+	bool periodicPaused;
 	XAdminStaticResponder staticResponder;
 	XAdminHostContext hostContext;     /* 聚合宿主上下文（注入槽位 7；实例存续期有效） */
 } PluginInstance;
 
 static XAdminHostContext G_PluginHostContextTemplate; /* 宿主公共段，业务启动时填充一次 */
+static xcond* G_PluginPeriodicIdle;
 
 static PluginInstance G_Plugins[PLUGIN_MAX];
 static size_t G_PluginCount;
@@ -235,6 +241,7 @@ static bool Plugin_XidValid(const char* sXid)
 
 /* ==================== 插件资源体系（v1 ps_resource 对齐） ==================== */
 
+static bool PluginContent_IsManaged(const xvalue* manifest);
 static PluginInstance* Plugin_Caller(void); /* 定义在本文件后段（注册归属判定） */
 
 #define PLUGIN_STATIC_PREFIX "/plugin-static/"
@@ -365,6 +372,26 @@ static bool Plugin_StaticCanonicalSegments(const char* path)
 	return false;
 }
 
+/* Pin the running generation while waiting for its private state. Callers
+ * enter and leave with G_RequestLock held so host SDK state stays serialized. */
+static void Plugin_LockPeriodicGate(PluginInstance* inst)
+{
+	inst->activeIo++;
+	inst->periodicPins++;
+	if (xrtMutexTryLock(inst->periodicGate)) return;
+	xrtMutexUnlock(G_RequestLock);
+	xrtMutexLock(inst->periodicGate);
+	xrtMutexLock(G_RequestLock);
+}
+
+static void Plugin_UnlockPeriodicGate(PluginInstance* inst)
+{
+	xrtMutexUnlock(inst->periodicGate);
+	inst->activeIo--;
+	inst->periodicPins--;
+	if (inst->periodicPaused) xrtCondBroadcast(G_PluginPeriodicIdle);
+}
+
 /* /plugin-static/<xid>/<相对路径> 静态文件服务：仅 GET/HEAD，仅已启动插件，
  * MIME 白名单，sourcemap 门控，16MB 上限；前缀命中后一律自行应答。 */
 static bool Plugin_TryServeStatic(const char* sPath, XAdminRequest* req)
@@ -398,7 +425,10 @@ static bool Plugin_TryServeStatic(const char* sPath, XAdminRequest* req)
 			Plugin_ReplyStatic404(req);
 			return true;
 		}
-		if (inst->staticResponder(sRelPath, req, req)) return true;
+		if (inst->periodicGate) Plugin_LockPeriodicGate(inst);
+		bool handled = inst->staticResponder(sRelPath, req, req);
+		if (inst->periodicGate) Plugin_UnlockPeriodicGate(inst);
+		if (handled) return true;
 	}
 	char* directory = xrtPathJoin(inst->rootPath, inst->staticDir);
 	sFilePath = directory ? xrtPathJoin(directory, sRelPath) : NULL;
@@ -436,20 +466,22 @@ static PluginInstance* Plugin_ResourceResolve(XAdminPluginHandle plugin_handle)
 int XAdmin_LoadPluginPage(XAdminPluginHandle plugin_handle, XS_ResponseObject objResp, int iCode, const char* sHeader, const char* sPage)
 {
 	PluginInstance* inst = Plugin_ResourceResolve(plugin_handle);
-	char* sFilePath; size_t iSize = 0; bytes pData;
+	size_t iSize = 0;
 	if (!inst || !objResp || !sPage) return 0;
 	if (!Plugin_ResourceIsSafeRelativePath(sPage)) {
 		Plugin_ReplyStatic404(objResp);
 		return 1;
 	}
-	sFilePath = xrtPathJoin(xrtPathJoin(inst->rootPath, inst->pageDir), sPage);
-	if (!sFilePath || !(pData = xrtFileReadAll(sFilePath, &iSize)) || iSize > PLUGIN_STATIC_MAX_FILE_SIZE) {
-		xrtFree(pData); xrtFree(sFilePath);
+	xstrview parts[] = {xrtStrView(inst->rootPath), xrtStrView(inst->pageDir), xrtStrView(sPage)};
+	char* path = xrtPathBuild(parts, 3, XPATH_NATIVE);
+	bytes data = path ? xrtFileReadAllLimit(path, PLUGIN_STATIC_MAX_FILE_SIZE, &iSize) : NULL;
+	xrtFree(path);
+	if (!data) {
 		Plugin_ReplyStatic404(objResp);
 		return 1;
 	}
-	xsHttpReplyAuto(objResp, iCode, sHeader ? sHeader : HTTP_CT_HTML, pData, iSize);
-	xrtFree(pData); xrtFree(sFilePath);
+	xsHttpReplyAuto(objResp, iCode, sHeader ? sHeader : HTTP_CT_HTML, data, iSize);
+	xrtFree(data);
 	return 1;
 }
 
@@ -579,7 +611,17 @@ char* XAdmin_PluginResourcePath(XAdminPluginHandle plugin_handle, const char* sR
 	PluginInstance* inst = Plugin_ResourceResolve(plugin_handle);
 	if (!inst || !Plugin_ResourceIsSafeRelativePath(sResourceDir) || !Plugin_ResourceIsSafeRelativePath(sRelPath))
 		return NULL;
-	return xrtPathJoin(xrtPathJoin(inst->rootPath, sResourceDir), sRelPath);
+	char* directory = xrtPathJoin(inst->rootPath, sResourceDir);
+	char* path = directory ? xrtPathJoin(directory, sRelPath) : NULL;
+	xrtFree(directory);
+	return path;
+}
+
+char* XAdmin_ContentLegacyStaticPath(XAdminPluginHandle handle, const char* path)
+{
+	PluginInstance* inst = Plugin_ResourceResolve(handle);
+	return inst && PluginContent_IsManaged(inst->manifest) && Plugin_ResourceIsSafeRelativePath(path) ?
+		xrtFormat("%s/plugin/%s/%s/%s", AppPath, inst->xid, inst->staticDir, path) : NULL;
 }
 
 /* ---- configSchema 校验器（v1 PS_ManagerValidateConfigSchemaValue 子集：
@@ -730,12 +772,10 @@ static sqlite3_int64 Plugin_LastRow(void)
 static void Plugin_ConvertLegacyPaths(void)
 {
 	sqlite3_stmt* stmt = NULL;
-	if (sqlite3_prepare_v2(G_DB, "SELECT package_id, xid FROM plugin_package;", -1, &stmt, NULL) != SQLITE_OK)
+	if (sqlite3_prepare_v2(G_DB, "SELECT xid FROM plugin_package;", -1, &stmt, NULL) != SQLITE_OK)
 		return;
 	while (sqlite3_step(stmt) == SQLITE_ROW) {
-		const char* sPkg = (const char*)sqlite3_column_text(stmt, 0);
-		const char* sXid = (const char*)sqlite3_column_text(stmt, 1);
-		sqlite3_stmt* up = NULL;
+		const char* sXid = (const char*)sqlite3_column_text(stmt, 0);
 		char* sRoot = xrtPathJoin(AppPath, "plugin");
 		char* sInstall = xrtPathJoin(sRoot, sXid);
 		char* sDataRoot = xrtPathJoin(AppPath, "plugin_data");
@@ -745,7 +785,6 @@ static void Plugin_ConvertLegacyPaths(void)
 		char* sDbDir = xrtPathJoin(sDbRoot2, sXid);
 		char* sDb = xrtPathJoin(sDbDir, "plugin.db");
 		char* sSql;
-		(void)sPkg;
 		sSql = xrtFormat(
 			"UPDATE plugin_package SET install_path='%s' WHERE xid='%s' AND install_path != '%s';"
 			"UPDATE plugin_runtime SET data_path='%s', private_db_path='%s' WHERE xid='%s' AND (data_path != '%s' OR private_db_path != '%s');",
@@ -753,7 +792,6 @@ static void Plugin_ConvertLegacyPaths(void)
 		if (sSql) Plugin_Exec(sSql);
 		xrtFree(sSql); xrtFree(sDb); xrtFree(sDbDir); xrtFree(sDbRoot2); xrtFree(sDbRoot);
 		xrtFree(sData); xrtFree(sDataRoot); xrtFree(sInstall); xrtFree(sRoot);
-		(void)up;
 	}
 	sqlite3_finalize(stmt);
 }
@@ -804,12 +842,48 @@ static void Plugin_ReloadPermissionCaches(void)
 	Auth_UpdateURIS();
 }
 
+/* A successor can reuse a resource row while this XS host is draining.
+ * Check the newer generation's ledger in the same write as removal. */
+static bool Plugin_RemoveOwnedRow(PluginInstance* inst, const char* type, const char* ref)
+{
+	static const struct { const char* type; const char* table; } tables[] = {
+		{"menu", "menu"}, {"admin_auth", "auth"}, {"member_auth", "memberAuth"},
+		{"admin_auth_group", "authGroup"}, {"member_auth_group", "memberAuthGroup"},
+		{"admin_uri_auth", "uris"}, {"member_uri_auth", "uris"}
+	};
+	const char* table = NULL;
+	for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); i++)
+		if (!strcmp(type, tables[i].type)) { table = tables[i].table; break; }
+	if (!table) return true;
+	bool uri = !strcmp(table, "uris");
+	char* sql = xrtFormat("%s \"%s\" %s WHERE id=CAST(?1 AS INTEGER) AND plugin_xid=?2 "
+		"AND NOT EXISTS(SELECT 1 FROM plugin_resource WHERE xid=?2 AND generation>?3 "
+		"AND (resource_type=?4 OR (%d AND resource_type IN('admin_uri_auth','member_uri_auth'))) "
+		"AND resource_ref=?1 AND status='active')", uri ? "DELETE FROM" : "UPDATE", table,
+		uri ? "" : "SET isDelete=1, updateTime=?5", uri ? 1 : 0);
+	sqlite3_stmt* stmt = NULL;
+	bool ok = sql && sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK;
+	xrtFree(sql);
+	if (ok) {
+		Plugin_BindText(stmt, 1, ref);
+		Plugin_BindText(stmt, 2, inst->xid);
+		sqlite3_bind_int(stmt, 3, inst->generation);
+		Plugin_BindText(stmt, 4, type);
+		if (!uri) sqlite3_bind_int64(stmt, 5, XAdmin_UnixNowUs());
+		ok = sqlite3_step(stmt) == SQLITE_DONE;
+	}
+	sqlite3_finalize(stmt);
+	return ok;
+}
+
 /* 停止时按台账回收全部资源（v1 destroy_policy 语义）。 */
 static void Plugin_CleanupResources(PluginInstance* inst)
 {
 	sqlite3_stmt* stmt = NULL;
 	bool bReload = false;
 	inst->periodicCount = 0;
+	if (inst->periodicGate) xrtMutexDestroy(inst->periodicGate);
+	inst->periodicGate = NULL;
 	inst->staticResponder = NULL;
 	if (sqlite3_prepare_v2(G_DB,
 		"SELECT resource_type, resource_ref FROM plugin_resource "
@@ -822,18 +896,9 @@ static void Plugin_CleanupResources(PluginInstance* inst)
 		const char* sRef = (const char*)sqlite3_column_text(stmt, 1);
 		if (!strcmp(sType, "route")) {
 			xrtMapRemove(G_StaticRouteTableHTTP, KeyView(sRef));
-		} else if (!strcmp(sType, "menu")) {
-			Plugin_Exec(xrtFormat("UPDATE menu SET isDelete=1, updateTime=%lld WHERE id=%s;", XAdmin_UnixNowUs(), sRef));
-		} else if (!strcmp(sType, "admin_auth")) {
-			Plugin_Exec(xrtFormat("UPDATE auth SET isDelete=1, updateTime=%lld WHERE id=%s;", XAdmin_UnixNowUs(), sRef));
-		} else if (!strcmp(sType, "admin_auth_group")) {
-			Plugin_Exec(xrtFormat("UPDATE authGroup SET isDelete=1, updateTime=%lld WHERE id=%s;", XAdmin_UnixNowUs(), sRef));
-		} else if (!strcmp(sType, "member_auth")) {
-			Plugin_Exec(xrtFormat("UPDATE memberAuth SET isDelete=1, updateTime=%lld WHERE id=%s;", XAdmin_UnixNowUs(), sRef));
-		} else if (!strcmp(sType, "member_auth_group")) {
-			Plugin_Exec(xrtFormat("UPDATE memberAuthGroup SET isDelete=1, updateTime=%lld WHERE id=%s;", XAdmin_UnixNowUs(), sRef));
-		} else if (!strcmp(sType, "admin_uri_auth") || !strcmp(sType, "member_uri_auth")) {
-			Plugin_Exec(xrtFormat("DELETE FROM uris WHERE id=%s;", sRef));
+		} else if (!Plugin_RemoveOwnedRow(inst, sType, sRef)) {
+			printf("[plugin][error] could not retire resource for %s\n", inst->xid);
+			continue;
 		}
 		Plugin_LedgerRemove(inst->xid, inst->generation, sType, sRef);
 		bReload = true;
@@ -852,7 +917,8 @@ static void Plugin_CleanupResources(PluginInstance* inst)
 			if (G_PluginServices[i].used && !strcmp(G_Plugins[G_PluginServices[i].pluginIdx].xid, inst->xid))
 				G_PluginServices[i].used = false;
 	}
-	if (bReload) Plugin_ReloadPermissionCaches();
+	/* A retiring host must not reconcile its old route map against the new host's DB. */
+	if (bReload && !G_PluginChannelsStopping) Plugin_ReloadPermissionCaches();
 }
 
 /* ==================== ABI：路由/菜单/权限/URI ==================== */
@@ -953,10 +1019,10 @@ int XAdmin_UnregisterRoute(XAdminRouteToken token)
 			if (inst->routePaths[j] == route->Path) {
 				const char* sPath = inst->routePaths[j];
 				xrtMapRemove(G_StaticRouteTableHTTP, KeyView(sPath));
+				Plugin_LedgerRemove(inst->xid, inst->generation, "route", sPath);
 				xrtFree((void*)sPath);
 				memmove(&inst->routePaths[j], &inst->routePaths[j + 1], (inst->routeCount - j - 1) * sizeof(str));
 				inst->routeCount--;
-				Plugin_LedgerRemove(inst->xid, inst->generation, "route", sPath);
 				return 0;
 			}
 		}
@@ -1465,15 +1531,26 @@ int XAdmin_EmitEvent(XAdminPluginHandle plugin_handle, const char* event_name, v
 	return 0;
 }
 
-int XAdmin_RegisterPeriodicTask(XAdminPluginHandle handle, uint32 seconds, XAdminPeriodicTaskProc proc)
+static int Plugin_RegisterPeriodic(XAdminPluginHandle handle, uint32 seconds, XAdminPeriodicTaskProc proc, bool isolated)
 {
 	PluginInstance* inst = Plugin_Caller();
 	if (!inst || inst != handle || !inst->started || !proc || !seconds || seconds > 86400 ||
 		inst->periodicCount >= PLUGIN_PERIODIC_TASKS_MAX) return -1;
 	for (size_t i = 0; i < inst->periodicCount; i++) if (inst->periodic[i].proc == proc) return -1;
 	int64 interval = (int64)seconds * 1000000;
-	inst->periodic[inst->periodicCount++] = (PluginPeriodicTask){proc, interval, XAdmin_UnixNowUs() + interval};
+	if (isolated && !inst->periodicGate && !(inst->periodicGate = xrtMutexCreate())) return -1;
+	inst->periodic[inst->periodicCount++] = (PluginPeriodicTask){proc, interval, XAdmin_UnixNowUs() + interval, isolated};
 	return 0;
+}
+
+int XAdmin_RegisterPeriodicTask(XAdminPluginHandle handle, uint32 seconds, XAdminPeriodicTaskProc proc)
+{
+	return Plugin_RegisterPeriodic(handle, seconds, proc, false);
+}
+
+int XAdmin_RegisterIsolatedPeriodicTask(XAdminPluginHandle handle, uint32 seconds, XAdminPeriodicTaskProc proc)
+{
+	return Plugin_RegisterPeriodic(handle, seconds, proc, true);
 }
 
 static void Plugin_RunPeriodicTasks(int64 now)
@@ -1481,14 +1558,19 @@ static void Plugin_RunPeriodicTasks(int64 now)
 	xrtMutexLock(G_RequestLock);
 	for (size_t i = 0; i < G_PluginCount; i++) {
 		PluginInstance* inst = &G_Plugins[i];
-		if (!inst->started || inst->stopping) continue;
+		if (!inst->started || inst->stopping || inst->periodicPaused) continue;
 		for (size_t j = 0; j < inst->periodicCount; j++) {
 			PluginPeriodicTask* task = &inst->periodic[j];
-			if (task->next > now) continue;
+			if (task->next > now || (inst->periodicGate && !xrtMutexTryLock(inst->periodicGate))) continue;
 			task->next = now + task->interval;
 			inst->activeIo++;
+			if (inst->periodicGate) inst->periodicPins++;
+			if (task->isolated) xrtMutexUnlock(G_RequestLock);
 			task->proc(now);
-			inst->activeIo--;
+			if (task->isolated) xrtMutexLock(G_RequestLock);
+			if (inst->periodicGate) Plugin_UnlockPeriodicGate(inst);
+			else inst->activeIo--;
+			if (inst->periodicPaused) break;
 		}
 	}
 	xrtMutexUnlock(G_RequestLock);
@@ -1857,32 +1939,56 @@ static xvalue* Plugin_LoadFlatJson(const char* sPath)
 	return tbl;
 }
 
-static xvalue* Plugin_LoadConfig(PluginInstance* inst)
+static char* Plugin_ConfigPath(const PluginInstance* inst, bool createParent)
+{
+	char* dir = xrtPathJoin(OptionPath, "plugin");
+	char* name = xrtFormat("%s.json", inst->xid);
+	char* path = dir && name && (!createParent || xrtDirCreateAll(dir)) ? xrtPathJoin(dir, name) : NULL;
+	xrtFree(name); xrtFree(dir);
+	return path;
+}
+
+static xvalue* Plugin_MergeConfig(PluginInstance* inst, const xvalue* over)
 {
 	xvalue* cfg = NULL;
 	char* sDefaults = xrtPathJoin(inst->rootPath, "config.defaults.json");
-	char* sOptions = xrtPathJoin(OptionPath, xrtFormat("plugin/%s.json", inst->xid));
-	xvalue* over;
 	if (sDefaults) {
 		cfg = Plugin_LoadFlatJson(sDefaults);
 		xrtFree(sDefaults);
 	}
 	if (!cfg) cfg = ValueObject();
-	over = sOptions ? Plugin_LoadFlatJson(sOptions) : NULL;
-	if (over) {
+	if (cfg && over) {
 		xvalueiter it = {0};
 		xvaluekey key;
 		xvalue* val;
 		if (xrtValueIterBegin(over, &it)) {
-			while ((val = xrtValueIterNext(&it, &key))) {
-				ValueSetOwn(cfg, key.String.Data, xrtValueDeepClone(val));
+			bool ok = true;
+			while (ok && (val = xrtValueIterNext(&it, &key))) {
+				xvalue* copy = xrtValueDeepClone(val);
+				ok = copy && xrtValueObjectSetNew(cfg, key.String, copy);
 			}
 			xrtValueIterEnd(&it);
-		}
-		xrtValueRelease(over);
+			if (!ok) { xrtValueRelease(cfg); return NULL; }
+		} else { xrtValueRelease(cfg); return NULL; }
 	}
-	if (sOptions) xrtFree(sOptions);
 	return cfg;
+}
+
+static xvalue* Plugin_LoadConfig(PluginInstance* inst)
+{
+	char* path = Plugin_ConfigPath(inst, false);
+	xvalue* over = path ? Plugin_LoadFlatJson(path) : NULL;
+	xvalue* cfg = Plugin_MergeConfig(inst, over);
+	xrtValueRelease(over);
+	xrtFree(path);
+	return cfg;
+}
+
+static void Plugin_SetLiveConfig(PluginInstance* inst, xvalue* config)
+{
+	inst->config = config;
+	inst->hostContext.option_table = config;
+	inst->setGlobal(XADMIN_GLOBAL_OPTION_TABLE, config);
 }
 
 /* TCC 诊断多段聚合（v1 PS_TCCGenerationErrorHandler 语义）：日志 + 错误缓冲。 */
@@ -1894,17 +2000,17 @@ static void Plugin_AppendError(char* sError, size_t iErrorSize, const char* msg)
 	if (used < iErrorSize) snprintf(sError + used, iErrorSize - used, "%s", msg);
 }
 
+typedef struct PluginCompileDiagnostics {
+	char* text;
+	size_t capacity;
+} PluginCompileDiagnostics;
+
 static void Plugin_TccErrorProc(void* opaque, const char* msg)
 {
-	char* buf = (char*)opaque;
-	size_t used;
-	if (!msg || !msg[0]) return;
+	const PluginCompileDiagnostics* diagnostics = opaque;
+	if (!msg || !*msg) return;
 	printf("        [tcc] %s\n", msg);
-	if (!buf) return;
-	used = strlen(buf);
-	if (used + 2 > 2048) return; /* v1 同口径：2048 截断 */
-	if (used) { buf[used++] = '\n'; buf[used] = '\0'; }
-	snprintf(buf + used, 2048 - used + 1, "%s", msg);
+	if (diagnostics) Plugin_AppendError(diagnostics->text, diagnostics->capacity, msg);
 }
 
 static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize)
@@ -1919,7 +2025,8 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 		snprintf(sError, iErrorSize, "tcc create failed");
 		return false;
 	}
-	tcc_set_error_func(tcc, sError, Plugin_TccErrorProc);
+	PluginCompileDiagnostics diagnostics = {sError, iErrorSize};
+	tcc_set_error_func(tcc, &diagnostics, Plugin_TccErrorProc);
 	tcc_add_include_path(tcc, inst->rootPath);
 	if (sSdk) {
 		tcc_add_include_path(tcc, sSdk);
@@ -2047,6 +2154,7 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 			{"XAdmin_UnlistenEvent", (const void*)XAdmin_UnlistenEvent},
 			{"XAdmin_EmitEvent", (const void*)XAdmin_EmitEvent},
 			{"XAdmin_RegisterPeriodicTask", (const void*)XAdmin_RegisterPeriodicTask},
+			{"XAdmin_RegisterIsolatedPeriodicTask", (const void*)XAdmin_RegisterIsolatedPeriodicTask},
 			{"XAdmin_RegisterStaticResponder", (const void*)XAdmin_RegisterStaticResponder},
 			{"XAdmin_ReplyStaticFile", (const void*)XAdmin_ReplyStaticFile},
 			{"XAdmin_RegisterHook", (const void*)XAdmin_RegisterHook},
@@ -2065,6 +2173,7 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 			{"XAdmin_PluginOptionLoad", (const void*)XAdmin_PluginOptionLoad},
 			{"XAdmin_PluginOptionSave", (const void*)XAdmin_PluginOptionSave},
 			{"XAdmin_PluginResourcePath", (const void*)XAdmin_PluginResourcePath},
+			{"XAdmin_ContentLegacyStaticPath", (const void*)XAdmin_ContentLegacyStaticPath},
 		};
 		size_t i;
 		for (i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++)
@@ -2117,6 +2226,7 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 	bOk = true;
 failed:
 	if (!bOk) xsDestroyTCC(tcc);
+	else tcc_set_error_func(tcc, NULL, Plugin_TccErrorProc);
 	return bOk;
 }
 
@@ -2154,6 +2264,7 @@ static void Plugin_RecordCompileFailure(PluginInstance* inst, const char* sError
 }
 
 static bool Content_ApplyPluginRevision(PluginInstance* inst);
+#include "plugin_content_activation.h"
 
 static void Plugin_RemoveRoutes(PluginInstance* inst)
 {
@@ -2177,10 +2288,11 @@ static void Plugin_RemoveRoutes(PluginInstance* inst)
 
 static bool Plugin_RecordActive(PluginInstance* inst)
 {
+	if (inst->contentImage && !sqlite3_get_autocommit(G_DB)) return false;
 	if (!DB_BeginWrite()) return false;
 	sqlite3_stmt* stmt = NULL;
 	bool ok = sqlite3_prepare_v2(G_DB,
-		"UPDATE plugin_runtime SET status='running',enabled=1,active_generation=?,update_time=? WHERE xid=?",
+		"UPDATE plugin_runtime SET status='running',enabled=1,active_generation=?1,update_time=?2 WHERE xid=?3 AND active_generation<=?1",
 		-1, &stmt, NULL) == SQLITE_OK;
 	if (ok) {
 		sqlite3_bind_int(stmt, 1, inst->generation);
@@ -2189,14 +2301,14 @@ static bool Plugin_RecordActive(PluginInstance* inst)
 		ok = DB_Write(stmt, true);
 	}
 	sqlite3_finalize(stmt);
-	return DB_EndWrite(ok && Content_ApplyPluginRevision(inst));
+	return DB_EndWrite(ok && Content_ApplyPluginRevision(inst) && PluginContent_Approve(inst));
 }
 
 static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sError, size_t iErrorSize)
 {
 	void* handle = inst;
 	sqlite3_stmt* stmt = NULL;
-	int gen = Plugin_NextGeneration(inst->xid);
+	int gen = 0;
 
 	xrtDirCreateAll(inst->dataPath);
 	char* sDbDir = xrtPathParent(inst->dbPath);
@@ -2205,21 +2317,23 @@ static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sEr
 	if (!inst->config) inst->config = ValueObject();
 	inst->activeLeases = 0;
 
-	inst->generation = gen;
 	inst->genRowId = 0;
 	if (sqlite3_prepare_v2(G_DB,
 		"INSERT INTO plugin_generation (instance_id, generation, package_version, state, compile_hash, load_time, start_time, stop_time, health_status, error_message, xid) "
-		"VALUES (NULL, ?, ?, 'active', ?, ?, ?, NULL, '', '', ?);", -1, &stmt, NULL) == SQLITE_OK) {
-		char* sVersion = ValueText(inst->manifest, "version");
-		sqlite3_bind_int(stmt, 1, gen);
-		Plugin_BindText(stmt, 2, sVersion ? sVersion : "");
-		Plugin_BindText(stmt, 3, xrtFormat("%s:%d", sVersion ? sVersion : "", gen));
-		sqlite3_bind_int64(stmt, 4, XAdmin_UnixNowUs());
-		sqlite3_bind_int64(stmt, 5, XAdmin_UnixNowUs());
-		Plugin_BindText(stmt, 6, inst->xid);
-		if (sqlite3_step(stmt) == SQLITE_DONE) inst->genRowId = Plugin_LastRow();
+		"SELECT NULL, next, ?1, 'active', ?1 || ':' || next, ?2, ?2, NULL, '', '', ?3 "
+		"FROM (SELECT COALESCE(MAX(generation),0)+1 AS next FROM plugin_generation WHERE xid=?3) "
+		"WHERE next<=2147483647 RETURNING id,generation", -1, &stmt, NULL) == SQLITE_OK) {
+		Plugin_BindText(stmt, 1, ValueText(inst->manifest, "version"));
+		sqlite3_bind_int64(stmt, 2, XAdmin_UnixNowUs());
+		Plugin_BindText(stmt, 3, inst->xid);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			int64 id = sqlite3_column_int64(stmt, 0);
+			gen = sqlite3_column_int(stmt, 1);
+			if (sqlite3_step(stmt) == SQLITE_DONE) inst->genRowId = id;
+		}
 		sqlite3_finalize(stmt);
 	}
+	inst->generation = gen;
 	if (!inst->genRowId) {
 		snprintf(sError, iErrorSize, "could not register plugin generation");
 		xsDestroyTCC(inst->tcc);
@@ -2230,6 +2344,10 @@ static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sEr
 	}
 
 	/* 生命周期：OnLoad → 全局注入 → 首次 OnInstall → OnConfigChanged → OnStart */
+	if (!PluginContent_Begin(inst)) {
+		snprintf(sError, iErrorSize, "could not protect private database for activation");
+		goto rollback;
+	}
 	inst->started = true; /* 注册函数在此之前须可用 */
 	G_PluginRegIdx = (int)(inst - G_Plugins);
 	if (inst->desc->OnLoad && inst->desc->OnLoad(&handle) != 0) {
@@ -2279,16 +2397,22 @@ static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sEr
 		snprintf(sError, iErrorSize, "could not record active plugin generation");
 		goto rollback;
 	}
+	if (inst->contentImage) {
+		PluginContent_Discard(inst->xid, inst->contentImage, false);
+		void (*activated)(void) = (void (*)(void))tcc_get_symbol(inst->tcc, "XAdmin_ContentActivated");
+		if (activated) activated();
+	}
 	G_PluginRegIdx = -1;
 	printf("[plugin] started %s (generation %d)\n", inst->xid, gen);
 	return true;
 rollback:
 	G_PluginRegIdx = -1;
 	/* GR2 同 Plugin_Stop：回调前关门；GR4 路由兜底出表。 */
+	bool entered = inst->started;
 	inst->started = false;
-	if (inst->desc && inst->desc->OnStop) inst->desc->OnStop(handle);
+	if (entered && inst->desc && inst->desc->OnStop) inst->desc->OnStop(handle);
 	Plugin_CleanupResources(inst);
-	if (inst->desc && inst->desc->OnUnload) inst->desc->OnUnload(handle);
+	if (entered && inst->desc && inst->desc->OnUnload) inst->desc->OnUnload(handle);
 	Plugin_RemoveRoutes(inst);
 	inst->desc = NULL;
 	inst->setGlobal = NULL;
@@ -2306,11 +2430,21 @@ static bool Plugin_Start(PluginInstance* inst, char* error, size_t size)
 {
 	if (inst->started) return true;
 	if (inst->stopping) return false;
+	if (PluginContent_IsManaged(inst->manifest)) {
+		if (!PluginContent_Recover(inst) || (!inst->contentImage &&
+			(!PluginContent_CanBootstrap(inst) || !PluginContent_Snapshot(inst)))) {
+			snprintf(error, size, "approved content package or recovery database unavailable");
+			return false;
+		}
+	}
 	if (!Plugin_Compile(inst, error, size)) {
 		Plugin_RecordCompileFailure(inst, error);
 		return false;
 	}
-	return Plugin_StartCompiled(inst, NULL, error, size);
+	bool started = Plugin_StartCompiled(inst, NULL, error, size);
+	if (!started && inst->contentImage && !PluginContent_Recover(inst))
+		printf("[plugin][error] private database recovery pending for %s\n", inst->xid);
+	return started;
 }
 
 static void Plugin_StopInstance(PluginInstance* inst, bool keepImage)
@@ -2355,7 +2489,15 @@ static void Plugin_StopInstance(PluginInstance* inst, bool keepImage)
 	if (inst->genRowId)
 		Plugin_Exec(xrtFormat("UPDATE plugin_generation SET state='stopped', stop_time=%lld WHERE id=%lld;", XAdmin_UnixNowUs(), inst->genRowId));
 	inst->genRowId = 0;
-	Plugin_Exec(xrtFormat("UPDATE plugin_runtime SET status='disabled', active_generation=0, update_time=%lld WHERE xid='%s';", XAdmin_UnixNowUs(), inst->xid));
+	sqlite3_stmt* retired = NULL;
+	if (sqlite3_prepare_v2(G_DB, "UPDATE plugin_runtime SET status='disabled', active_generation=0, update_time=? "
+		"WHERE xid=? AND active_generation=?", -1, &retired, NULL) == SQLITE_OK) {
+		sqlite3_bind_int64(retired, 1, XAdmin_UnixNowUs());
+		Plugin_BindText(retired, 2, inst->xid);
+		sqlite3_bind_int(retired, 3, inst->generation);
+		sqlite3_step(retired);
+	}
+	sqlite3_finalize(retired);
 	printf("[plugin] stopped %s\n", inst->xid);
 	inst->stopping = false;
 }
@@ -2372,7 +2514,7 @@ static bool PluginHost_SetEnabled(const char* sXid, bool bEnable)
 	PluginInstance* inst = Plugin_Find(sXid);
 	char sError[2096] = {0};
 	if (!inst) return false;
-	if (inst->stopping) return false;
+	if (inst->stopping || inst->periodicPaused) return false;
 	if (G_PluginChannelCallbacks || G_PluginChannelsStopping) return false;
 	if (!bEnable && inst->activeIo) return false;
 	if (G_PluginRegIdx >= 0) return false; /* GR3：插件启动期间禁止换代操作（防重入） */
@@ -2392,32 +2534,65 @@ static bool PluginHost_SetEnabled(const char* sXid, bool bEnable)
 	return true;
 }
 
+/* The admin endpoint can wait for the periodic gate without holding the
+ * request lock. Pausing launches lets pinned requests finish on this image. */
+static bool Plugin_WaitPeriodicForReload(PluginInstance* inst)
+{
+	if (!inst || inst->periodicPaused) return false;
+	if (!inst->activeIo) return true;
+	if (!G_PluginPeriodicIdle || !inst->periodicGate || inst->activeIo != inst->periodicPins) return false;
+	inst->periodicPaused = true;
+	XAdminDeadline deadline = XAdmin_DeadlineAfterMs(5000);
+	int64 remaining;
+	while (inst->activeIo && inst->activeIo == inst->periodicPins &&
+		(remaining = XAdmin_DeadlineRemainingMs(deadline)) > 0)
+		xrtCondWaitFor(G_PluginPeriodicIdle, G_RequestLock, remaining);
+	inst->periodicPaused = false;
+	return !inst->activeIo;
+}
+
 static bool PluginHost_Reload(const char* sXid)
 {
 	PluginInstance* inst = Plugin_Find(sXid);
-	if (!inst || inst->stopping || inst->activeIo || inst->activeLeases) return false;
+	if (!inst || inst->stopping || inst->periodicPaused || inst->activeIo || inst->activeLeases) return false;
 	if (G_PluginChannelCallbacks || G_PluginChannelsStopping || G_PluginRegIdx >= 0) return false;
 
 	char error[2096] = {0};
-	char* path = xrtPathJoin(inst->rootPath, "plugin.json");
+	char* package = PluginContent_IsManaged(inst->manifest) ? xrtFormat("%s/plugin/%s", AppPath, inst->xid) :
+		xrtStrDup(inst->rootPath);
+	char* path = package ? xrtPathJoin(package, "plugin.json") : NULL;
 	xvalue* manifest = path ? Plugin_LoadFlatJson(path) : NULL;
 	xrtFree(path);
 	const char* manifestXid = ValueText(manifest, "xid");
-	if (!manifestXid || strcmp(manifestXid, sXid)) {
+	if (!manifestXid || strcmp(manifestXid, sXid) || !package ||
+		strlen(package) >= sizeof(inst->rootPath) ||
+		PluginContent_IsManaged(inst->manifest) != PluginContent_IsManaged(manifest)) {
 		xrtValueRelease(manifest);
+		xrtFree(package);
 		return false;
 	}
 	PluginInstance candidate = {0};
-	snprintf(candidate.xid, sizeof(candidate.xid), "%s", inst->xid);
-	snprintf(candidate.rootPath, sizeof(candidate.rootPath), "%s", inst->rootPath);
+	strcpy(candidate.xid, inst->xid);
+	strcpy(candidate.rootPath, package);
+	xrtFree(package);
 	candidate.manifest = manifest;
+	if (PluginContent_IsManaged(manifest) &&
+		((!inst->started && !PluginContent_Recover(inst)) || !PluginContent_SaveLegacyState(inst) ||
+		 !PluginContent_Snapshot(&candidate))) {
+		xrtValueRelease(manifest);
+		return false;
+	}
 	if (!Plugin_Compile(&candidate, error, sizeof(error))) {
 		Plugin_RecordCompileFailure(&candidate, error);
+		PluginContent_Discard(candidate.xid, candidate.contentImage, true);
 		printf("[plugin] reload compile failed %s: %s\n", sXid, error);
 		xrtValueRelease(manifest);
 		return false;
 	}
 
+	char previousRoot[PLUGIN_PATH_MAX];
+	strcpy(previousRoot, inst->rootPath);
+	int previousContentImage = inst->contentImage;
 	TCCState* previousImage = inst->tcc;
 	const XAdminPluginDescriptor* previousDescriptor = inst->desc;
 	void (*previousGlobals)(int, void*) = inst->setGlobal;
@@ -2425,6 +2600,8 @@ static bool PluginHost_Reload(const char* sXid)
 	xvalue* previousConfig = inst->started ? xrtValueRetain(inst->config) : NULL;
 	if (inst->started) Plugin_StopInstance(inst, true);
 	inst->manifest = manifest;
+	strcpy(inst->rootPath, candidate.rootPath);
+	inst->contentImage = candidate.contentImage;
 	inst->tcc = candidate.tcc;
 	inst->desc = candidate.desc;
 	inst->setGlobal = candidate.setGlobal;
@@ -2432,19 +2609,31 @@ static bool PluginHost_Reload(const char* sXid)
 		printf("[plugin] reload start failed %s: %s\n", sXid, error);
 		xrtValueRelease(manifest);
 		inst->manifest = previousManifest;
-		if (previousImage) {
+		strcpy(inst->rootPath, previousRoot);
+		inst->contentImage = previousContentImage;
+		bool recovered = !candidate.contentImage || PluginContent_Recover(inst);
+		if (candidate.contentImage && recovered) {
+			PluginContent_Discard(inst->xid, candidate.contentImage, false);
+			PluginContent_Discard(inst->xid, candidate.contentImage, true);
+		}
+		if (previousImage && recovered) {
 			inst->tcc = previousImage;
 			inst->desc = previousDescriptor;
 			inst->setGlobal = previousGlobals;
 			error[0] = 0;
 			if (!Plugin_StartCompiled(inst, previousConfig, error, sizeof(error)))
 				printf("[plugin][error] previous generation could not restart %s: %s\n", sXid, error);
+		} else {
+			if (previousImage) xsDestroyTCC(previousImage);
+			xrtValueRelease(previousConfig);
+			if (!recovered) printf("[plugin][error] private database recovery pending for %s\n", sXid);
 		}
 		return false;
 	}
 	xrtValueRelease(previousManifest);
 	xrtValueRelease(previousConfig);
 	if (previousImage) xsDestroyTCC(previousImage);
+	PluginContent_Discard(inst->xid, previousContentImage, true);
 	return true;
 }
 
@@ -2497,13 +2686,17 @@ static int Plugin_ScanProc(const char* sPath, size_t iSize, bool bDir, void* pPa
 		while (sName > sPath && sName[-1] != '/' && sName[-1] != '\\') sName--;
 		if (Plugin_XidValid(sName) && G_PluginCount < PLUGIN_MAX) {
 			char* sManifestPath = xrtPathJoin(sPath, "plugin.json");
-			xvalue* manifest = sManifestPath ? Plugin_LoadFlatJson(sManifestPath) : NULL;
+			int image = 0;
+			char root[PLUGIN_PATH_MAX];
+			xvalue* manifest = PluginContent_LoadApproved(sName, &image, root, sizeof(root));
+			if (!manifest && !image && sManifestPath) manifest = Plugin_LoadFlatJson(sManifestPath);
 			if (manifest) {
 				PluginInstance* inst = &G_Plugins[G_PluginCount++];
 				xvalue* tblBuild; xvalue* tblResources;
 				memset(inst, 0, sizeof(*inst));
 				snprintf(inst->xid, sizeof(inst->xid), "%s", sName);
-				snprintf(inst->rootPath, sizeof(inst->rootPath), "%s", sPath);
+				snprintf(inst->rootPath, sizeof(inst->rootPath), "%s", image ? root : sPath);
+				inst->contentImage = image;
 				snprintf(inst->dataPath, sizeof(inst->dataPath), "%s", xrtPathJoin(xrtPathJoin(AppPath, "plugin_data"), sName));
 				snprintf(inst->dbPath, sizeof(inst->dbPath), "%s", xrtPathJoin(xrtPathJoin(xrtPathJoin(AppPath, "db"), "plugin"), xrtFormat("%s/plugin.db", sName)));
 				inst->manifest = manifest;
@@ -2616,28 +2809,40 @@ static void Plugin_SyncDatabase(void)
 	}
 }
 
-static void PluginHost_Init(void)
+static bool PluginHost_Init(void)
 {
-	/* 状态重置（防陈旧穿透）：DB 的 status 是上一进程的持久字符串，本进程
-	 * 启动时尚无任何插件在运行——非 discovered 一律归位 disabled，随后自启动
-	 * 把成功者翻成 running、失败者翻成 error。否则上会话的 running 会在
-	 * 本轮启动失败时继续显示（实测：列表显示启用+running 而路由不存在）。 */
-	Plugin_Exec("UPDATE plugin_runtime SET status='disabled' WHERE status NOT IN ('discovered','disabled');");
 	char* sPluginRoot;
 	printf("        PluginHost_Init \n");
+	G_PluginPeriodicIdle = xrtCondCreate();
 	memset(G_PluginEvents, 0, sizeof(G_PluginEvents));
 	memset(G_PluginHooks, 0, sizeof(G_PluginHooks));
 	memset(G_PluginServices, 0, sizeof(G_PluginServices));
 
-	/* 两代共同清理：上次运行的 active 代际在本次启动前全部视为 stopped。 */
-	Plugin_Exec(xrtFormat("UPDATE plugin_generation SET state='stopped', stop_time=%lld WHERE state='active';", XAdmin_UnixNowUs()));
-
+	if (!G_PluginPeriodicIdle || !Plugin_Exec("CREATE TABLE IF NOT EXISTS plugin_content_activation("
+		"xid TEXT PRIMARY KEY,approved INTEGER NOT NULL,pending INTEGER NOT NULL);")) return false;
 	Plugin_ConvertLegacyPaths();
 	sPluginRoot = xrtPathJoin(AppPath, "plugin");
 	if (sPluginRoot && xrtDirExists(sPluginRoot))
 		DirScan(sPluginRoot, false, Plugin_ScanProc, NULL);
 	if (sPluginRoot) xrtFree(sPluginRoot);
+	/* An approved package can still boot after its candidate directory was
+	 * removed or its candidate manifest was damaged. */
+	sqlite3_stmt* approved = NULL;
+	if (sqlite3_prepare_v2(G_DB, "SELECT xid FROM plugin_content_activation WHERE approved>0", -1, &approved, NULL) == SQLITE_OK) {
+		while (sqlite3_step(approved) == SQLITE_ROW) {
+			const char* xid = (const char*)sqlite3_column_text(approved, 0);
+			if (!Plugin_XidValid(xid) || Plugin_Find(xid)) continue;
+			char* path = xrtFormat("%s/plugin/%s", AppPath, xid);
+			if (path) Plugin_ScanProc(path, 0, true, NULL);
+			xrtFree(path);
+		}
+	}
+	sqlite3_finalize(approved);
 	Plugin_SyncDatabase();
+	for (size_t i = 0; i < G_PluginCount; i++) {
+		PluginInstance* inst = &G_Plugins[i];
+		if (PluginContent_IsManaged(inst->manifest)) PluginContent_RecoverAtBoot(inst);
+	}
 
 	/* 启动 enabled=1 的插件（依赖检查：manifest dependencies.plugins 须已启用） */
 	{
@@ -2710,6 +2915,7 @@ static void PluginHost_Init(void)
 						XAdmin_UnixNowUs()));
 				}
 	}
+	return true;
 }
 
 static void PluginHost_Unit(void)
@@ -2724,4 +2930,18 @@ static void PluginHost_Unit(void)
 		xrtValueRelease(G_Plugins[i].manifest);
 	}
 	G_PluginCount = 0;
+	if (G_PluginPeriodicIdle) xrtCondDestroy(G_PluginPeriodicIdle);
+	G_PluginPeriodicIdle = NULL;
+	xrtFree((void*)G_PluginHostContextTemplate.exe_path);
+	xrtFree((void*)G_PluginHostContextTemplate.log_path);
+	xrtFree((void*)G_PluginHostContextTemplate.temp_path);
+	xrtFree((void*)G_PluginHostContextTemplate.page_path);
+	if (G_PluginHostContextTemplate.site_page_path != G_SitePagePath)
+		xrtFree((void*)G_PluginHostContextTemplate.site_page_path);
+	xrtFree((void*)G_PluginHostContextTemplate.tool_path);
+	xrtFree((void*)G_PluginHostContextTemplate.install_path);
+	xrtFree((void*)G_PluginHostContextTemplate.template_path);
+	if (G_PluginHostContextTemplate.attachment_path != AttachmentPath)
+		xrtFree((void*)G_PluginHostContextTemplate.attachment_path);
+	memset(&G_PluginHostContextTemplate, 0, sizeof(G_PluginHostContextTemplate));
 }

@@ -46,6 +46,7 @@ def main():
         cookie = login()
         presets = call('/admin/content/presets')['data']
         assert {preset['id'] for preset in presets} == {'blog-v1', 'downloads-v1'}
+        blog_model = next(preset['model'] for preset in presets if preset['id'] == 'blog-v1')
         for preset in presets:
             model = preset['model']
             xid = model['xid']
@@ -109,13 +110,26 @@ def main():
 
     with server(site, port):
         cookie = login()
+        # Hold the write lock across a full periodic poll. Login belongs to
+        # the host and should proceed while the job tries to claim its lease.
+        with closing(sqlite3.connect(blog_db)) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            writer.execute('UPDATE content_job_queue SET due=0 WHERE id=?', (job_id,))
+            until = time.monotonic() + 2.4
+            while time.monotonic() < until:
+                started = time.monotonic()
+                assert request(port, 'GET', '/admin/login')[0] == 200
+                assert time.monotonic() - started < 1.5, 'a content job blocked an unrelated request'
+                time.sleep(.1)
+            writer.commit()
         wait_job(job_id, 2)
         assert sql(blog_db, 'SELECT active,lease,attempts FROM content_job_queue WHERE id=?', (job_id,)) == [(0, 0, 2)]
         status, _, html = request(port, 'GET', url)
         assert status == 200 and b'current article text' in html and b'old article text' not in html
         status, _, html = request(port, 'GET', f'/plugin/site.blog/detail?id={job_item}')
         assert status == 200 and b'current article text' in html and b'blog-v1' in html
-        assert call(blog + '/task/list?taskType=content.static.publish')['data'][0]['id'] == job_id
+        row = call(blog + '/task/list?taskType=content.static.publish')['data'][0]
+        assert (row['id'], row['attemptCount'], row['retryCount']) == (job_id, 2, 0)
         call(blog + '/task/create', {'taskType': 'content.static.publish', 'targetType': 'content', 'targetId': job_item}, success=False)
 
         rule = {'name': 'Second rule', 'pathPattern': '/retry/{id}.html', 'status': 1}
@@ -127,9 +141,13 @@ def main():
         sql(blog_db, 'UPDATE content_job_queue SET due=0 WHERE id=?', (retry_id,))
         wait_job(retry_id, -1)
         assert sql(blog_db, 'SELECT attempts FROM content_job_queue WHERE id=?', (retry_id,)) == [(3,)]
+        row, = call(blog + f'/task/detail?id={retry_id}')['rows']
+        assert (row['attemptCount'], row['retryCount']) == (3, 0)
         call(blog + '/static/rule/save', rule)
         call(blog + '/task/retry', {'id': retry_id})
         wait_job(retry_id, 2)
+        row, = call(blog + f'/task/detail?id={retry_id}')['rows']
+        assert (row['attemptCount'], row['retryCount']) == (1, 1)
         assert b'retried body' in request(port, 'GET', f'/plugin-static/site.blog/retry/{retry_item}.html')[2]
 
         cancel_item = call(blog + '/save', {'data': {'title': 'Cancel demo', 'slug': 'cancel-demo'}})['id']
@@ -138,6 +156,39 @@ def main():
         call(blog + '/task/cancel', {'id': cancel_id})
         assert sql(blog_db, 'SELECT active FROM content_job_queue WHERE id=?', (cancel_id,)) == [(0,)]
         assert sql(blog_db, 'SELECT status FROM content_background_task WHERE id=?', (cancel_id,)) == [(-2,)]
+
+        # Older compatibility code changed only the visible task state. Test
+        # both mismatches without ever allowing a legacy retry to run silently.
+        legacy_item = call(blog + '/save', {'data': {'title': 'Legacy cancel', 'slug': 'legacy-cancel'}})['id']
+        legacy_id, = sql(blog_db, 'SELECT id FROM content_background_task WHERE target_id=? AND task_type=?',
+                          (legacy_item, 'content.static.publish'))[0]
+        call(blog + '/task/retry', {'id': legacy_id}, success=False)
+        sql(blog_db, 'UPDATE content_background_task SET status=-2 WHERE id=?', (legacy_id,))
+        sql(blog_db, 'UPDATE content_background_task SET status=0 WHERE id=?', (cancel_id,))
+
+    with server(site, port):
+        cookie = login()
+        assert sql(blog_db, 'SELECT active,due,lease FROM content_job_queue WHERE id=?', (legacy_id,)) == [(0, 0, 0)]
+        stranded, = call(blog + f'/task/detail?id={cancel_id}')['rows']
+        assert stranded['status'] == -2 and 'retry from the native capability' in stranded['error']
+        call(blog + '/save', {'id': legacy_item, 'data': {'title': 'New job', 'slug': 'legacy-cancel'}})
+        successor, = sql(blog_db, 'SELECT id FROM content_job_queue WHERE active=1 AND dedupe='
+                                 '(SELECT dedupe FROM content_job_queue WHERE id=?)', (legacy_id,))[0]
+        assert successor != legacy_id
+        call(blog + '/task/retry', {'id': legacy_id}, success=False)
+
+        # A generated compat package keeps the native queue dormant, but can
+        # cancel an archived pending static job without pinning its dedupe key.
+        extra = {'name': 'legacyNote', 'type': 'text', 'validation': {'legacyExtension': 1}}
+        call('/admin/content/save', dict(blog_model, fields=blog_model['fields'] + [extra]))
+        call('/admin/content/generate', {'xid': 'site.blog'})
+        generated = json.loads((site / 'plugin/site.blog/plugin.json').read_bytes())
+        assert generated['runtime']['contentEngine'] == 'managed-compat'
+        call('/admin/plugin/reload', {'name': 'site.blog'})
+        call(blog + '/task/cancel', {'id': successor})
+        assert sql(blog_db, 'SELECT active,lease FROM content_job_queue WHERE id=?', (successor,)) == [(0, 0)]
+        call(blog + '/task/retry', {'id': successor}, success=False)
+        assert sql(blog_db, 'SELECT status FROM content_background_task WHERE id=?', (successor,)) == [(-2,)]
 
     print('PASS blog and download presets, typed fields, downloads, queue rollback, deduplication and restart recovery')
 

@@ -4,6 +4,7 @@ from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import json
 import sqlite3
+import time
 
 from mainline_recovery_e2e import server, spare_port
 from smoke import PASSWORD, ROOT, USER, client_hash, fixture, request
@@ -140,6 +141,7 @@ def main():
                           '{{#form}}{"groups":[{"title":"Static embedded form","fields":'
                           '[{"name":"email","type":"input","label":"Email address"}]}]}{{#end}}</article>',
                           encoding='utf-8')
+        call('/admin/plugin/reload', {'name': xid})
         call(static + '/rule/save', {'id': rule, 'name': 'Stories', 'pathPattern': '/article/{slug}.html',
                                     'templateName': 'post', 'status': 1})
         second = save('<New Article>', 'public @@title@@ value', 'new-article',
@@ -166,6 +168,15 @@ def main():
         private = generate(second, rule, path='/article/restricted.html')
         artifact(private['path'], b'noindex,nofollow')
         call(admin + '/access/rule/save', {'contentId': second, 'accessMode': 'public', 'status': 1})
+        for _ in range(60):
+            status, _, body = request(port, 'GET', private['path'])
+            if status == 200 and b'public @@title@@ value' in body:
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('public content did not return to its existing static URL')
+        assert b'noindex,nofollow' not in body and b'admin-only note' not in body
+        assert query('SELECT path FROM static_artifact WHERE target_id=?', (second,)) == [(private['path'],)]
         generate(second, rule)
         artifact(new_url, b'public @@title@@ value')
 
@@ -235,6 +246,7 @@ def main():
         assert query('SELECT valid FROM static_artifact_file WHERE artifact_id=?', (native_history[0][0],)) == [(0,)]
 
     manifest_file.write_bytes((root / 'pack.json').read_bytes())
+    model['capabilities'].append({'key': 'content.category', 'config': {'maxDepth': 3}})
     with server(site, port):
         cookie = login()
         build('native-core')
@@ -242,6 +254,22 @@ def main():
         artifact(native_url, b'edited while on compatible build')
         assert query('SELECT * FROM static_artifact WHERE target_id=?', (native_id,)) == native_history
         assert query('SELECT pending FROM static_legacy_public WHERE path=?', (blocked_url,)) == [(0,)]
+
+        parent = call(admin + '/category/save', {'title': 'Archive', 'slug': 'archive', 'status': 1})['id']
+        child = call(admin + '/category/save', {'title': 'Nested', 'slug': 'nested', 'parentId': parent, 'status': 1})['id']
+        nested = call(admin + '/save', {'categoryId': child, 'data': {'title': 'Nested', 'content': 'nested story'}})['id']
+        rule_body = {'targetType': 'category', 'categoryId': parent, 'accessMode': 'private', 'status': 1}
+        call(admin + '/access/rule/save', rule_body)
+        nested_url = generate(nested, path='/nested/custom.html')['path']
+        artifact(nested_url, b'noindex,nofollow')
+        call(admin + '/access/rule/save', dict(rule_body, accessMode='public'))
+        for _ in range(60):
+            status, _, body = request(port, 'GET', nested_url)
+            if status == 200 and b'nested story' in body:
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('category inheritance did not refresh the nested static URL')
 
         # Each URL has a different body and some targets are restricted. A
         # concurrent reload must leave the already opened files readable.

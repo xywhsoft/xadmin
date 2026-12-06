@@ -39,7 +39,7 @@ typedef struct ContentMutation {
 	XS_RequestObject request;
 	xvalue* session;
 	bool created;
-	int64 time;
+	xtime time; /* Gregorian UTC milliseconds, in the same domain as xrtNow(). */
 	const xvalue* before;
 	const xvalue* after;
 	const ContentFieldInfo* fields;

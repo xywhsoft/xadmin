@@ -72,7 +72,7 @@ static bool Slug_PlanRepair(xvalue* rows, int* changed)
 
 static bool Slug_ApplyRepair(xvalue* rows)
 {
-	int64 now = XAdmin_UnixNowUs();
+	xtime now = xrtNow();
 	sqlite3_stmt* stmt = Slug.stmt[SLUG_REPAIR_KEY];
 	for (size_t i = 0; i < ValueCount(rows); i++) {
 		xvalue* row = xrtValueArrayGet(rows, i);
