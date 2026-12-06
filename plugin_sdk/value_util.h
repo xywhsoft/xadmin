@@ -216,11 +216,17 @@ static void ValueWalk(xvalue* obj, ValueWalkProc proc, void* context)
 }
 
 /* 本地时区格式化；返回堆串（xrtFree）。 */
-static str TimeText(xtime t, int fmt)
+static str XrtTimeText(xtime time, int fmt)
 {
-	xdatetime date; xtime native;
-	if (!XAdmin_TimeFromUnixUs(t, &native) || !xrtTimeLocal(native, &date)) return xrtStrDup("");
+	xdatetime date;
+	if (!xrtTimeLocal(time, &date)) return xrtStrDup("");
 	return xrtDateTimeFormat(&date, xrtStrView(
 		fmt == TIME_TEXT_DATE ? "%Y-%m-%d" :
 		fmt == TIME_TEXT_CLOCK ? "%H:%M:%S" : "%Y-%m-%d %H:%M:%S"));
+}
+
+static str TimeText(int64 microseconds, int fmt)
+{
+	xtime time;
+	return XAdmin_TimeFromUnixUs(microseconds, &time) ? XrtTimeText(time, fmt) : xrtStrDup("");
 }

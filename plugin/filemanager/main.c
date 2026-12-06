@@ -375,7 +375,7 @@ static int FM_ListProc(const char* sPath, size_t iSize, bool bDir, void* pParam)
 	ValueSetInt(tblInfo, "id", (int)ValueCount(arrFile));
 	ValueSetOwnedText(tblInfo, "name", sName ? sName : (str)"");
 	iTime = FM_FileMTime(sPath);
-	sTime = TimeText(iTime, TIME_TEXT_DATETIME);
+	sTime = TimeText(XAdmin_UnixUsFromTime(iTime), TIME_TEXT_DATETIME);
 	ValueSetOwnedText(tblInfo, "time", sTime ? sTime : (str)"");
 	if ( sExt && sExt[0] ) {
 		ValueSetOwnedText(tblInfo, "ext", sExt);

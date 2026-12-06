@@ -25,6 +25,18 @@ void ServiceInit(XS_HostInfo* host) {
         !XAdmin_TimeFromUnixUs(1767225600000000LL, &historic) ||
         !xrtTimeSplit(historic, &date) || date.Year != 2026 || date.Month != 1 || date.Day != 1)
         {printf("time conversion failed: %lld %lld %lld %lld/%d/%d\n",(long long)epoch,(long long)earlier,(long long)historic,(long long)date.Year,date.Month,date.Day);exit(2);}
+    xtime now = xrtNow();
+    int64 unixMs;
+    if (!xrtTimeToUnixMs(now, &unixMs) || now - unixMs != epoch ||
+        XAdmin_UnixUsFromTime(now) != unixMs * 1000) {
+        printf("time unit conversion failed\n");exit(2);
+    }
+    char* marker = xrtPathJoin(host->Path, "clock.txt");
+    xfileinfo file = {0};
+    bool fileTimeOk = marker && xrtPathStat(marker, false, &file) &&
+        XAdmin_UnixUsFromTime(file.Modified) == 1767225600123000LL;
+    xrtFree(marker);
+    if (!fileTimeOk) {printf("file time conversion failed\n");exit(2);}
     xdatetime local = {0}; xtime after, expected;
     local.Year=2026; local.Month=1; local.Day=1; local.Hour=8;
     if (!xrtTimeFromLocal(&local,XTIME_FOLD_EARLIER,&after)) {printf("local conversion failed\n");exit(4);}
@@ -37,14 +49,15 @@ void ServiceInit(XS_HostInfo* host) {
     int64 before = XAdmin_DeadlineRemainingMs(deadline);
     xrtSleep(110);
     if (before <= 0 || before > 81 || !XAdmin_DeadlineExpired(deadline)) {printf("deadline failed: %lld %lld\n",(long long)before,(long long)XAdmin_DeadlineRemainingMs(deadline));exit(3);}
-    printf("TIME_CONTRACT {\"now_us\":%lld,\"budget_ms\":%lld}\n",
-        (long long)XAdmin_UnixNowUs(), (long long)before);
+    printf("TIME_CONTRACT {\"xrt_ms\":%lld,\"unix_ms\":%lld,\"now_us\":%lld,\"budget_ms\":%lld}\n",
+        (long long)now, (long long)unixMs, (long long)XAdmin_UnixUsFromTime(now), (long long)before);
     exit(0);
 }
 '''
 
 def run(exe):
-    base = ROOT / 'tests/.runtime'; base.mkdir(exist_ok=True)
+    base = Path(os.environ.get('XADMIN_TEST_RUNTIME_ROOT') or ROOT / 'tests/.runtime').resolve()
+    base.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='time-contract-', dir=base) as name:
         site = Path(name)
         shutil.copyfile(ROOT / 'include/xadmin/time.h', site / 'xadmin_time.h')
@@ -54,6 +67,9 @@ def run(exe):
         cron=module[module.index('/* ---- cron 解析'):module.index('/* ---- 下一跳计算')]
         (site / 'main.c').write_text(SOURCE.replace('/* CRON_SOURCE */',prefix+cron), encoding='utf-8')
         (site / 'wwwroot').mkdir()
+        marker = site / 'wwwroot/clock.txt'
+        marker.write_text('time contract', encoding='utf-8')
+        os.utime(marker, ns=(1767225600123000000, 1767225600123000000))
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0)); port = sock.getsockname()[1]
         config = {'services':[{'name':'time-contract','enabled':True,'class':'http','ip':'127.0.0.1','port':port,
@@ -69,7 +85,9 @@ def run(exe):
         row = next(line for line in output.splitlines() if line.startswith('TIME_CONTRACT '))
         result = json.loads(row[len('TIME_CONTRACT '):])
         assert begin - 1 <= result['now_us'] / 1_000_000 <= time.time() + 1, result
-        print('PASS Unix epoch, negative floor, historical date, persisted clock, local cron, strict next second and 80 ms budget')
+        assert result['xrt_ms'] - result['unix_ms'] == 62135596800000
+        assert result['unix_ms'] * 1000 == result['now_us']
+        print('PASS Gregorian milliseconds for clock and file metadata, Unix epoch conversion, local cron and 80 ms budget')
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--exe',type=Path,required=True)

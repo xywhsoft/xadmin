@@ -35,6 +35,8 @@ _m['build']['defines'].append('HELLO_SDK_LINK_IPHLPAPI=1')
 _m['build']['libraries'].append('iphlpapi')
 _m['build']['libraryDirs'].append('lib')
 _mpath.write_text(json.dumps(_m, ensure_ascii=False, indent=2), encoding='utf-8')
+_stamp = 1767225600  # 2026-01-01 00:00:00 UTC
+os.utime(target / 'plugin/hello-sdk/static/hello.css', (_stamp, _stamp))
 proc = subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
                         stdout=open(target / 'server.log', 'ab'), stderr=subprocess.STDOUT,
                         creationflags=subprocess.CREATE_NO_WINDOW)
@@ -67,7 +69,8 @@ try:
     check('static css body', b'.hello-sdk-static' in body, body[:100])
     check('static css content-type', 'text/css' in hd.get('Content-Type', ''), hd.get('Content-Type'))
     check('static etag present', 'ETag' in hd and hd['ETag'].startswith('"p-'), str(hd.get('ETag')))
-    check('static last-modified present', 'Last-Modified' in hd, str(hd.get('Last-Modified')))
+    check('static last-modified is the file time in GMT',
+          hd.get('Last-Modified') == 'Thu, 01 Jan 2026 00:00:00 GMT', str(hd.get('Last-Modified')))
     check('static no-cache (unversioned)', 'no-cache' in hd.get('Cache-Control', ''), hd.get('Cache-Control'))
 
     # 版本化文件名 → immutable 长缓存

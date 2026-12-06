@@ -6,12 +6,17 @@
 
 /* Persisted application timestamps remain Unix microseconds. xtime is now
  * Gregorian UTC milliseconds; never write it directly into existing rows. */
-static inline int64 XAdmin_UnixNowUs(void)
+static inline int64 XAdmin_UnixUsFromTime(xtime time)
 {
     int64 milliseconds = 0;
-    if (!xrtTimeToUnixMs(xrtNow(), &milliseconds) ||
+    if (!xrtTimeToUnixMs(time, &milliseconds) ||
         milliseconds > INT64_MAX / 1000 || milliseconds < INT64_MIN / 1000) return 0;
     return milliseconds * 1000;
+}
+
+static inline int64 XAdmin_UnixNowUs(void)
+{
+    return XAdmin_UnixUsFromTime(xrtNow());
 }
 
 static inline bool XAdmin_TimeFromUnixUs(int64 microseconds, xtime* time)

@@ -332,20 +332,20 @@ static bool Plugin_StaticLooksVersioned(const char* sRelPath)
 /* ETag/Last-Modified/Cache-Control 响应头（v1 "p-mtime-size" 语义）。 */
 static char* Plugin_StaticBuildHeader(const char* sContentType, const xfileinfo* info, const char* sRelPath)
 {
-	char* sModifiedText; const char* sCacheControl; char* sHeader;
-	sModifiedText = TimeText(info->Changed * 1000, TIME_TEXT_DATETIME);
-	sCacheControl = Plugin_StaticLooksVersioned(sRelPath)
+	char modified[32];
+	const char* modifiedText = "Thu, 01 Jan 1970 00:00:00 GMT";
+	if (info->Modified > 0 && xrtTimeWriteHTTPDate(modified, sizeof(modified), info->Modified) < sizeof(modified))
+		modifiedText = modified;
+	const char* sCacheControl = Plugin_StaticLooksVersioned(sRelPath)
 		? "public, max-age=31536000, immutable"
 		: "no-cache";
-	sHeader = xrtFormat(
+	return xrtFormat(
 		"Content-Type: %s\r\nCache-Control: %s\r\nETag: \"p-%lld-%llu\"\r\nLast-Modified: %s\r\n",
 		sContentType ? sContentType : "application/octet-stream",
 		sCacheControl,
 		(long long)info->Changed,
 		(unsigned long long)info->Size,
-		sModifiedText ? sModifiedText : "1970-01-01 00:00:00");
-	xrtFree(sModifiedText);
-	return sHeader;
+		modifiedText);
 }
 
 static void Plugin_ReplyStatic404(XS_ResponseObject objResp)

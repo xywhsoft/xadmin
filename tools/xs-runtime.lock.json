@@ -2,9 +2,9 @@
   "schema": 1,
   "artifact": "xs.exe",
   "platform": "windows-x64",
-  "sha256": "c88300224e3e56f6ada6623313e6b1cc88d7851f869b2d1055057ccd5475c0e1",
-  "xserver_commit": "df945ec864cf293bf51ab9424f54c7ecaa6fd3b2",
+  "sha256": "718653a0c2df3b682fd13f7f97b2826e854a73d1ffe23f4f0bafa08e530362ff",
+  "xserver_commit": "f994b63e32dbf6720e8f3d55b9244531b478c354",
   "xserver_working_tree": false,
-  "xrt_source_lock_sha256": "21616c99c678aa9576731378fbe5627efa28bc1210ac98070a3175ddb7079dac",
-  "version_banner": "[xs] XServer 1.0.0 (commit df945ec, 2026-10-08, windows)\n[xs] extensions (15): sqlite, xtp, xllm, xllm-session, xwork, xmail, xsmtp, xpop3, ximap, md4c, xacme, qrcodegen, xjwt, xoauth2, webview"
+  "xrt_source_lock_sha256": "efb3b8d6f4932c8a35d5b08e3018398f1c56bc2eb17f7bbe48d1fd33f0a984a4",
+  "version_banner": "[xs] XServer 1.0.0 (commit f994b63, 2026-12-02, windows)\n[xs] extensions (20): sqlite, xtp, xllm, xllm-session, xwork, xmail, xsmtp, xpop3, ximap, md4c, xacme, qrcodegen, xjwt, xoauth2, webview, xhttp, xhttp-client, xhttp-policy, xws, xrudp"
 }
