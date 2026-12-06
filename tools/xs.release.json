@@ -1,0 +1,27 @@
+{
+  "services": [
+    {
+      "enabled": true,
+      "class": "http",
+      "name": "xadmin",
+      "ip": "127.0.0.1",
+      "port": 9081,
+      "recv_limit": 34603008,
+      "body_limit": 33562624,
+      "host_default": {
+        "enabled": true,
+        "name": "xadmin",
+        "path": "wwwroot",
+        "devlang": "c",
+        "devfile": "main.c",
+        "dev_inc": "includes",
+        "dev_lib": "librarys",
+        "static": {
+          "deny_dotfiles": true,
+          "error_pages": {"404": ".errors/404.html"},
+          "headers": {"Cache-Control": "no-cache"}
+        }
+      }
+    }
+  ]
+}

@@ -38,7 +38,23 @@ xs 静态层默认 404 与 xAdmin 的标准 HTML 404 共用 [`wwwroot/.errors/40
 
 基础内容模型的原生 C 插件、私有 SQLite、页面模板和兼容迁移见[内容系统原生核心](docs/content-native-core.md)。
 
-Windows 发布前运行 `python tools/check_release.py`。脚本校验仓库内 `xs.exe`、锁定的 xserver 提交及该提交的 XRT 来源清单，然后执行主线恢复、插件装卸、内容升级、21 包合装和读写并发回归。xserver 源码默认取相邻工作区，也可用 `--xserver-source` 指定。
+## Windows x64 发布与隔离门禁
+
+```powershell
+# 开发中：只验收白名单内的工作树文件（含明确列出的未跟踪源码），不生成发布包
+python -B tools/check_release.py --worktree
+# 发布前：从同一个已提交的候选版本验收并打包（默认均为 HEAD）
+python -B tools/check_release.py --revision HEAD
+python -B tools/package_release.py --revision HEAD
+```
+
+需要 Windows x64、Python 3.8+ 和 Git。两条命令都校验 `xs.exe` 的 SHA-256、版本/扩展输出和锁定提交中的 XRT 来源清单；默认从相邻的 `xserver` 仓库读取 Git 对象，也可用 `--xserver-source <路径>` 指定。打包只读选定提交中的 Git 文件，不采纳暂存区、工作树或 Git 中的运行数据。`tools/release-files.txt` 精确列出发布输入；新增发布文件要更新白名单。安装种子必须无账号、计划任务和其他运行记录。
+
+ZIP 默认写入 `dist/xadmin-<提交短哈希>-windows-x64.zip`，也可用 `--output <新路径>`。包内 `options/`、`forms/`、`xs.json` 由安装默认文件生成，而不是复制当前站点的配置；不含数据库、凭据、日志、运行数据、旧版树或 `install.lock`。解压到一个**新目录**，在该目录运行 `.\xs.exe .\xs.json`（PowerShell 中使用 `./xs.exe ./xs.json` 亦可），从 `http://127.0.0.1:9081/` 完成安装。不要覆盖已有站点。
+
+门禁在临时目录中组包、解包，再用干净环境和安装种子运行时间契约、SDK、功能 smoke、安装、主线恢复及内容/插件回归，默认清理临时目录。用 `--verify-only` 仅校验快照、种子和运行时；`--test <脚本名>` 可重复指定子集；`--keep-workspace` 保留现场，`--temp-root <现有短路径>` 可减轻 Windows 路径长度问题。
+
+旧版资产哈希独立校验：在含 `dev/v1` 的源码仓库运行 `python -B tests/smoke.py --assets-only`。发布门禁显式使用 `--skip-assets`，不把 `dev/v1` 带入快照。直接运行功能 smoke 时默认使用安装种子；只有迁移回归需要时才用 `--source-db <合成迁移样本>`，源文件只读，不要使用真实部署库。
 
 ## 已跑通的第一条链路
 

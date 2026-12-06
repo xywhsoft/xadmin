@@ -14,3 +14,9 @@ __pycache__/
 /plugin_data/model-gateway/
 /plugin_data/billing/
 /db/mfa.key
+
+# Local deployment state and release artifacts (does not untrack existing files).
+/.live/
+/dist/
+/crash_*.dmp
+/crash_*.txt

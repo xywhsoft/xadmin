@@ -1,6 +1,7 @@
-"""Run xs against an isolated SQLite backup; never modify migrated user data.
+"""Run xs against an isolated database seeded from install/init.sql by default.
 
-The fixture contains disposable credentials only and listens on loopback.
+The fixture listens on loopback; an explicit source_db/--source-db opts into
+backing up a separate migration fixture read-only. Never use production data.
 --keep-running retains a preview server; its PID and directory are printed.
 XADMIN_TEST_RUNTIME_ROOT can place the fixture on a different volume.
 """
@@ -16,7 +17,9 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+import importlib.util
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime
 from write_regression import checks as write_checks
 
@@ -25,6 +28,9 @@ DEFAULT_EXECUTABLE = ROOT / ('xs.exe' if os.name == 'nt' else 'xs')
 USER = 'migration_smoke'
 PASSWORD = 'Temporary-test-only-9081'
 CONTENT_COMPAT_PACK = 'content.static'
+_seed_spec = importlib.util.spec_from_file_location('release_seed', ROOT / 'tools/release_seed.py')
+_seed = importlib.util.module_from_spec(_seed_spec)
+_seed_spec.loader.exec_module(_seed)
 
 
 def client_hash(user, password):
@@ -36,7 +42,7 @@ def legacy_now():
 
 
 def verify_assets():
-    entries = json.loads((ROOT / 'docs/v1-assets.json').read_text())
+    entries = json.loads((ROOT / 'docs/v1-assets.json').read_bytes())
     for entry in entries:
         for key in ('source', 'target'):
             expect = entry['sha256']
@@ -51,8 +57,11 @@ def fixture(port, protected=False, register_interval=0, source_db=None, *, legac
     base = Path(os.environ.get('XADMIN_TEST_RUNTIME_ROOT') or ROOT / 'tests/.runtime').resolve()
     base.mkdir(parents=True, exist_ok=True)
     target = Path(tempfile.mkdtemp(prefix='smoke-', dir=base))
-    for name in ('wwwroot', 'page', 'template', 'options', 'forms', 'plugin_sdk', 'install', 'capability-pack', 'content', 'site'):
+    for name in ('wwwroot', 'page', 'template', 'plugin_sdk', 'install', 'capability-pack', 'content', 'site',
+                 'includes', 'librarys'):
         shutil.copytree(ROOT / name, target / name)
+    for name in ('options', 'forms'):
+        shutil.copytree(target / 'install' / name, target / name)
     if legacy_static_pack:
         # Exercise the legacy generator even when all shipped packs are native.
         manifest = target / 'capability-pack' / CONTENT_COMPAT_PACK / 'pack.json'
@@ -74,10 +83,7 @@ def fixture(port, protected=False, register_interval=0, source_db=None, *, legac
     (target/'test-host.c').write_text((ROOT/'tests/host.c').read_text(encoding='utf-8')
         .replace('../main.c','main.c'),encoding='utf-8')
     (target / 'plugin_data').mkdir(exist_ok=True)
-    for name in ():
-        shutil.copytree(ROOT / name, target / name)
-    # The source may have a concealed admin entry. Only the disposable fixture
-    # disables it; dedicated tests cover the protected-entry setting separately.
+    # Build policies from installer defaults, not from the developer's live config.
     global_path = target / 'options/global.json'
     options = json.loads(global_path.read_text(encoding='utf-8-sig'))
     policy_defaults = {
@@ -109,39 +115,41 @@ def fixture(port, protected=False, register_interval=0, source_db=None, *, legac
     (target / 'db').mkdir()
     (target / 'temp').mkdir()
     (target / 'logs').mkdir()
-    with sqlite3.connect((source_db or ROOT / 'db/main.db').resolve().as_uri() + '?mode=ro', uri=True) as src:
-        with sqlite3.connect(target / 'db/main.db') as dst:
+    database = target / 'db/main.db'
+    if source_db is None:
+        _seed.seed_database((target / 'install/init.sql').read_bytes(), database)
+    else:
+        uri = Path(source_db).resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(database)) as dst:
             src.backup(dst)
-            salt = 'migration-test-salt'
-            pwd = hashlib.sha256((USER + salt + client_hash(USER, PASSWORD)).encode()).hexdigest().upper()
-            now = legacy_now()
-            dst.execute('INSERT INTO user(user,salt,pwd,role,authLevel,createTime,updateTime,isDelete) '
-                        'VALUES(?,?,?,1,999,?,?,0)', (USER, salt, pwd, now, now))
-            role = dst.execute('INSERT INTO role(name,desc,authList,authLevel,createTime,updateTime,isDelete) '
-                               'VALUES(?,?,?,0,?,?,0)', ('smoke-denied', '', '[]', now, now)).lastrowid
-            user = USER + '_denied'
-            pwd = hashlib.sha256((user + salt + client_hash(user, PASSWORD)).encode()).hexdigest().upper()
-            dst.execute('INSERT INTO user(user,salt,pwd,role,authLevel,createTime,updateTime,isDelete) '
-                        'VALUES(?,?,?,?,0,?,?,0)', (user, salt, pwd, role, now, now))
-            dst.commit()
-    # 夹具归一化：插件启用状态不继承根库（用户态）——测试自管（hello-sdk 由
-    # 用例经 API 启用）。否则 xlogserver 等自启插件会把多代重载时序竞态带入
-    # 全部 smoke 轮次（间歇挂死，storm 门禁单测无法覆盖完整序列）。
-    with sqlite3.connect(target / 'db/main.db') as db:
-        for mfa_table in ('mfa_key','mfa_factor','mfa_setup','mfa_challenge','mfa_recovery','mfa_audit'):
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (mfa_table,)).fetchone():
-                db.execute(f'DELETE FROM {mfa_table}')
-        db.execute('UPDATE plugin_runtime SET enabled=0')
-        db.execute('UPDATE sched_task SET enabled=0')
-        db.commit()
+    with closing(sqlite3.connect(database)) as db, db:
+        salt = 'migration-test-salt'
+        pwd = hashlib.sha256((USER + salt + client_hash(USER, PASSWORD)).encode()).hexdigest().upper()
+        now = legacy_now()
+        db.execute('INSERT INTO user(user,salt,pwd,role,authLevel,createTime,updateTime,isDelete) '
+                   'VALUES(?,?,?,1,999,?,?,0)', (USER, salt, pwd, now, now))
+        role = db.execute('INSERT INTO role(name,desc,authList,authLevel,createTime,updateTime,isDelete) '
+                          'VALUES(?,?,?,0,?,?,0)', ('smoke-denied', '', '[]', now, now)).lastrowid
+        user = USER + '_denied'
+        pwd = hashlib.sha256((user + salt + client_hash(user, PASSWORD)).encode()).hexdigest().upper()
+        db.execute('INSERT INTO user(user,salt,pwd,role,authLevel,createTime,updateTime,isDelete) '
+                   'VALUES(?,?,?,?,0,?,?,0)', (user, salt, pwd, role, now, now))
+        if source_db is not None:
+            tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table in ('mfa_key', 'mfa_factor', 'mfa_setup', 'mfa_challenge', 'mfa_recovery', 'mfa_audit'):
+                if table in tables:
+                    db.execute(f'DELETE FROM {table}')
+            for table in ('plugin_runtime', 'sched_task'):
+                if table in tables:
+                    db.execute(f'UPDATE {table} SET enabled=0')
 
-    config = json.loads((ROOT / 'xs.json').read_text(encoding='utf-8'))
+    config = json.loads((ROOT / 'tools/xs.release.json').read_bytes())
     service = config['services'][0]
     service['port'] = port
     host = service['host_default']
     host['devfile'] = str(target / 'test-host.c')
-    host['dev_inc'] = str(ROOT / 'includes')
-    host['dev_lib'] = str(ROOT / 'librarys')
+    host['dev_inc'] = str(target / 'includes')
+    host['dev_lib'] = str(target / 'librarys')
     (target / 'xs.json').write_text(json.dumps(config), encoding='utf-8')
     return target
 
@@ -832,12 +840,19 @@ def main():
                         help='validate a candidate xs without replacing the workspace executable')
     parser.add_argument('--functional-only', action='store_true',
                         help='skip parallel requests and bulk/timing checks; retain functional regressions')
+    parser.add_argument('--source-db', type=Path, help='optional read-only synthetic/migration fixture database')
+    assets = parser.add_mutually_exclusive_group()
+    assets.add_argument('--skip-assets', action='store_true', help='skip legacy asset hashes in a release snapshot without dev/v1')
+    assets.add_argument('--assets-only', action='store_true', help='check both sides of the legacy asset manifest without starting xs')
     args = parser.parse_args()
-    verify_assets()
-    db_hash = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    if not args.skip_assets:
+        verify_assets()
+    if args.assets_only:
+        return
+    db_hash = hashlib.sha256(args.source_db.read_bytes()).digest() if args.source_db else None
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', args.port))
-    target = fixture(args.port, args.protected_entry)
+    target = fixture(args.port, args.protected_entry, source_db=args.source_db)
     log = target / 'server.log'
     with log.open('wb') as output:
         process = subprocess.Popen([str(args.exe.resolve()), str(target / 'xs.json')], cwd=ROOT,
@@ -863,8 +878,9 @@ def main():
         checks(args.port, target, args.protected_entry, args.functional_only)
         rate_port = args.port + 1
         register_rate_check(rate_port, args.exe.resolve())
-        assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == db_hash
-        print('PASS migrated root database unchanged by tests')
+        if args.source_db is not None:
+            assert hashlib.sha256(args.source_db.read_bytes()).digest() == db_hash
+            print('PASS explicit source database unchanged by tests')
         passed = True
     finally:
         if not (passed and args.keep_running):
