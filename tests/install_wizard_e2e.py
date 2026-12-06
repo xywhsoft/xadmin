@@ -130,6 +130,14 @@ try:
     cookie = hd['Set-Cookie'].split(';')[0]
     st, _, _ = smoke.request(PORT, 'GET', '/admin', cookie=cookie)
     check('admin dashboard reachable', st == 200, 'status=%d' % st)
+    st, _, body = smoke.request(PORT, 'GET', '/admin/menu', cookie=cookie)
+    menu = json.loads(body) if st == 200 else []
+    tools = [item for item in menu if item.get('title') == '工具' and item.get('type') == 0]
+    logs = '/admin/view/logs'
+    check('system logs appear once under Tools', len(tools) == 1 and
+          sum(item.get('href') == logs for item in tools[0].get('children', [])) == 1 and
+          all(item.get('href') != logs for item in menu))
+    check('system logs page remains reachable', smoke.request(PORT, 'GET', logs, cookie=cookie)[0] == 200)
     # Check counts and role predicates only; never select stored account data.
     with closing(sqlite3.connect(target / 'db/main.db')) as db:
         admin_count = db.execute('SELECT COUNT(*) FROM user').fetchone()[0]

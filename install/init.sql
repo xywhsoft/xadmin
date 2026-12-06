@@ -2115,7 +2115,7 @@ INSERT INTO menu (
                  )
                  VALUES (
                      23,
-                     0,
+                     24,
                      '系统日志',
                      'layui-icon layui-icon-log',
                      1,
@@ -2132,6 +2132,9 @@ INSERT INTO menu (
                      NULL,
                      NULL
                  );
+
+INSERT INTO menu (id, parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime, isDelete)
+VALUES (24, 0, '工具', 'layui-icon layui-icon-layer', 0, '', '', 650000, 1, '工具目录', 63933640350, 63942460490, 0);
 
 
 -- 表：plugin_dependency
