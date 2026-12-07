@@ -24,10 +24,10 @@ FIELDS = {
 
 
 def run(args):
-    original = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    original = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
     target = fixture(args.port, args.protected_entry)
-    database = target / 'db/main.db'
-    config_path = target / 'options/global.json'
+    database = target / 'data/db/main.db'
+    config_path = target / 'data/options/global.json'
     config = json.loads(config_path.read_text(encoding='utf-8'))
     for group in config['classList']:
         group['options'] = [f for f in group['options'] if f['name'] not in FIELDS and f['name'] != 'admin_log_auto_cleanup']
@@ -35,7 +35,7 @@ def run(args):
     service = json.loads((target / 'xs.json').read_text())
     service['services'][0]['host_default']['devfile'] = str(target / 'tests/identity_delivery_host.c')
     (target / 'xs.json').write_text(json.dumps(service))
-    (target / 'db/identity.json').write_text(json.dumps({'public_origin': f'http://127.0.0.1:{args.port}', 'default_country_code': '+86'}))
+    (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': f'http://127.0.0.1:{args.port}', 'default_country_code': '+86'}))
     login_path = '/smoke-private-entry' if args.protected_entry else '/admin/login'
     log = target / 'server.log'
     process = None
@@ -217,7 +217,7 @@ def run(args):
         sql("CREATE TRIGGER fail_policy_sync BEFORE UPDATE ON sched_task WHEN OLD.systemKey='xadmin.admin.logs.cleanup' BEGIN SELECT RAISE(ABORT,'sync test failure'); END")
         assert '同步失败' in save(values, success=False)['message']
         sql('DROP TRIGGER fail_policy_sync'); save(values)
-        assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == original
+        assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == original
         print('PASS task synchronization failure is reported; root database unchanged')
     finally:
         stop()

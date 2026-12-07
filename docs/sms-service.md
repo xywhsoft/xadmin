@@ -52,7 +52,7 @@ build 只通过 `XA_SmsHttpHeader/Body` 构造请求，不自行发送；返回 
 
 ## 配置
 
-后台 → 用户管理 → 账户与登录设置 → 短信服务。私有配置位于 `db/identity.json` 的 `sms` 字段，密钥 GET 仅返回 `secrets_configured`。省略密钥保留，空字符串清除，切换平台清除旧 options；templates 整体替换。保存后重载应用生效，在途请求使用配置快照。
+后台 → 用户管理 → 账户与登录设置 → 短信服务。私有配置位于 `data/db/identity.json` 的 `sms` 字段，密钥 GET 仅返回 `secrets_configured`。省略密钥保留，空字符串清除，切换平台清除旧 options；templates 整体替换。保存后重载应用生效，在途请求使用配置快照。
 
 启用新服务时优先使用它；停用时回到原 `sms_webhook_url/sms_webhook_token`。彻底停用短信须同时清除原有 Webhook 地址或 token。
 

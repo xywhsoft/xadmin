@@ -33,11 +33,11 @@ def run(args):
         service['host_default'].update(tls_cert=str(target/'leaf.pem'), tls_key=str(target/'leaf.key'))
         tls_context = ssl.create_default_context(cafile=target/'ca.pem')
     (target / 'xs.json').write_text(json.dumps(config))
-    (target / 'db/identity.json').write_text(json.dumps({'public_origin': origin, 'cors_origins':['https://client.example.com']}))
+    (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': origin, 'cors_origins':['https://client.example.com']}))
     policy = json.loads((ROOT / 'plugin/web-search/config.defaults.json').read_text())
     policy.update(minute_limit=60, daily_limit=200, global_daily_limit=1000)
-    (target / 'options/plugin').mkdir(exist_ok=True)
-    (target / 'options/plugin/web-search.json').write_text(json.dumps(policy))
+    (target / 'data/options/plugin').mkdir(exist_ok=True)
+    (target / 'data/options/plugin/web-search.json').write_text(json.dumps(policy))
     log = target / 'server.log'
     environment = os.environ.copy()
     environment.pop('BOCHA_API_KEY', None); environment.pop('ZAI_API_KEY', None)
@@ -66,7 +66,7 @@ def run(args):
         raise RuntimeError('readiness timeout')
 
     def sql(statement, values=()):
-        with sqlite3.connect(target / 'db/main.db') as db:
+        with sqlite3.connect(target / 'data/db/main.db') as db:
             rows = db.execute(statement, values).fetchall(); db.commit(); return rows
 
     def call(method, path, data=None, cookie=None, headers=None, status=200):
@@ -207,7 +207,7 @@ def run(args):
             set_policy({'minute_limit':usage['minute_used']})
             call('POST','/api/v1/search',{'query':'x'},headers=bearer,status=429)
         set_policy({'minute_limit':60})
-        with sqlite3.connect(target / 'db/plugin/web-search/plugin.db') as db:
+        with sqlite3.connect(target / 'data/db/plugin/web-search/plugin.db') as db:
             total = db.execute('SELECT used FROM search_budget WHERE owner=0 AND kind=1 AND window=?',(int(time.time())//86400,)).fetchone()[0]
         set_policy({'global_daily_limit':total})
         call('POST','/api/v1/search',{'query':'x'},headers=bearer,status=429)
@@ -220,7 +220,7 @@ def run(args):
         call('GET','/api/v1/search/providers',headers=bearer,status=403)
         set_policy({'verification':'none'})
         call('GET','/api/v1/search/providers',headers=bearer)
-        credential_file = target / 'plugin_data/web-search/credentials.json'
+        credential_file = target / 'data/plugin_data/web-search/credentials.json'
         credential_file.write_text('{bad}')
         state,_ = call('GET','/admin/web-search/credentials',cookie=admin)
         assert state['file_invalid']
@@ -232,7 +232,7 @@ def run(args):
         assert not json.loads(raw)['result']
         # A persisted invalid startup config fails closed rather than using zeros.
         assert manage('disable',admin)['result']
-        policy_path = target / 'options/plugin/web-search.json'
+        policy_path = target / 'data/options/plugin/web-search.json'
         policy_path.write_text(json.dumps(dict(policy,verification='bad')))
         assert not manage('enable',admin)['result']
         policy_path.write_text(json.dumps(policy))

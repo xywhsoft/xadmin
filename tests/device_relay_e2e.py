@@ -27,7 +27,7 @@ def run(args):
         config['services'][0]['host_default'].update(tls_cert=str(target/'leaf.pem'), tls_key=str(target/'leaf.key'))
         (target / 'xs.json').write_text(json.dumps(config))
         context = ssl.create_default_context(cafile=target/'ca.pem')
-    (target / 'db/identity.json').write_text(json.dumps({'public_origin': origin}))
+    (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': origin}))
     log = target / 'server.log'
     clients = []
     with log.open('wb') as output:
@@ -160,7 +160,7 @@ def run(args):
         assert call('GET','/api/v1/devices',bearer=b)[0]['devices'][0]['online']
         call('POST','/api/v1/devices/remove',{'device_id':id_a},a)
         assert call('GET','/api/v1/devices',bearer=a)[0]['devices'] == []
-        private_db = target/'db/plugin/device-relay/plugin.db'
+        private_db = target/'data/db/plugin/device-relay/plugin.db'
         with sqlite3.connect(private_db) as db:
             assert db.execute('PRAGMA user_version').fetchone()[0] == 1
             columns = [row[1] for row in db.execute('PRAGMA table_info(device)')]

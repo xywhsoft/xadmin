@@ -38,7 +38,7 @@ def main():
             'void SensitiveBench_Scan(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);\n' +
             marker + '\n\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench-sensitive", SensitiveBench_Scan),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
-        with closing(sqlite3.connect(site / 'db/plugin' / xid / 'plugin.db')) as db, db:
+        with closing(sqlite3.connect(site / 'data/db/plugin' / xid / 'plugin.db')) as db, db:
             db.execute("WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM i WHERE n<19999) "
                        "INSERT INTO sensitive_word(word,level,scope) SELECT printf('archive-%05d',n),n%13+1,'all' FROM i")
         admin('/admin/plugin/reload', {'name': xid})

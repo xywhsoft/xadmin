@@ -41,7 +41,7 @@ def main():
             'void WorkflowBench_Approve(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);\n' +
             marker + '\n\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench-workflow", WorkflowBench_Approve),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
-        database = site / 'db/plugin' / xid / 'plugin.db'
+        database = site / 'data/db/plugin' / xid / 'plugin.db'
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<20000) "
                        "INSERT INTO content_item(id,title,status,f_body,create_time) "

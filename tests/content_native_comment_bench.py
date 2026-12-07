@@ -38,7 +38,7 @@ def main():
             '\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench", Comment_Benchmark),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
 
-        with closing(sqlite3.connect(site / 'db/plugin' / xid / 'plugin.db')) as db, db:
+        with closing(sqlite3.connect(site / 'data/db/plugin' / xid / 'plugin.db')) as db, db:
             db.execute('WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<20000) '
                        'INSERT INTO comment_item(content_id, author_name, body, status, create_time, delete_time) '
                        "SELECT i%100+1, 'author '||i, 'comment text '||i, (i/100)%3<>0, 63931635900000+i, "

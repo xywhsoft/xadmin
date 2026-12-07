@@ -13,7 +13,7 @@ def main():
     port = spare_port()
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.search'
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     folder = site / 'plugin' / xid
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     config = {'minQueryLength': 2, 'maxResultLimit': 3, 'maxRebuildRows': 2, 'prefixTitleWeight': 61, 'titleWeight': 73}

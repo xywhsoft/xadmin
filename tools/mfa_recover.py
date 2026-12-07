@@ -1,4 +1,4 @@
-"""Local MFA recovery. Stop xadmin before applying; never run through HTTP."""
+"""Local MFA recovery for data/db/main.db. Stop xAdmin before applying."""
 import argparse
 import getpass
 import json
@@ -55,7 +55,8 @@ def recover(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--db', type=Path, required=True, help='Explicit path to main.db')
+    parser.add_argument('--db', type=Path, required=True,
+                        help='Explicit database path (normally <app-root>/data/db/main.db; no legacy fallback)')
     parser.add_argument('--realm', choices=('admin', 'member'), required=True)
     parser.add_argument('--account-id', type=int, required=True)
     parser.add_argument('--reason', help='Recorded audit reason; required with --apply')

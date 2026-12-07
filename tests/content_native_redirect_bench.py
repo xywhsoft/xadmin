@@ -38,7 +38,7 @@ def main():
             marker + '\n\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench-redirect", RedirectBench_Run),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
 
-        database = site / 'db/plugin' / xid / 'plugin.db'
+        database = site / 'data/db/plugin' / xid / 'plugin.db'
         with closing(sqlite3.connect(database)) as db, db:
             db.execute('WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<20000) '
                        "INSERT INTO content_redirect(source_path,target_url,content_id) SELECT '/old/'||i,'/destination',0 FROM rows")

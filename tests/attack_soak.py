@@ -115,8 +115,8 @@ class Soak:
         seq = 0
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
         attacks = [
-            ('GET', '/../db/main.db', None),
-            ('GET', '/%2e%2e/options/global.json', None),
+            ('GET', '/../data/db/main.db', None),
+            ('GET', '/%2e%2e/data/options/global.json', None),
             ('GET', '/admin/auth/user?search=%25%25%25', None),
             ('POST', '/admin/login', b'{not json'),
             ('GET', '/admin/auth/user?page=-1&limit=-5', None),
@@ -254,7 +254,7 @@ class Soak:
                 self.counters['http_errors'] = 0
                 errs = list(self.errors[-3:])
             pm = process_metrics(pid)
-            db_bytes = (target / 'db/main.db').stat().st_size
+            db_bytes = (target / 'data/db/main.db').stat().st_size
             metrics_file.write(json.dumps({
                 'elapsed_min': round((time.time() - start) / 60, 1),
                 'interval': interval, 'alive': alive, 'responsive': responsive,
@@ -285,7 +285,7 @@ def main():
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
 
-    root_hash = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).hexdigest()
+    root_hash = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).hexdigest()
     target = smoke.fixture(args.port)
     log = open(target / 'soak_server.log', 'ab')
     proc = subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
@@ -320,7 +320,7 @@ def main():
         'server_died': soak.server_died,
         'exit_code': proc.poll(),
         'root_db_unchanged':
-            hashlib.sha256((ROOT / 'db/main.db').read_bytes()).hexdigest() == root_hash,
+            hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).hexdigest() == root_hash,
         'metrics_file': str(soak.metrics_path),
         'error_tail': soak.errors[-20:],
     }

@@ -15,7 +15,7 @@ from package_release import (
     ROOT, commit_files, git, isolated_environment, release_payload, revision,
     verify_runtime, worktree_file, write_zip,
 )
-from release_seed import seed_database
+from release_seed import SEED_SQL, seed_database
 
 RELEASE_TESTS = {
     'time_contract.py': ('--exe', 'xs.exe'),
@@ -72,7 +72,7 @@ def spare_port_pair():
 
 def check(args, temp, commit):
     files = release_payload(ROOT, commit)
-    seed_database(files['install/init.sql'])
+    seed_database(files[SEED_SQL])
     archive_path = temp / 'xadmin.zip'
     with archive_path.open('xb') as stream:
         write_zip(stream, files)
@@ -99,11 +99,12 @@ def check(args, temp, commit):
     sdk_decl = temp / 'xrt_decl.h'
     sdk_decl.write_bytes(git(xserver, 'show', f'{locked_commit}:lib/xrt_decl.h'))
 
-    # A few existing tests hash ROOT/db/main.db to prove non-mutation. Satisfy
-    # those readers with a separate synthetic DB, never a file from the checkout.
+    # A few tests hash ROOT/data/db/main.db to prove non-mutation. Satisfy those
+    # readers with a separate synthetic DB, never a file from the checkout.
     # smoke.fixture() creates each actual fixture independently from the SQL seed.
-    (site / 'db').mkdir()
-    seed_database((site / 'install/init.sql').read_bytes(), site / 'db/main.db')
+    database = site / 'data/db/main.db'
+    database.parent.mkdir()
+    seed_database((site / SEED_SQL).read_bytes(), database)
     env.update(XADMIN_TEST_HTTP_TIMEOUT='60', XADMIN_TEST_RUNTIME_ROOT=str(temp / 'sites'),
                PYTHONHASHSEED='0')
     tests = dict.fromkeys(args.test) if args.test else RELEASE_TESTS

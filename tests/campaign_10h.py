@@ -202,7 +202,7 @@ def member_cookie(c, name, deposit=None):
     s, h, b, _ = c.request('POST', '/api/v1/login', payload)
     ck = h.get('Set-Cookie', '').split(';')[0]
     if deposit:
-        with sqlite3.connect(SRV.target / 'db/main.db') as db:
+        with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
             db.execute('UPDATE member SET balance = ? WHERE username = ?', (deposit, name))
             db.commit()
     return ck
@@ -302,7 +302,7 @@ def phase_b_attachment(c, ck, mck):
         s, _, b_, _ = c.request('POST', '/admin/attachment/upload', body, ck, ctype)
         if jload(b_) and jload(b_).get('result'):
             xid = jload(b_)['data']['xid']
-            with sqlite3.connect(SRV.target / 'db/main.db') as db:
+            with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
                 path = db.execute('SELECT path FROM attachment WHERE xid=?', (xid,)).fetchone()
             uploads = (SRV.target / 'data' / 'uploads').resolve()
             escaped = path and not str((uploads / path[0]).resolve()).startswith(str(uploads) + chr(92)) and not str((uploads / path[0]).resolve()).startswith(str(uploads) + '/')
@@ -317,7 +317,7 @@ def phase_b_attachment(c, ck, mck):
         s, _, b_, _ = c.request('POST', '/admin/attachment/upload', body, ck, ctype)
         if jload(b_) and jload(b_).get('result'):
             xid = jload(b_)['data']['xid']
-            with sqlite3.connect(SRV.target / 'db/main.db') as db:
+            with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
                 path = db.execute('SELECT path FROM attachment WHERE xid=?', (xid,)).fetchone()[0]
             norm = str(Path(path).resolve()) if path else ''
             base = str((SRV.target / 'data' / 'uploads').resolve())
@@ -329,8 +329,8 @@ def phase_b_attachment(c, ck, mck):
     upload = multipart_body({'modelName': 'probe'}, 'file', 't.zip', b'z' * 32)
     s, _, b_, _ = c.request('POST', '/admin/attachment/upload', upload[1], ck, upload[0])
     real_xid = jload(b_)['data']['xid']
-    for evil in ("x' OR '1'='1", '../../../../db/main.db', 'x' * 500, real_xid + '%00',
-                 '../' * 20 + 'db/main.db'):
+    for evil in ("x' OR '1'='1", '../../../../data/db/main.db', 'x' * 500, real_xid + '%00',
+                 '../' * 20 + 'data/db/main.db'):
         s, _, b_, _ = c.request('GET', '/attachment?xid=' + evil.replace(' ', '%20'), None, mck)
         if s == 200 and b'database' in b_[:200].lower() or (s == 200 and len(evil) > 100):
             finding('ATT-4', 'critical', 'xid 参数可取到任意文件', 'xid=%r → %d' % (evil[:40], s))
@@ -352,7 +352,7 @@ def phase_b_attachment(c, ck, mck):
         return cc.request('POST', '/api/v1/attachment/purchase', {'xid': paid_xid}, bck)[0]
     with ThreadPoolExecutor(20) as ex:
         codes = list(ex.map(buy, buyers))
-    with sqlite3.connect(SRV.target / 'db/main.db') as db:
+    with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
         orders = db.execute('SELECT COUNT(*) FROM attachmentOrder WHERE attachmentXid=?', (paid_xid,)).fetchone()[0]
         neg = db.execute('SELECT COUNT(*) FROM member WHERE balance < 0').fetchone()[0]
         spent = db.execute("SELECT SUM(price) FROM attachmentOrder WHERE attachmentXid=?", (paid_xid,)).fetchone()[0] or 0
@@ -362,7 +362,7 @@ def phase_b_attachment(c, ck, mck):
         finding('ATT-7', 'high', '购买竞态重复订单', 'orders=%d > 20' % orders)
     # 校验买家总扣款与订单一致
     total_ok = True
-    with sqlite3.connect(SRV.target / 'db/main.db') as db:
+    with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
         for i in range(20):
             bal = db.execute("SELECT balance FROM member WHERE username=?", ('race_buyer_%d' % i,)).fetchone()
             if bal and bal[0] < 95:  # 最多一次成功扣 5
@@ -377,7 +377,7 @@ def phase_b_attachment(c, ck, mck):
     if jload(b_) and jload(b_).get('result'):
         bck = member_cookie(c, 'neg_buyer', deposit=0)
         s, _, b_, _ = c.request('POST', '/api/v1/attachment/purchase', {'xid': paid_xid}, bck)
-        with sqlite3.connect(SRV.target / 'db/main.db') as db:
+        with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
             bal = db.execute("SELECT balance FROM member WHERE username='neg_buyer'").fetchone()[0]
         if bal > 0:
             finding('ATT-9', 'critical', '负价格购买反向加钱', 'buyer balance=%d' % bal)
@@ -468,7 +468,7 @@ def phase_b_sched(c, ck, mck):
         'onceAt': 1, 'codeText': 'x'}, ck, timeout=30)
     if dt > 3:
         finding('SCH-7', 'medium', '超长任务名耗时 %.1fs' % dt, '')
-    with sqlite3.connect(SRV.target / 'db/main.db') as db:
+    with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
         db.execute("DELETE FROM sched_task WHERE name LIKE 'N%'")
         db.commit()
     for field, value in (('intervalValue', -5), ('timeoutSec', -1), ('onceAt', -1),
@@ -480,7 +480,7 @@ def phase_b_sched(c, ck, mck):
         r = jload(b_)
         if r and r.get('result'):
             finding('SCH-8', 'medium', '负值字段被接受: ' + field, str(value))
-            with sqlite3.connect(SRV.target / 'db/main.db') as db:
+            with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
                 db.execute("DELETE FROM sched_task WHERE name='negtest'")
                 db.commit()
 
@@ -505,11 +505,11 @@ def phase_b_sched(c, ck, mck):
     if r and r.get('result'):
         s, _, b_, _ = c.request('POST', '/admin/sched/task/run?id=%d' % r.get('id', 0), None, ck)
         time.sleep(2)
-        with sqlite3.connect(SRV.target / 'db/main.db') as db:
+        with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
             row = db.execute("SELECT lastStatus, lastMessage FROM sched_task WHERE name='wdtest'").fetchone()
         if row and row[0] == 'success':
             finding('SCH-11', 'high', 'workDir 可指系统目录执行', str(row[1]))
-        with sqlite3.connect(SRV.target / 'db/main.db') as db:
+        with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
             db.execute("DELETE FROM sched_task WHERE name='wdtest'")
             db.commit()
 
@@ -526,7 +526,7 @@ def phase_b_sched(c, ck, mck):
         if not SRV.alive():
             finding('SCH-12', 'critical', 'C 任务代码注入致宿主崩溃', '')
             SRV.boot()
-        with sqlite3.connect(SRV.target / 'db/main.db') as db:
+        with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
             db.execute("DELETE FROM sched_task WHERE name='injtest'")
             db.commit()
     finding('B-sched-done', 'info', 'sched 渗透阶段完成', '')
@@ -547,18 +547,18 @@ def phase_b_notify(c, ck, mck):
 
     # N2: 越权访问他人消息
     victim = member_cookie(c, 'notify_victim')
-    with sqlite3.connect(SRV.target / 'db/main.db') as db:
+    with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
         vid = db.execute("SELECT id FROM member WHERE username='notify_victim'").fetchone()[0]
     c.request('POST', '/admin/member/notify', {
         'sendType': 'users', 'memberIds': str(vid), 'title': 'for-victim', 'content': 'secret'}, ck)
-    with sqlite3.connect(SRV.target / 'db/main.db') as db:
+    with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
         rid = db.execute("SELECT id FROM notify_recipient WHERE memberId=? ORDER BY id DESC LIMIT 1", (vid,)).fetchone()[0]
     s, _, b_, _ = c.request('GET', '/api/v1/notify/detail?id=%d' % rid, None, mck)
     r = jload(b_)
     if s == 200 and r and r.get('data') and r['data'].get('content') == 'secret':
         finding('NOT-3', 'high', '会员可读他人站内信', 'recipient 隔离失效')
     s, _, b_, _ = c.request('POST', '/api/v1/notify/delete', {'id': rid}, mck)
-    with sqlite3.connect(SRV.target / 'db/main.db') as db:
+    with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
         gone = db.execute("SELECT isDelete FROM notify_recipient WHERE id=?", (rid,)).fetchone()
     if gone and gone[0] == 1:
         finding('NOT-4', 'high', '会员可删他人站内信', '')
@@ -631,7 +631,7 @@ def phase_c_classic(c, ck, mck):
     # C4: 权限升级（普通管理员改超管口令/角色）
     # smoke 库只有 migration_smoke 一个管理员——改用角色越权（member authLevel 提权尝试）
     s, _, b_, _ = c.request('POST', '/api/v1/profile', {'authLevel': 999, 'status': 1}, mck)
-    with sqlite3.connect(SRV.target / 'db/main.db') as db:
+    with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
         lvl = db.execute("SELECT authLevel FROM member WHERE username=?", ('campaign_m',)).fetchone()
     # N/A：profile 只允许特定字段——由 CL-9 补充
 
@@ -777,12 +777,12 @@ def main():
     c = Client(PORT, timeout=30)
     # 降噪：根库自带的示例任务以 10s 节奏全量拉起 xs.exe runner，压测期关闭
     # （生产库该任务是否保留由运营裁定——见报告待裁定项）
-    with sqlite3.connect(SRV.target / 'db/main.db') as db:
+    with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
         db.execute('UPDATE sched_task SET enabled = 0')
         db.commit()
     ck = admin_cookie(c)
     mck = member_cookie(c, 'campaign_m', deposit=1000)
-    root_db_hash = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).hexdigest()
+    root_db_hash = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).hexdigest()
 
     t_total = time.time() + DURATION_HOURS * 3600
     def guarded(name, fn):
@@ -805,7 +805,7 @@ def main():
         finding('FATAL', 'critical', '战役异常终止', traceback.format_exc()[-1500:])
     finally:
         SRV.stop()
-        if hashlib.sha256((ROOT / 'db/main.db').read_bytes()).hexdigest() != root_db_hash:
+        if hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).hexdigest() != root_db_hash:
             finding('INTEG', 'critical', '根库被污染', '')
         STATE['phase'] = 'done'
         save_state()

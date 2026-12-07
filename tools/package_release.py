@@ -14,7 +14,7 @@ import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from release_seed import seed_database
+from release_seed import SEED_SQL, seed_database
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = 'tools/release-files.txt'
@@ -25,20 +25,23 @@ SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 WINDOWS_DEVICE = re.compile(r'(?i)(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?\Z')
 COMMIT = re.compile(r'[0-9a-f]{40}\Z')
 DEFAULT_FILES = {
-    'install/options/attachment.json': 'options/attachment.json',
-    'install/options/example.json': 'options/example.json',
-    'install/options/global.json': 'options/global.json',
-    'install/forms/demo_form.json': 'forms/demo_form.json',
-    'install/forms/field_types.json': 'forms/field_types.json',
+    'data/install/options/attachment.json': 'data/options/attachment.json',
+    'data/install/options/example.json': 'data/options/example.json',
+    'data/install/options/global.json': 'data/options/global.json',
+    'data/install/forms/demo_form.json': 'data/forms/demo_form.json',
+    'data/install/forms/field_types.json': 'data/forms/field_types.json',
     CONFIG: 'xs.json',
 }
+# Never allow data/ as a general source directory. Only the exact installer
+# inputs in REQUIRED may come from there; runtime defaults are generated below.
 SOURCE_DIRS = frozenset({
     'content', 'docs', 'include', 'modules', 'page', 'plugin',
     'plugin_sdk', 'route_http', 'site', 'src', 'template', 'wwwroot',
 })
 REQUIRED = frozenset({
-    'README.md', 'main.c', 'route.h', 'xs.exe', LOCK, 'install/init.sql',
-    'install/identity.example.json', 'includes/.gitkeep', 'librarys/.gitkeep',
+    'README.md', 'main.c', 'route.h', 'xs.exe', LOCK, SEED_SQL,
+    'data/install/identity.example.json', 'docs/data-layout.md', 'tools/migrate_data_layout.py',
+    'includes/.gitkeep', 'librarys/.gitkeep',
     'page/install.html', f'wwwroot/{ERROR_PAGE}', 'wwwroot/layui/layui.js', *DEFAULT_FILES,
 })
 
@@ -92,7 +95,8 @@ def manifest_paths(raw):
             raise ValueError(f'not a release source path: {line}')
         if (line not in REQUIRED and (any(p.startswith('.') for p in path.parts) or
                 path.suffix.lower() in {'.db', '.sqlite', '.sqlite3', '.dmp', '.dump', '.bak', '.log',
-                                        '.tmp', '.zip', '.7z', '.exe', '.dll', '.key', '.pem', '.pfx'})):
+                                        '.tmp', '.zip', '.7z', '.exe', '.dll', '.key', '.pem', '.pfx'} or
+                re.search(r'(?i)\.(?:db|sqlite3?)-(?:wal|shm|journal)\Z', line))):
             raise ValueError(f'not a distributable source asset: {line}')
         if line.casefold() in seen:
             raise ValueError(f'duplicate Windows release path: {line}')
@@ -161,12 +165,12 @@ def validate_defaults(files):
             service['enabled'] is not True or service['host_default'] != host):
         raise ValueError(f'{CONFIG} must use loopback and only the bundled application paths')
 
-    options = json.loads(files['options/global.json'])
+    options = json.loads(files['data/options/global.json'])
     values = {item['name']: item.get('value') for section in options['classList'] for item in section['options']}
     for name in ('cp_url', 'siteUrl', 'mail_enabled', 'mail_from_email', 'mail_reply_to',
                  'smtp_username', 'smtp_password', 'admin_log_auto_cleanup'):
         if values.get(name):
-            raise ValueError(f'install/options/global.json must not set {name} in a clean release')
+            raise ValueError(f'data/install/options/global.json must not set {name} in a clean release')
 
 
 def write_zip(stream, files):
@@ -237,7 +241,7 @@ def main():
     try:
         commit = revision(ROOT, args.revision)
         files = release_payload(ROOT, commit)
-        seed_database(files['install/init.sql'])
+        seed_database(files[SEED_SQL])
         with tempfile.TemporaryDirectory(prefix='xap-') as temp:
             temp = Path(temp)
             isolated = temp / 'runtime'

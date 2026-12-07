@@ -324,7 +324,7 @@ static void Attachment_EnsureAccessURI(void)
 void Attachment_Init(void)
 {
 	printf("        Attachment_Init \n");
-	AttachmentPath = xrtPathJoin(xrtPathJoin(AppPath, "data"), "uploads");
+	AttachmentPath = AppDataPath("uploads");
 	xrtDirCreateAll(AttachmentPath);
 	Attachment_LoadHotlinkWhitelist();
 

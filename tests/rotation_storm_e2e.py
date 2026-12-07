@@ -12,7 +12,7 @@ spec.loader.exec_module(smoke)
 PORT = 18290
 target = smoke.fixture(PORT)
 shutil.copytree(smoke.ROOT / 'tests/plugins/xlogserver', target / 'plugin/xlogserver')
-db = sqlite3.connect(target / 'db/main.db')
+db = sqlite3.connect(target / 'data/db/main.db')
 db.execute("UPDATE plugin_runtime SET enabled=1 WHERE xid='xlogserver'")
 db.commit(); db.close()
 proc = subprocess.Popen([str(smoke.ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=smoke.ROOT,

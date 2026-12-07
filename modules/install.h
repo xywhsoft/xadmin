@@ -1,8 +1,8 @@
 /* v1 安装向导契约（module/install.h + http.h 拦截）：
- * install.lock 缺失且 db/main.db 缺失 → 向导接管请求（放行必需静态资源）；GET 出 install.html
+ * install.lock 缺失且 data/db/main.db 缺失 → 向导接管请求（放行必需静态资源）；GET 出 install.html
  * （客户端 SHA-256(用户名+"_xywhsoft_"+密码) 后 POST 到 /），POST 四步：
- * 在临时库执行 install/init.sql 并创建超管 → 发布 main.db → 业务段启动 → 写 install.lock。
- * 加固偏差：db/main.db 已存在而 lock 缺失视为存量部署，不进向导（v1 会复制
+ * 在临时库执行 data/install/init.sql 并创建超管 → 发布 main.db → 业务段启动 → 写 install.lock。
+ * 加固偏差：data/db/main.db 已存在而 lock 缺失视为存量部署，不进向导（v1 会复制
  * 预置库覆盖既有数据，本代拒绝覆盖）；密码必须为 64 位小写十六进制客户端哈希。 */
 static bool G_Install;     /* install.lock 存在 */
 static bool G_InstallMode; /* 向导接管中（未安装） */
@@ -34,7 +34,7 @@ static void Install_Init(void)
 		char* db = xrtPathJoin(DBPath, "main.db");
 		if (xrtPathExists(db) && !Install_IsEmptyDatabase(db)) {
 			G_InstallMode = false;
-			printf("[xadmin][warn] install.lock missing but db/main.db present; treat as migrated deployment\n");
+			printf("[xadmin][warn] install.lock missing but data/db/main.db present; treat as migrated deployment\n");
 		}
 		xrtFree(db);
 	}
@@ -109,7 +109,7 @@ done:
 /* Publish main.db only after the schema and administrator are durable. */
 static bool Install_CreateDatabase(const char* user, const char* clientHash, char* err, size_t errSize)
 {
-	char* scriptPath = xrtPathJoin(AppPath, "install/init.sql");
+	char* scriptPath = AppDataPath("install/init.sql");
 	char* databasePath = xrtPathJoin(DBPath, "main.db");
 	char* token = Util_Token();
 	char* stagingPath = token ? xrtFormat("%s/install-%s.db", DBPath, token) : NULL;
@@ -120,7 +120,7 @@ static bool Install_CreateDatabase(const char* user, const char* clientHash, cha
 	const char* sql = script;
 	bool ok = false;
 	if (!script || !size) {
-		snprintf(err, errSize, "install/init.sql missing or empty");
+		snprintf(err, errSize, "data/install/init.sql missing or empty");
 		goto done;
 	}
 	if (!databasePath || !stagingPath) {

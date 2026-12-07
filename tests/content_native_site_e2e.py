@@ -15,7 +15,7 @@ def main():
     site = fixture(port)
     blog = '/admin/api/plugin/site.blog'
     downloads = '/admin/api/plugin/site.downloads'
-    blog_db = site / 'db/plugin/site.blog/plugin.db'
+    blog_db = site / 'data/db/plugin/site.blog/plugin.db'
 
     def login():
         _, headers, body = request(port, 'POST', '/admin/login', {
@@ -78,7 +78,7 @@ def main():
         status, _, html = request(port, 'GET', f'/plugin/site.downloads/detail?id={item}')
         assert status == 200 and file['url'].encode() in html and b'release.zip' in html, html[:1000]
         assert request(port, 'GET', file['url'])[::2] == (200, clip)
-        download_db = site / 'db/plugin/site.downloads/plugin.db'
+        download_db = site / 'data/db/plugin/site.downloads/plugin.db'
         assert sql(download_db, "SELECT name FROM sqlite_schema WHERE name='idx_cms_sort_version'")
         assert json.loads(sql(download_db, 'SELECT f_files FROM content_item WHERE id=?', (item,))[0][0]) == [file]
 

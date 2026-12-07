@@ -14,9 +14,9 @@ REMEMBER = 'admin_remember_days'
 
 
 def run(args):
-    original = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    original = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
     target = fixture(args.port, args.protected_entry)
-    config_path = target / 'options/global.json'
+    config_path = target / 'data/options/global.json'
     config = json.loads(config_path.read_text(encoding='utf-8'))
     # Simulate upgrading an installation whose global file predates these fields.
     for group in config['classList']:
@@ -190,7 +190,7 @@ def run(args):
         values = form(cookie)['values']
         assert values[TIMEOUT] == 120 and values[REMEMBER] == 7
         assert config_path.read_bytes() == disk_before
-        assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == original
+        assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == original
         print('PASS invalid disk settings use safe defaults; root database unchanged')
     finally:
         stop()

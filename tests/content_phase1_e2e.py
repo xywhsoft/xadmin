@@ -45,7 +45,7 @@ try:
     cookie = hd['Set-Cookie'].split(';')[0]
 
     # ---- 启动装载：21 包入库 + 菜单 ----
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         q = lambda sql: db.execute(sql).fetchone()[0]
         packs = q("SELECT COUNT(*) FROM content_pack")
         tables = q("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'content_%'")
@@ -76,7 +76,7 @@ try:
     st, _, body = smoke.request(PORT, 'POST', '/admin/content/pack/options',
                                 {'packId': 'content.comment', 'options': {'moderation': 'pre'}}, cookie=cookie)
     check('pack options saved', json.loads(body).get('result') is True, body[:150])
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         opt = db.execute("SELECT options_json FROM content_pack_option WHERE pack_id='content.comment'").fetchone()
     check('pack options row', opt and 'moderation' in opt[0], str(opt))
 
@@ -101,7 +101,7 @@ try:
     st, _, body = smoke.request(PORT, 'GET', '/admin/content/revisions?xid=demo.article', cookie=cookie)
     r = json.loads(body)
     check('revisions listed (2)', len(r.get('data', [])) == 2, body[:200])
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         mp = db.execute("SELECT pack_id, enabled FROM content_model_pack").fetchall()
     check('model-pack row synced', mp == [('content.category', 1)], str(mp))
 

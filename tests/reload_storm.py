@@ -127,7 +127,7 @@ class Instance:
         else:
             raise RuntimeError('%s not ready' % self.name)
         import sqlite3
-        with sqlite3.connect(self.target / 'db/main.db') as db:
+        with sqlite3.connect(self.target / 'data/db/main.db') as db:
             db.execute('UPDATE sched_task SET enabled = 0')
             db.commit()
         self.ck = admin_cookie(c)

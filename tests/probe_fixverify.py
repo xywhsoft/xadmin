@@ -27,7 +27,7 @@ def main():
 
         # ---- 1. XSS 输出转义 ----
         import sqlite3 as _sq
-        with _sq.connect(target / 'db/main.db') as _db:
+        with _sq.connect(target / 'data/db/main.db') as _db:
             mid = _db.execute("SELECT id FROM member WHERE username='xss_m'").fetchone()[0]
         payload = {'sendType': 'users', 'memberIds': str(mid),
                    'title': '<img src=x onerror=alert(1)>',
@@ -60,7 +60,7 @@ def main():
         print('XSS FIX VERIFIED: output escaped, javascript: blocked, relative allowed')
 
         # ---- 2. logs 查询修复 ----
-        with sqlite3.connect(target / 'db/main.db') as db:
+        with sqlite3.connect(target / 'data/db/main.db') as db:
             db.execute('CREATE INDEX IF NOT EXISTS idx_logs_createTime ON logs(createTime)')
             n = db.execute('SELECT COUNT(*) FROM logs').fetchone()[0]
         s, _, b_, dt = c.request('GET', '/admin/logs?page=1&limit=10', None, ck)

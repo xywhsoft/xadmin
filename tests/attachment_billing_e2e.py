@@ -15,13 +15,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=19360)
     args = parser.parse_args()
-    original = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    original = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
     target = fixture(args.port)
     shutil.copytree(ROOT / 'tests/plugins/billing-sdk', target / 'plugin/billing-sdk')
-    main_db = target / 'db/main.db'
-    wallet_db = target / 'db/plugin/billing/plugin.db'
+    main_db = target / 'data/db/main.db'
+    wallet_db = target / 'data/db/plugin/billing/plugin.db'
     origin = f'http://127.0.0.1:{args.port}'
-    (target / 'db/identity.json').write_text(json.dumps({'public_origin': origin}))
+    (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': origin}))
     log = target / 'attachment-billing.log'
 
     def sql(path, statement, params=()):
@@ -202,7 +202,7 @@ def main():
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=10)
-        assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == original
+        assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == original
         print('Fixture:', target, '; server stopped; root database unchanged')
 
 

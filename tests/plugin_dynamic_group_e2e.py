@@ -69,7 +69,7 @@ def main():
             hit('keep/a', 'stable')
             hit('exact/static', 'exact')
             hit('exact/dynamic', 'new')
-            with closing(sqlite3.connect(site / 'db/main.db')) as db:
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
                 state = dict(db.execute("SELECT resource_ref,status FROM plugin_resource WHERE xid=? AND "
                     "resource_type='route' AND resource_ref IN ('/group-test/old/{item}','/group-test/new/{item}')", (xid,)))
                 assert state == {'/group-test/old/{item}': 'removed', '/group-test/new/{item}': 'active'}

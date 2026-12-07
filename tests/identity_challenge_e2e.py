@@ -11,11 +11,11 @@ from smoke import ROOT, PASSWORD, CSRF, fixture, request
 from mfa_e2e import Client,totp
 
 def run(args):
-    original=hashlib.sha256((ROOT/'db/main.db').read_bytes()).digest()
-    target=fixture(args.port);database=target/'db/main.db'
+    original=hashlib.sha256((ROOT/'data/db/main.db').read_bytes()).digest()
+    target=fixture(args.port);database=target/'data/db/main.db'
     config=json.loads((target/'xs.json').read_text());config['services'][0]['host_default']['devfile']=str(target/'tests/identity_delivery_host.c')
     (target/'xs.json').write_text(json.dumps(config))
-    (target/'db/identity.json').write_text(json.dumps({'public_origin':f'http://127.0.0.1:{args.port}','default_country_code':'+86'}))
+    (target/'data/db/identity.json').write_text(json.dumps({'public_origin':f'http://127.0.0.1:{args.port}','default_country_code':'+86'}))
     log=target/'server.log'
     with log.open('wb') as out:process=subprocess.Popen([str(args.exe.resolve()),str(target/'xs.json')],cwd=ROOT,stdout=out,stderr=subprocess.STDOUT,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt'else 0)
@@ -115,7 +115,7 @@ def run(args):
         sql('UPDATE identity_rate SET expires_at=0')
         call('POST','/api/v1/auth/challenges',{'purpose':'login','channel':'email','target':'cooldown@example.com'},status=202)
         call('POST','/api/v1/auth/challenges',{'purpose':'login','channel':'email','target':'cooldown@example.com'},status=429)
-        assert hashlib.sha256((ROOT/'db/main.db').read_bytes()).digest()==original
+        assert hashlib.sha256((ROOT/'data/db/main.db').read_bytes()).digest()==original
         print('PASS OTP login, recovery revocation, final-login protection and resend cooldown; real DB unchanged')
     except Exception:
         print(log.read_text(encoding='utf-8',errors='replace')[-5000:]);raise

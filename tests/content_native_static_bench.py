@@ -43,7 +43,7 @@ def main():
         call('POST', '/admin/plugin/enable', {'name': xid})
         item = call('POST', admin + '/save', {'data': {'title': 'Static artifact', 'content': 'Artifact text. ' * 800}})['id']
         call('POST', admin + '/static/generate', {'targetId': item})
-        database = site / 'db/plugin' / xid / 'plugin.db'
+        database = site / 'data/db/plugin' / xid / 'plugin.db'
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("WITH RECURSIVE ids(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM ids WHERE i<20000) "
                        "INSERT INTO static_artifact(target_id,target_type,path) SELECT i,'content',printf('cold/%d.html',i) FROM ids")

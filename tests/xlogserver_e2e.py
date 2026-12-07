@@ -101,8 +101,8 @@ try:
           any(str(x.get('id')) == str(log_id) for x in rows), body[:300])
 
     # plugin private DB on disk
-    check('plugin private db exists', (target / 'db/plugin/xlogserver/plugin.db').exists())
-    logs_dir = target / 'plugin_data/xlogserver/logs'
+    check('plugin private db exists', (target / 'data/db/plugin/xlogserver/plugin.db').exists())
+    logs_dir = target / 'data/plugin_data/xlogserver/logs'
     svc_dbs = list(logs_dir.glob('*.db')) if logs_dir.exists() else []
     check('service db created under plugin_data', len(svc_dbs) >= 1, str(logs_dir))
     if svc_dbs:
@@ -113,7 +113,7 @@ try:
         check('log table created', logs_cnt >= 1, 'tables=%d' % logs_cnt)
 
     # auth ledger in main.db
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         ag = db.execute("SELECT COUNT(*) FROM authGroup WHERE plugin_xid='xlogserver' AND isDelete=0").fetchone()[0]
         au = db.execute("SELECT COUNT(*) FROM auth WHERE plugin_xid='xlogserver' AND isDelete=0").fetchone()[0]
         ur = db.execute("SELECT COUNT(*) FROM uris WHERE plugin_xid='xlogserver'").fetchone()[0]

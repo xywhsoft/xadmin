@@ -62,7 +62,7 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('--exe',type=Path,default=ROOT/'xs.exe');p.add_argument('--port',type=int,default=19187);args=p.parse_args()
     target=fixture(args.port);config=json.loads((target/'xs.json').read_text());config['services'][0]['host_default']['devfile']=str(target/'main.c');(target/'xs.json').write_text(json.dumps(config))
     origin=f'http://127.0.0.1:{args.port}'
-    (target/'db/identity.json').write_text(json.dumps({'public_origin':'https://production.example'}))
+    (target/'data/db/identity.json').write_text(json.dumps({'public_origin':'https://production.example'}))
     (target/'preview-identity.json').write_text(json.dumps({'public_origin':origin,'cors_origins':['https://client.example.com']}))
     upstream=ThreadingHTTPServer(('127.0.0.1',0),Upstream);threading.Thread(target=upstream.serve_forever,daemon=True).start();Upstream.calls=[]
     log=target/'gateway.log'
@@ -178,7 +178,7 @@ def main():
         # Missing usage is not zero; stale price confirmation and credentials checks.
         call('POST',path,dict(body,xadmin_expected_price_version=catalog['models'][0]['price_version']),headers=bearer,status=409)
         state=call('GET','/admin/model-gateway/state',cookie=admin)[0]['data'];assert all(c['key_configured'] for c in state['channels']) and 'fixture-key' not in json.dumps(state)
-        db=target/'db/plugin/model-gateway/plugin.db';billdb=target/'db/plugin/billing/plugin.db'
+        db=target/'data/db/plugin/model-gateway/plugin.db';billdb=target/'data/db/plugin/billing/plugin.db'
         assert sql(db,'SELECT COUNT(*) FROM request WHERE usage_json LIKE ? OR price_snapshot LIKE ?',('%Native test%','%fixture-key%'))[0][0]==0
         try:sql(db,'UPDATE price SET sale_json=\'{}\'')
         except sqlite3.IntegrityError:pass
@@ -193,7 +193,7 @@ def main():
         manage('model-gateway');assert receipt(other_settled)['state']=='refunded'
         count=len(Upstream.calls);cash=wallet()['cash_micros'];process.terminate();process.wait(timeout=10);process=launch();ready();admin=login_admin()
         assert receipt(pending)['state']=='settled' and wallet()['cash_micros']==cash and len(Upstream.calls)==count
-        assert json.loads((target/'db/identity.json').read_text())['public_origin']=='https://production.example'
+        assert json.loads((target/'data/db/identity.json').read_text())['public_origin']=='https://production.example'
         print('PASS native JSON/SSE (3 protocols), UTF-8 fragments, tool/reasoning pass-through, cache billing, cumulative usage, idempotency, owner isolation, validation, error redaction, unknown usage, membership discount, immutable prices, in-flight snapshot/refund and restart without re-generation')
     finally:
         process.terminate()

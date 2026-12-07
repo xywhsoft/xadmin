@@ -14,7 +14,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.redirect'
     folder = site / 'plugin' / xid
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     admin = f'/admin/api/plugin/{xid}'
     public = f'/api/plugin/{xid}/redirect/resolve'
     prefix = f'/travel/{xid}'

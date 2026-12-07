@@ -39,7 +39,7 @@ def main():
             'void RevisionBench_Record(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);\n' +
             marker + '\n\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench-revision", RevisionBench_Record),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
-        database = site / 'db/plugin' / xid / 'plugin.db'
+        database = site / 'data/db/plugin' / xid / 'plugin.db'
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("WITH RECURSIVE rows(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM rows WHERE i<19999) "
                        "INSERT INTO content_revision(content_id,revision_no,title,action) SELECT i/8+1,i%8+1,'archive','save' FROM rows")

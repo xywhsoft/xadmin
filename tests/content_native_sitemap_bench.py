@@ -42,7 +42,7 @@ def main():
             marker + '\n\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench-sitemap", SitemapBench_Render),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
 
-        with closing(sqlite3.connect(site / 'db/plugin' / xid / 'plugin.db')) as db, db:
+        with closing(sqlite3.connect(site / 'data/db/plugin' / xid / 'plugin.db')) as db, db:
             db.execute('WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<30000) '
                        'INSERT INTO content_item(title,f_abstract,status,is_draft,create_time,update_time) '
                        "SELECT 'A <title> '||i,'A summary & detail '||i,1,i%4=0,i,i FROM rows")

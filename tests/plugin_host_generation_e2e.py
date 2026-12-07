@@ -1,6 +1,7 @@
 """Persisted plugin ownership across XS host generations and settings saves."""
 from contextlib import closing
 import json
+from pathlib import Path
 import sqlite3
 import time
 
@@ -12,7 +13,7 @@ def main():
     port = spare_port()
     site = fixture(port)
     xid = 'hello-sdk'
-    path = site / 'options' / 'plugin' / (xid + '.json')
+    path = site / 'data/options' / 'plugin' / (xid + '.json')
     assert not path.exists()
 
     def login():
@@ -22,13 +23,27 @@ def main():
         return headers['Set-Cookie'].split(';')[0]
 
     def sql(statement, args=()):
-        with closing(sqlite3.connect(site / 'db/main.db')) as db:
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
             return db.execute(statement, args).fetchall()
 
     def ownership():
         return sql('SELECT enabled,status,active_generation FROM plugin_runtime WHERE xid=?', (xid,))[0]
 
+    # A known but unscanned package still needs its persisted paths rebound.
+    legacy = 'legacy-layout-demo'
+    sql('INSERT INTO plugin_package(package_id,xid,install_path) VALUES (?,?,?)',
+        (legacy, legacy, str(site / 'old-install' / legacy)))
+    sql('INSERT INTO plugin_runtime(package_id,xid,data_path,private_db_path,enabled,installed) '
+        'VALUES (?,?,?,?,0,1)',
+        (legacy, legacy, str(site / 'plugin_data' / legacy), str(site / 'db/plugin' / legacy / 'plugin.db')))
+
     with server(site, port):
+        data_path, private_db, enabled, installed = sql(
+            'SELECT data_path,private_db_path,enabled,installed FROM plugin_runtime WHERE xid=?', (legacy,))[0]
+        assert Path(data_path) == site / 'data/plugin_data' / legacy
+        assert Path(private_db) == site / 'data/db/plugin' / legacy / 'plugin.db'
+        assert (enabled, installed) == (0, 1)
+        assert Path(sql('SELECT install_path FROM plugin_package WHERE xid=?', (legacy,))[0][0]) == site / 'plugin' / legacy
         cookie = login()
 
         def submit(uri, data, success=True):
@@ -67,7 +82,7 @@ def main():
         cookie = login()
         assert request(port, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)[0] == 200
         assert json.loads(request(port, 'GET', '/api/plugin/hello-sdk/ping')[2])['message'] == label
-    print('PASS first settings save, write failure rollback and live plugin ownership after XS host reload')
+    print('PASS catalog path rebinding, settings persistence and live plugin ownership after XS host reload')
 
 
 if __name__ == '__main__':

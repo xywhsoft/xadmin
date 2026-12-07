@@ -14,7 +14,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_metrics'
     folder = site / 'plugin' / xid
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     admin = f'/admin/api/plugin/{xid}'
     public = f'/api/plugin/{xid}'
     model = {'xid': xid, 'title': 'Metrics', 'fields': [{'name': 'title', 'type': 'text'}],
@@ -73,7 +73,7 @@ def main():
                 extra = next(day for day in range(bucket // 1000 * 1000, bucket // 1000 * 1000 + 1000) if day not in buckets)
                 db.execute('INSERT INTO view_daily_stat(content_id,stat_date,view_count,unique_view_count) VALUES(?,?,3,2)', (article, str(extra)))
 
-            with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
                 grants = [row[0] for row in db.execute('SELECT id FROM auth WHERE plugin_xid=? AND name IN (?,?) AND isDelete=0',
                          (xid, xid + '.like.view', xid + '.view_stat.view'))]
                 assert len(grants) == 2

@@ -13,7 +13,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_related'
     folder = site / 'plugin' / xid
-    db_path = site / 'db/plugin' / xid / 'plugin.db'
+    db_path = site / 'data/db/plugin' / xid / 'plugin.db'
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     workbench = f'/admin/view/plugin/{xid}/pack/content_related'
     model = {'xid': xid, 'title': 'Related upgrade',
@@ -86,7 +86,7 @@ def main():
             api('POST', admin + '/access/rule/save', {'contentId': private, 'accessMode': 'private', 'status': 1})
             old_rows = {row['relatedContentId']: row['id'] for row in relations(source, 'manual')}
             assert len(old_rows) == 3
-            with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
                 view_auth = db.execute('SELECT id FROM auth WHERE plugin_xid=? AND name=? AND isDelete=0',
                     (xid, xid + '.related.view')).fetchone()[0]
                 db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([1, view_auth]),))

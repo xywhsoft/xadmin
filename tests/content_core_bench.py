@@ -37,7 +37,7 @@ def main():
                                   'static const XAdminRouteDecl CONTENT_ROUTES[] = {\n'
                                   '\tCONTENT_ROUTE(CONTENT_PUBLIC_API "/bench", Bench_Detail),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
-        with closing(sqlite3.connect(site / 'db/plugin' / xid / 'plugin.db')) as database:
+        with closing(sqlite3.connect(site / 'data/db/plugin' / xid / 'plugin.db')) as database:
             with database:
                 database.execute('WITH RECURSIVE items(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM items WHERE i<10000) '
                                  'INSERT INTO content_item(title,status,create_time,update_time,publish_time,f_summary,f_stars) '

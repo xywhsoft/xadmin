@@ -202,6 +202,24 @@ static bool XAdmin_BusinessStart(XS_HostInfo* host)
 	return true;
 }
 
+/* Do not enter installation mode or create new private state beside an
+ * unmigrated deployment. Existing directories must be moved offline as a set. */
+static bool XAdmin_CheckDataLayout(void)
+{
+	static const char* const legacy[] = {".xadmin-data-layout-migration.lock", "db", "forms", "install", "options", "plugin_data"};
+	for (size_t i = 0; i < sizeof(legacy) / sizeof(*legacy); i++) {
+		char* path = xrtPathJoin(AppPath, legacy[i]);
+		if (!path) return false;
+		xfileinfo info;
+		bool found = xrtPathStat(path, false, &info);
+		bool absent = !found && xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND;
+		if (!absent) printf("[xadmin][error] data layout not ready (%s); stop xs and check tools/migrate_data_layout.py\n", path);
+		xrtFree(path);
+		if (!absent) return false;
+	}
+	return true;
+}
+
 void ServiceInit(XS_HostInfo* host)
 {
 	char* path;
@@ -209,8 +227,12 @@ void ServiceInit(XS_HostInfo* host)
 	G_SmsFrozen = true;
 	G_RequestLock = xrtMutexCreate();
 	AppPath = xrtPathParent(host->Path);
-	DBPath = xrtPathJoin(AppPath, "db");
-	OptionPath = xrtPathJoin(AppPath, "options");
+	if (!AppPath) return;
+	DataPath = xrtPathJoin(AppPath, "data");
+	if (!DataPath || !XAdmin_CheckDataLayout()) return;
+	DBPath = AppDataPath("db");
+	OptionPath = AppDataPath("options");
+	if (!DBPath || !OptionPath) return;
 	path = xrtPathJoin(AppPath, "page"); G_PageRoot = xrtRootOpen(path); xrtFree(path);
 	G_ErrorPageRoot = xrtRootOpen(host->Path);
 	path = xrtPathJoin(AppPath, "template"); G_TemplateRoot = xrtRootOpen(path); xrtFree(path);
@@ -226,7 +248,7 @@ void ServiceInit(XS_HostInfo* host)
 		return;
 	}
 	if (!XAdmin_BusinessStart(host))
-		printf("[xadmin][error] initialization failed; check migrated resources and db/main.db\n");
+		printf("[xadmin][error] initialization failed; check migrated resources and data/db/main.db\n");
 }
 
 void ServiceUnit(XS_HostInfo* host)
@@ -260,6 +282,6 @@ void ServiceUnit(XS_HostInfo* host)
 	G_ErrorPageRoot = NULL;
 	RouteHTTP_Unit();
 	DB_Unit();
-	xrtFree(AppPath); xrtFree(DBPath); xrtFree(OptionPath);
+	xrtFree(AppPath); xrtFree(DataPath); xrtFree(DBPath); xrtFree(OptionPath);
 	if (G_RequestLock) xrtMutexDestroy(G_RequestLock);
 }

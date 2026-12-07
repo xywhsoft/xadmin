@@ -1,5 +1,5 @@
 #include <limits.h>
-#include <xadmin/content_time.h>
+#include "../include/xadmin/content_time.h"
 
 /* Generated packages have a candidate directory and a separately approved image.
  * The pending record protects the private DB across an OnStart commit and a

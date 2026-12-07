@@ -15,7 +15,7 @@ def main():
     port = spare_port()
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.sitemap'
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     model = {
         'xid': xid, 'title': 'Maps',
@@ -81,7 +81,7 @@ def main():
         mounts = admin + '/contracts'
         custom = {'mounts': [{'slotKey': 'qa.content-panel', 'status': 'configured'}]}
         assert api('POST', mounts, custom)['customMounts'] == custom
-        stable = site / 'plugin_data' / xid / 'custom/capability.mounts.json'
+        stable = site / 'data/plugin_data' / xid / 'custom/capability.mounts.json'
         assert json.loads(stable.read_bytes()) == custom
         build(model, 'managed-compat')
         package_mounts = site / 'plugin' / xid / 'custom/capability.mounts.json'
@@ -162,7 +162,7 @@ def main():
         assert api('GET', admin + f'/task/detail?id={refreshed["backgroundTaskId"]}')['rows'][0]['status'] == 2
         current = stats()
         assert not current['cacheDirty'] and current['cacheExpiresAt'] > current['generatedAt']
-        exports = site / 'plugin_data' / xid / 'sitemap'
+        exports = site / 'data/plugin_data' / xid / 'sitemap'
         export = exports / str(current['generatedAt'])
         assert all((export / file['path'].split('/')[-1]).stat().st_size == file['sizeBytes']
                    for file in current['cacheFiles'] if file['exists'])
@@ -211,7 +211,7 @@ def main():
                 'capabilities': [{'key': 'content.sitemap', 'config': {'maxRefreshRows': 2, 'maxRssRows': 1, 'cacheTtlSeconds': 2}}]}
         build(spec, 'native-core')
         api('POST', '/admin/plugin/enable', {'name': plain})
-        plain_db = site / 'db/plugin' / plain / 'plugin.db'
+        plain_db = site / 'data/db/plugin' / plain / 'plugin.db'
         with closing(sqlite3.connect(plain_db)) as db, db:
             db.execute("WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n<5002) "
                        "INSERT INTO content_item(title,status,create_time,update_time) SELECT 'Seed '||n,1,n,n FROM i")
@@ -237,7 +237,7 @@ def main():
         rss, raw = document('rss.xml', plain_public)
         assert len(rss.findall('.//item')) == 1 and b'an internal note' not in raw
         assert rss.findtext('.//item/description') == 'Private field check'
-        blocked = site / 'plugin_data' / plain / 'sitemap'
+        blocked = site / 'data/plugin_data' / plain / 'sitemap'
         blocked.write_text('simulate storage failure', encoding='utf-8')
         api('POST', plain_admin + '/sitemap/refresh', {}, ok=False)
         assert api('GET', plain_admin + '/sitemap/stats')['data']['generatedAt'] == 0

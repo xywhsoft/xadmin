@@ -6,7 +6,9 @@
 
 ## 启动
 
-在本目录运行：
+**已有站点升级：** 如果 `db/`、`forms/`、`install/`、`options/` 或 `plugin_data/` 仍在应用根目录，先停服，按[数据目录与离线迁移](docs/data-layout.md)用 `tools/migrate_data_layout.py` 预览并显式 `--apply`，再启动新版。启动和热重载都不会自动搬迁数据。
+
+完成迁移后（或在全新部署中），在本目录运行：
 
 ```powershell
 .\xs.exe .\xs.json
@@ -14,11 +16,11 @@
 
 默认仅监听 `127.0.0.1:9081`。`xs.exe` 来自同级 `xserver/release`，使用其内置 C SDK/TCC 环境，不加载 v1 的 `tcc` 或旧版 xs。
 
-主库是 `db/main.db`，后台管理员协议保持原样；会员身份服务使用新的原始密码协议，详见下文。若原来的 `options/global.json` 中配置了 `cp_url`，登录仍走该受保护入口，直接访问 `/admin/login` 返回 404 是原有行为；未设置时才使用 `/admin/login`。本次没有重置真实账号、密码或入口配置。
+主库是 `data/db/main.db`，后台管理员协议保持原样；会员身份服务使用新的原始密码协议，详见下文。若 `data/options/global.json` 中配置了 `cp_url`，登录仍走该受保护入口，直接访问 `/admin/login` 返回 404 是原有行为；未设置时才使用 `/admin/login`。
 
 xs 静态层默认 404 与 xAdmin 的标准 HTML 404 共用 [`wwwroot/.errors/404.html`](wwwroot/.errors/404.html)。`xs.json` 和发布配置在 `host_default.static.error_pages` 中指定该文件；请直接编辑这一个 HTML，不要另存第二份。保留 `deny_dotfiles: true`，使文件不能作为普通 URL 访问。为匹配应用侧的 404 缓存策略，xs 静态层也发送 `Cache-Control: no-cache`。这不改变应用对 403、405 或 API 错误的处理。
 
-首次从已归档的 v1 导入资产可运行 `python tools/migrate_v1.py`。它使用 SQLite 备份接口，跳过根目录已有文件，不覆盖后续开发成果；不是双向同步工具，也不是线上切换工具。
+`tools/migrate_v1.py` 用于从归档 `dev/v1` 导入基线资产，不用于搬迁现有站点。旧导入示例和当时的目标路径见[迁移记录](docs/migration.md)。
 
 ## 开发结构
 
@@ -28,13 +30,17 @@ xs 静态层默认 404 与 xAdmin 的标准 HTML 404 共用 [`wwwroot/.errors/40
 | `route.h` | 现有 URI 注册清单 |
 | `route_http/` | 迁自 v1 的业务处理函数 |
 | `modules/` | 值/HTTP 适配、路由、会话、权限、数据库和资源加载 |
-| `db/` | 主库、插件库、插件历史日志库和安装种子库 |
-| `options/` | 原有 JSON 配置；插件私有配置在 `options/plugin/` |
+| `data/db/` | 主库 `main.db`、插件私库、数据库备份和身份配置等私有文件 |
+| `data/forms/` | 站点表单及字段类型定义 |
+| `data/install/` | 安装 SQL、默认配置和表单模板，不是当前站点配置 |
+| `data/options/` | 站点 JSON 配置；插件配置在 `data/options/plugin/` |
+| `data/plugin_data/` | 插件私有数据，不对外直接开放 |
+| `install.lock` | 应用根目录的安装标记，不移入 `data/` |
 | `page/`、`template/` | 受控页面、服务端模板，不对外直接开放 |
 | `wwwroot/` | 网站公开资源：图片、前端 JS/CSS 等 |
 | `includes/`、`librarys/` | 额外的第三方 C 头文件、链接库 |
-| `forms/`、`uploads/`、`install/` | 已导入的表单、受控附件和安装资产，处理模块待接入 |
-| `plugin/`、`plugin_data/` | 原插件包与其他私有数据，插件运行时待适配 |
+| `data/uploads/`、`data/sched/` | 受控附件及计划任务文件；本次迁移不改变这两个目录 |
+| `plugin/` | 插件包，与插件私有数据分开 |
 
 内置能力包位于 `content/capability-pack/`。升级时，新目录中的包优先；旧根目录 `capability-pack/` 中没有同名 `packId` 的本地包仍可加载。基础内容模型的原生 C 插件、私有 SQLite、页面模板和兼容迁移见[内容系统原生核心](docs/content-native-core.md)。
 
@@ -50,7 +56,7 @@ python -B tools/package_release.py --revision HEAD
 
 需要 Windows x64、Python 3.8+ 和 Git。两条命令都校验 `xs.exe` 的 SHA-256、版本/扩展输出和锁定提交中的 XRT 来源清单；默认从相邻的 `xserver` 仓库读取 Git 对象，也可用 `--xserver-source <路径>` 指定。打包只读选定提交中的 Git 文件，不采纳暂存区、工作树或 Git 中的运行数据。`tools/release-files.txt` 精确列出发布输入；新增发布文件要更新白名单。安装种子必须无账号、计划任务和其他运行记录。
 
-ZIP 默认写入 `dist/xadmin-<提交短哈希>-windows-x64.zip`，也可用 `--output <新路径>`。包内 `options/`、`forms/`、`xs.json` 由安装默认文件生成，而不是复制当前站点的配置；不含数据库、凭据、日志、运行数据、旧版树或 `install.lock`。解压到一个**新目录**，在该目录运行 `.\xs.exe .\xs.json`（PowerShell 中使用 `./xs.exe ./xs.json` 亦可），从 `http://127.0.0.1:9081/` 完成安装。不要覆盖已有站点。
+ZIP 默认写入 `dist/xadmin-<提交短哈希>-windows-x64.zip`，也可用 `--output <新路径>`。包内 `data/options/`、`data/forms/` 和 `xs.json` 来自安装或发布默认文件，而不是复制当前站点的配置；不含数据库、凭据、日志、运行数据、旧版树或 `install.lock`。解压到一个**新目录**，在该目录运行 `.\xs.exe .\xs.json`（PowerShell 中使用 `./xs.exe ./xs.json` 亦可），从 `http://127.0.0.1:9081/` 完成安装。不要覆盖已有站点。
 
 门禁在临时目录中组包、解包，再用干净环境和安装种子运行时间契约、SDK、功能 smoke、安装、主线恢复及内容/插件回归，默认清理临时目录。用 `--verify-only` 仅校验快照、种子和运行时；`--test <脚本名>` 可重复指定子集；`--keep-workspace` 保留现场，`--temp-root <现有短路径>` 可减轻 Windows 路径长度问题。
 
@@ -74,7 +80,7 @@ HTTP 请求 → 静态/动态路由 → 方法槽 → 会话与权限 → 原业
 | 记住登录保留时间 `admin_remember_days` | 7 天 | 1–30 天 | 勾选后 Cookie 与服务端会话均从登录时起保留指定天数，操作不延长到期日，应用于后续登录；两步验证完成和凭据轮换保留该模式 |
 | 同账号最多登录数量 `admin_session_limit` | 5 | 1–100 | 后台会话超限时退出最久未活跃的会话，降低上限立即执行 |
 
-旧版 `global.json` 会在读取时自动补齐字段，保存时再写回；缺失或无效的配置值使用默认期限。后台会话仍保存在内存中，重启或重载服务后需重新登录。
+`data/options/global.json` 中缺失的旧版字段会在读取时补齐，保存时再写回；缺失或无效的配置值使用默认期限。后台会话仍保存在内存中，重启或重载服务后需重新登录。
 
 「后台登录保护」提供失败锁定次数（默认 5 次，范围 1–100）和初始冷却时间（默认 300 秒，范围 1–86400）。按后台来源 IP 独立计数，登录成功清零；连续触发时冷却时间按触发次数递增，新锁定使用当前配置。
 
@@ -90,9 +96,9 @@ HTTP 请求 → 静态/动态路由 → 方法槽 → 会话与权限 → 原业
 
 ## 会员身份服务
 
-账号、已验证手机、已验证邮箱均可登录，支持 GitHub / 微信授权、JWT、持久会话、验证码换绑和找回、验证状态展示及安全问题辅助恢复。用户页面 `/account/index.html`；后台前台用户工具栏提供账户与登录设置。配置私有保存于 `db/identity.json`，第三方与送达服务默认未启用。
+账号、已验证手机、已验证邮箱均可登录，支持 GitHub / 微信授权、JWT、持久会话、验证码换绑和找回、验证状态展示及安全问题辅助恢复。用户页面 `/account/index.html`；后台前台用户工具栏提供账户与登录设置。配置私有保存于 `data/db/identity.json`，第三方与送达服务默认未启用。
 
-部署、API、客户端更新、迁移和功能验证见 [身份服务文档](docs/identity-api.md)，实施记录见 [实施方案](docs/账号与身份服务实施方案.md)。尚未验证真实第三方应用及短信/邮件，需网站配置自己的凭据。
+部署、API、客户端更新和功能验证见[身份服务文档](docs/identity-api.md)，数据库结构变更见[身份数据库迁移](docs/identity-migrations.md)，实施记录见[实施方案](docs/账号与身份服务实施方案.md)。尚未验证真实第三方应用及短信/邮件，需网站配置自己的凭据。
 
 短信支持注册式平台适配，内置阿里云、腾讯云、华为云、百度、云片、创蓝、容联、SUBMAIL 与通用 Webhook；验证码校验复用身份服务，通知使用后台模板。扩展和接入见 [短信服务接口](docs/sms-service.md)，真实运营商送达仍需配置凭据后验证。
 
@@ -114,7 +120,7 @@ python tests/global_config_e2e.py --protected-entry
 python tests/mainline_recovery_e2e.py
 ```
 
-测试默认监听 `127.0.0.1:19081`，使用 `tests/.runtime/` 下的独立数据库副本和临时账号，不写入根目录主库。也会校验 757 项 v1 页面、模板、静态资源及插件资产的 SHA-256。测试专用 URI 只存在于 `tests/host.c`，正式入口不包含它们。
+测试默认监听 `127.0.0.1:19081`，使用 `tests/.runtime/` 下的独立数据库副本和临时账号，不写入站点的 `data/db/main.db`。也会校验 757 项 v1 页面、模板、静态资源及插件资产的 SHA-256。测试专用 URI 只存在于 `tests/host.c`，正式入口不包含它们。
 
 `tests/write_regression.py` 随 smoke 测试自动执行，覆盖管理端写入失败、零影响行、失败后重试、删除账号撤销所有会话，以及权限关联迁移和余额流水的事务回滚；故障注入仅作用于测试库。
 

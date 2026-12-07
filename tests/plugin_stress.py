@@ -60,7 +60,7 @@ def wait_ready(proc, port):
     return False
 
 def ledger_clean(target, xid):
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         active = db.execute("SELECT COUNT(*) FROM plugin_resource WHERE xid=? AND status='active'", (xid,)).fetchone()[0]
         routes = db.execute("SELECT COUNT(*) FROM uris WHERE plugin_xid=?", (xid,)).fetchone()[0]
         menus = db.execute("SELECT COUNT(*) FROM menu WHERE plugin_xid=? AND isDelete=0", (xid,)).fetchone()[0]
@@ -108,7 +108,7 @@ def main():
     ok = ok and s == 200
     reload_sec = time.perf_counter() - t0
     rss2, h2 = metrics(proc.pid)
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         gens = db.execute("SELECT COUNT(*), MAX(generation) FROM plugin_generation WHERE xid='hello-sdk'").fetchone()
     results['generations'] = dict(cycles=50 if ok else i, ok=ok, sec=round(reload_sec, 1),
                                   rss_mb=rss2//1048576, handles=h2, gen_rows=gens)

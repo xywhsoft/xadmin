@@ -244,7 +244,7 @@ class GdbServer:
     def fixture(self):
         target = smoke.fixture(PORT)
         # 打开全部被测插件
-        with sqlite3.connect(target / 'db/main.db') as db:
+        with sqlite3.connect(target / 'data/db/main.db') as db:
             db.execute("UPDATE plugin_runtime SET enabled=0")
             db.execute("UPDATE plugin_runtime SET enabled=1 WHERE xid IN (%s)"
                        % ','.join("'%s'" % x for x in PLUGINS))
@@ -445,7 +445,7 @@ def worker_writer(stop, seed):
             ck = None
             continue
         try:
-            with sqlite3.connect(SRV.target / 'db/main.db') as db:
+            with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
                 row = db.execute("SELECT id FROM user WHERE user=? AND isDelete=0", (name,)).fetchone()
             if row:
                 uid = row[0]
@@ -465,7 +465,7 @@ def worker_writer(stop, seed):
             ck = None
         else:
             try:
-                with sqlite3.connect(SRV.target / 'db/main.db') as db:
+                with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
                     row = db.execute("SELECT id FROM role WHERE name=? AND isDelete=0", (rname,)).fetchone()
                 if row:
                     c.request('DELETE', '/admin/auth/role?id=%d' % row[0], None, ck, bucket='write')
@@ -688,7 +688,7 @@ def db_sanity_loop(stop):
         time.sleep(120)
         n += 1
         try:
-            with sqlite3.connect(SRV.target / 'db/main.db') as db:
+            with sqlite3.connect(SRV.target / 'data/db/main.db') as db:
                 users = db.execute("SELECT COUNT(*) FROM user WHERE user LIKE 'ext_w_%' AND isDelete=0").fetchone()[0]
                 logs_n = db.execute("SELECT COUNT(*) FROM logs").fetchone()[0]
             if users > 500:

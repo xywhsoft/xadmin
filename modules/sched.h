@@ -1667,7 +1667,7 @@ bool Sched_ClearLogs(int64 taskId, str* outMessage)
 void Sched_Init(void)
 {
 	printf("        Sched_Init \n");
-	G_SchedPath = xrtPathJoin(AppPath, "data/sched");
+	G_SchedPath = AppDataPath("sched");
 	G_SchedCachePath = xrtPathJoin(G_SchedPath, "cache");
 	G_SchedXSPath = xrtPathJoin(xsAppPath(), "xs.exe");
 	xrtDirCreateAll(G_SchedCachePath);

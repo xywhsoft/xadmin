@@ -38,7 +38,7 @@ try:
     check('enable cms.article (22 packs)', json.loads(body).get('result') is True, body[:200])
     print('  (enable took %.1fs)' % took)
     if 'result\\":true' not in body.decode('utf-8', 'ignore') and b'true' not in body:
-        with sqlite3.connect(target / 'db/main.db') as db:
+        with sqlite3.connect(target / 'data/db/main.db') as db:
             row = db.execute("SELECT error_message FROM plugin_generation WHERE xid='cms.article' ORDER BY id DESC LIMIT 1").fetchone()
         if row and row[0]:
             print('  ERR:', row[0][:600])
@@ -79,7 +79,7 @@ try:
     st, _, _ = smoke.request(PORT, 'GET', '/admin/view/plugin/cms.article', cookie=cookie)
     check('admin view', st == 200, 'status=%d' % st)
     # 注册的路由规模（台账）
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         n = db.execute("SELECT COUNT(*) FROM plugin_resource WHERE xid='cms.article' AND resource_type='route' AND status='active'").fetchone()[0]
         a = db.execute("SELECT COUNT(*) FROM auth WHERE plugin_xid='cms.article' AND isDelete=0").fetchone()[0]
     check('routes registered (100+)', n >= 100, 'routes=%d' % n)

@@ -4,6 +4,8 @@ from contextlib import closing
 import sqlite3
 
 
+SEED_SQL = 'data/install/init.sql'
+
 # The release seed may contain schema and built-in permissions/menus only.
 SEED_DATA_TABLES = frozenset({
     'auth', 'authgroup', 'memberauth', 'memberauthgroup', 'membergroup',
@@ -27,5 +29,5 @@ def seed_database(script, database=':memory:'):
             if not name.lower().startswith('sqlite_') and name.lower() not in SEED_DATA_TABLES:
                 identifier = '"' + name.replace('"', '""') + '"'
                 if db.execute(f'SELECT 1 FROM {identifier} LIMIT 1').fetchone():
-                    raise ValueError(f'install/init.sql contains unexpected seed rows in {name}')
+                    raise ValueError(f'{SEED_SQL} contains unexpected seed rows in {name}')
         db.commit()

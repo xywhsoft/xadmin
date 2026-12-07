@@ -25,7 +25,7 @@ def main():
         except OSError: pass
         time.sleep(0.25)
     import sqlite3
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         db.execute('UPDATE sched_task SET enabled = 0')
         db.commit()
     ck = admin_cookie(c)

@@ -253,6 +253,8 @@ xs.exe 已编译 xacme 扩展。需确认 TCC 符号表中是否已包含（`imp
 
 ### 7.2 DNS 凭证加密
 
+以下保留设计时的路径示例；现行全局配置路径为 `data/options/global.json`，参见[数据目录与离线迁移](data-layout.md)。
+
 ```c
 // 加密：AES-256-CBC，密钥 = SHA256(global_secret + account_id)
 // 解密：同密钥解密

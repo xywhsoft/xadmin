@@ -109,7 +109,7 @@ try:
     st, _, body = smoke.request(PORT, 'GET', '/api/plugin/hello-sdk/unregister')
     check('route token unregisters', st == 200 and json.loads(body)['result'])
     check('unregistered route returns 404', smoke.request(PORT, 'GET', temp)[0] == 404)
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         ledger = db.execute("SELECT status FROM plugin_resource WHERE xid='hello-sdk' AND resource_ref=?", (temp,)).fetchall()
     check('unregistered route ledger is closed', ledger == [('removed',)], ledger)
 
@@ -129,9 +129,11 @@ try:
                                 {'welcome_message': 'saved-by-e2e'})
     r = json.loads(body)
     check('OptionSave ok + reload new value', r.get('result') is True and r.get('value') == 'saved-by-e2e', body[:150])
-    override = target / 'plugin_data/hello-sdk/option/runtime.json'
+    override = target / 'data/plugin_data/hello-sdk/option/runtime.json'
     check('option override file on disk', override.exists())
     if override.exists():
+        st, _, _ = smoke.request(PORT, 'GET', '/' + override.relative_to(target).as_posix(), cookie=cookie)
+        check('plugin override not served as a static file', st in (400, 403, 404), 'status=%d' % st)
         data = json.loads(override.read_text(encoding='utf-8'))
         check('override file structure classList', data.get('classList', [{}])[0].get('options', [{}])[0].get('value') == 'saved-by-e2e')
     # 包内 option 文件必须保持原值（不被污染）

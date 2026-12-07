@@ -13,7 +13,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_taxonomy'
     folder = site / 'plugin' / xid
-    db_path = site / 'db/plugin' / xid / 'plugin.db'
+    db_path = site / 'data/db/plugin' / xid / 'plugin.db'
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     model = {'xid': xid, 'title': 'Taxonomy upgrade',
              'fields': [{'name': 'title', 'type': 'text'}, {'name': 'score', 'type': 'integer', 'filterable': True}],
@@ -70,7 +70,7 @@ def main():
             with closing(sqlite3.connect(db_path)) as db, db:
                 db.execute('UPDATE tag SET content_count=900 WHERE id=?', (alpha,))
                 db.execute('UPDATE topic SET content_count=900 WHERE id=?', (featured,))
-            with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
                 grants = [row[0] for row in db.execute('SELECT id FROM auth WHERE plugin_xid=? AND name IN (?,?) AND isDelete=0',
                           (xid, xid + '.tag.view', xid + '.topic.view'))]
                 assert len(grants) == 2

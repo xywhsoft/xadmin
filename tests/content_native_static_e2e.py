@@ -15,7 +15,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_static'
     plugin = site / 'plugin' / xid
-    dbfile = site / 'db/plugin' / xid / 'plugin.db'
+    dbfile = site / 'data/db/plugin' / xid / 'plugin.db'
     root = ROOT / 'content/capability-pack/content.static'
     manifest_file = site / 'content/capability-pack/content.static/pack.json'
     admin = f'/admin/api/plugin/{xid}'
@@ -116,7 +116,7 @@ def main():
         assert not legacy_file.exists()
         archived = query('SELECT archive_key,pending FROM static_legacy_public WHERE path=?', (legacy_url,))
         assert len(archived) == 1 and archived[0][1] == 0
-        archive = site / 'plugin_data' / xid / 'static-legacy' / (archived[0][0] + '.html')
+        archive = site / 'data/plugin_data' / xid / 'static-legacy' / (archived[0][0] + '.html')
         assert archive.read_text(encoding='utf-8') == 'stale legacy bytes must not reach native clients'
         assert 'no-store' in headers.get('Cache-Control', '')
         assert request(port, 'HEAD', legacy_url)[0] == 200
@@ -125,7 +125,7 @@ def main():
         assert request(port, 'GET', static + '/rule/list')[0] == 302
         assert request(port, 'GET', static + '/generate', cookie=cookie)[0] == 405
 
-        with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
             view_grant = db.execute('SELECT id FROM auth WHERE name=? AND isDelete=0', (xid + '.static.view',)).fetchone()
             assert view_grant
             db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([1, view_grant[0]]),))

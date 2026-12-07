@@ -72,7 +72,7 @@ def main():
             assert Path(packages[key]['path']).resolve() == pack_root / key
         assert Path(packages[custom.name]['path']).resolve() == custom
         assert packages['content.category']['title'] == manifests['content.category']['title']
-        with closing(sqlite3.connect(site / 'db/main.db')) as db:
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
             original_id, = db.execute("SELECT id FROM content_pack WHERE pack_id='content.category'").fetchone()
         call('/admin/content/pack/options', {'packId': 'content.category', 'options': {'maxDepth': 8}})
 
@@ -88,7 +88,7 @@ def main():
     with server(site, port):
         cookie = login()
         assert Path(call('/admin/content/pack?packId=content.category')['data']['path']).resolve() == moved
-        with closing(sqlite3.connect(site / 'db/main.db')) as db:
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
             assert db.execute("SELECT id FROM content_pack WHERE pack_id='content.category'").fetchone() == (original_id,)
             value, = db.execute("SELECT options_json FROM content_pack_option WHERE pack_id='content.category'").fetchone()
             assert json.loads(value) == {'maxDepth': 8}

@@ -19,7 +19,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_workflow'
     folder = site / 'plugin' / xid
-    dbfile = site / 'db/plugin' / xid / 'plugin.db'
+    dbfile = site / 'data/db/plugin' / xid / 'plugin.db'
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     flow = admin + '/workflow'
     model = {
@@ -142,7 +142,7 @@ def main():
         action(blocked, 'schedule', publishAt=native_time() + 3600000)
         assert api('GET', flow + '/stats')['data']['scheduledDue']['blockedTimestampCount'] == 1
 
-        with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
             grant_ids = [row[0] for row in db.execute('SELECT id FROM auth WHERE name IN (?,?) AND isDelete=0',
                 (xid + '.workflow.view', xid + '.workflow.review'))]
             assert len(grant_ids) == 2
@@ -239,7 +239,7 @@ def main():
         assert [row['id'] for row in search('Pending')] == [work]
 
         auto_xid = 'qa.workflow_queue'
-        auto_db = site / 'db/plugin' / auto_xid / 'plugin.db'
+        auto_db = site / 'data/db/plugin' / auto_xid / 'plugin.db'
         auto_admin = f'/admin/api/plugin/{auto_xid}'
         auto_model = {'xid': auto_xid, 'title': 'Workflow queue', 'fields': [{'name': 'title', 'type': 'text'}],
                       'capabilities': [{'key': 'content.workflow', 'config': {'schedulePollSeconds': 1}}]}

@@ -46,7 +46,7 @@ def main():
         admin(api + '/form/save', {'formKey': 'bench', 'title': 'Form', 'schemaJson': json.dumps(schema),
                                  'contentId': content, 'status': 1})
         timestamp = time.time_ns() // 1_000_000 + 62_135_596_800_000
-        database = site / 'db/plugin' / xid / 'plugin.db'
+        database = site / 'data/db/plugin' / xid / 'plugin.db'
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<50000) "
                        "INSERT INTO content_form_submission(form_id,content_id,ip,create_time) "

@@ -2,8 +2,23 @@
 /temp/
 *.db-wal
 *.db-shm
+*.db-journal
 __pycache__/
 /tests/.runtime/
+
+# Site-local secrets and private plugin state in the current data/ layout.
+/data/db/identity.json
+/data/db/identity-before-*.db
+/data/db/mfa.key
+/data/db/plugin/web-search/
+/data/db/plugin/billing/
+/data/db/plugin/model-gateway/
+/data/plugin_data/web-search/credentials.json
+/data/plugin_data/web-search/.xrt-write-*.tmp
+/data/plugin_data/model-gateway/
+/data/plugin_data/billing/
+
+# Keep the same protections for existing deployments until offline migration.
 /db/identity.json
 /db/identity-before-*.db
 /plugin_data/web-search/credentials.json

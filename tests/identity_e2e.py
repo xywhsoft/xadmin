@@ -15,14 +15,14 @@ def b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
 
 def run(args):
-    original = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    original = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
     target = fixture(args.port)
     config=json.loads((target/'xs.json').read_text())
     config['services'][0]['host_default']['devfile']=str(target/'main.c')
     (target/'xs.json').write_text(json.dumps(config))
-    (target/'db/identity.json').write_text(json.dumps({
+    (target/'data/db/identity.json').write_text(json.dumps({
         'public_origin': f'http://127.0.0.1:{args.port}', 'default_country_code': '+86'}))
-    db_path = target/'db/main.db'
+    db_path = target/'data/db/main.db'
     with sqlite3.connect(db_path) as db:
         name, salt = 'legacy_identity', 'old-salt'
         stored = hashlib.sha256((name+salt+client_hash(name,PASSWORD)).encode()).hexdigest().upper()
@@ -131,8 +131,8 @@ def run(args):
         call('GET','/api/v1/profile',headers=bearer)
         call('GET','/api/v1/profile',cookie=cookie)
         # An optional absolute cap applies after restart without reviving expired sessions.
-        policy=json.loads((target/'db/identity.json').read_text());policy['session_max_days']=1
-        (target/'db/identity.json').write_text(json.dumps(policy))
+        policy=json.loads((target/'data/db/identity.json').read_text());policy['session_max_days']=1
+        (target/'data/db/identity.json').write_text(json.dumps(policy))
         cap_claims=json.loads(base64.urlsafe_b64decode(data['access_token'].split('.')[1]+'=='))
         sql('UPDATE member_session SET created_at=? WHERE sid=?',(int(time.time())-2*86400,cap_claims['sid']))
         process.terminate();process.wait(timeout=10)
@@ -151,7 +151,7 @@ def run(args):
         call('POST','/api/v1/logout',{},cookie)
         call('GET','/api/v1/profile',headers=bearer,status=401)
         call('POST','/api/v1/token/refresh',{'refresh_token':data['refresh_token']},status=401)
-        assert hashlib.sha256((ROOT/'db/main.db').read_bytes()).digest()==original
+        assert hashlib.sha256((ROOT/'data/db/main.db').read_bytes()).digest()==original
         print('PASS sessions survive restart; logout revocation persists; real user DB unchanged')
     finally:
         process.terminate()

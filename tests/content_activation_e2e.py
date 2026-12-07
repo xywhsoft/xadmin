@@ -17,8 +17,8 @@ def main():
     site = fixture(port)
     xid = 'qa.activation'
     candidate = site / 'plugin' / xid
-    main_db = site / 'db/main.db'
-    private_db = site / 'db/plugin' / xid / 'plugin.db'
+    main_db = site / 'data/db/main.db'
+    private_db = site / 'data/db/plugin' / xid / 'plugin.db'
     sdk_asset = f'/plugin-static/{xid}/content-packs/content.static/native/workbench.js'
     admin = f'/admin/api/plugin/{xid}'
     public = f'/api/plugin/{xid}'

@@ -20,7 +20,7 @@ RAW = 'Standalone raw {{ unchanged }} 页面'
 
 
 def checks(site, port):
-    database = site / 'db/main.db'
+    database = site / 'data/db/main.db'
     cookie = None
 
     def sql(statement, params=()):

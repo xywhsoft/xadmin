@@ -15,7 +15,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_media'
     folder = site / 'plugin' / xid
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     options = {'maxListRows': 50, 'maxRefListRows': 3, 'maxDetailMediaRows': 3, 'maxPublicRefCheckRows': 2,
                'maxBatchRows': 3, 'maxRequestBytes': 4096, 'maxAssetSizeBytes': 1024, 'maxImageDimension': 120,
@@ -84,7 +84,7 @@ def main():
         save('Draft article', draft=True, cover_media_id=draft_asset)
         refs = rows('SELECT id,media_id,ref_type,create_time FROM content_media_ref WHERE content_id=? ORDER BY id', (story,))
         assert [(row[1], row[2]) for row in refs] == [(cover, 'cover'), (body, 'body')]
-        with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
             view_id = db.execute('SELECT id FROM auth WHERE name=? AND isDelete=0', (xid + '.media.view',)).fetchone()[0]
             db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([1, view_id]),))
         viewer = login(USER + '_denied')

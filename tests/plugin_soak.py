@@ -266,11 +266,11 @@ class Soak:
                 for k in ('requests', 'http_5xx', 'conn_errors'):
                     self.counters[k] = 0
             pm = metrics(proc.pid)
-            db_bytes = (self.target / 'db/main.db').stat().st_size
+            db_bytes = (self.target / 'data/db/main.db').stat().st_size
             # DB 不变量：停止插件的台账必须无 active 残留
             ledger_ok = True
             try:
-                with sqlite3.connect(self.target / 'db/main.db') as db:
+                with sqlite3.connect(self.target / 'data/db/main.db') as db:
                     for xid in PLUGINS:
                         enabled = db.execute('SELECT enabled FROM plugin_runtime WHERE xid=?', (xid,)).fetchone()
                         if enabled and not enabled[0]:
@@ -312,7 +312,7 @@ def main():
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
 
-    root_hash = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).hexdigest()
+    root_hash = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).hexdigest()
     target = smoke.fixture(args.port)
     shutil.copytree(ROOT / 'tests/plugins/guestbook_v3', target / 'plugin/guestbook_v3')
     log = open(target / 'soak_server.log', 'ab')
@@ -366,7 +366,7 @@ def main():
                 proc.kill()
         log.close()
 
-    unchanged = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).hexdigest() == root_hash
+    unchanged = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).hexdigest() == root_hash
     summary = {
         'server_alive_at_end': alive,
         'fatal': soak.fatal,

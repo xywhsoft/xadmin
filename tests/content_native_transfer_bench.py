@@ -40,7 +40,7 @@ def main():
             marker + '\n\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench-export", TransferBench_Export),'
             '\n\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench-import", TransferBench_Import),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
-        database = site / 'db/plugin' / xid / 'plugin.db'
+        database = site / 'data/db/plugin' / xid / 'plugin.db'
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<18000) "
                        "INSERT INTO content_item(title,status,is_draft,delete_time,create_time,update_time,f_points,f_body) "

@@ -1,8 +1,14 @@
-/* 本代应用状态。数据库与资源路径只在此处解析，不再依赖 data/script。 */
+/* 站点代码和静态资源使用 AppPath；站点数据统一从 DataPath 派生。 */
 #define SQL_PREPARE_DEFAULT (SQLITE_PREPARE_PERSISTENT | SQLITE_PREPARE_DONT_LOG)
 static char* AppPath;
+static char* DataPath;
 static char* DBPath;
 static char* OptionPath;
+
+static char* AppDataPath(const char* relative)
+{
+	return xrtPathJoin(DataPath, relative);
+}
 static const char* HTTP_CT_HTML = "Content-Type: text/html; charset=utf-8\r\n";
 static const char* HTTP_CT_TEXT = "Content-Type: text/plain; charset=utf-8\r\n";
 static const char* HTTP_CT_JSON = "Content-Type: application/json; charset=utf-8\r\n";

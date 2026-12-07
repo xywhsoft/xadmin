@@ -88,7 +88,7 @@ def run(args):
         config['services'][0]['host_default'].update(tls_cert=str(target/'leaf.pem'), tls_key=str(target/'leaf.key'))
         (target / 'xs.json').write_text(json.dumps(config))
         tls_context = ssl.create_default_context(cafile=target/'ca.pem')
-    (target / 'db/identity.json').write_text(json.dumps({'public_origin': origin}))
+    (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': origin}))
     log = target / 'server.log'
     clients = []
     with log.open('wb') as output:

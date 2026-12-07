@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """安装向导 e2e：全新部署（无 db、无 lock）→ 向导接管 → POST 建库建超管 → 登录成功。
-负例：非法用户名/非十六进制哈希拒绝；存量部署（db 在、lock 缺）不进向导。"""
-import sys, time, subprocess, json, hashlib, sqlite3, shutil, os, argparse, tempfile
+负例：拒绝混合目录布局和非法安装请求；存量部署（db 在、lock 缺）不进向导。"""
+import sys, time, subprocess, json, sqlite3, shutil, os, argparse, tempfile
 from contextlib import closing
+from http.client import BadStatusLine
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
 from pathlib import Path
 import importlib.util
@@ -37,13 +38,13 @@ def fresh_fixture(target, port):
     for name in ('wwwroot', 'page', 'template', 'src', 'modules', 'include', 'route_http',
                  'plugin_sdk', 'content', 'site'):
         shutil.copytree(ROOT / name, target / name)
-    (target / 'install').mkdir()
+    (target / 'data/install').mkdir(parents=True)
     for name in ('options', 'forms'):
-        shutil.copytree(ROOT / 'install' / name, target / name)
-    for name in ('main.c', 'route.h', 'install/init.sql'):
+        shutil.copytree(ROOT / 'data/install' / name, target / 'data' / name)
+    for name in ('main.c', 'route.h', 'data/install/init.sql'):
         shutil.copy2(ROOT / name, target / name)
     shutil.copytree(ROOT / 'tests/plugins/hello-sdk', target / 'plugin/hello-sdk')
-    for name in ('db', 'logs', 'temp', 'plugin_data'):
+    for name in ('data/db', 'data/plugin_data', 'logs', 'temp'):
         (target / name).mkdir()
     write_config(target, port)
 
@@ -68,20 +69,26 @@ def wait_up(proc, port, target):
         if proc.poll() is not None:
             raise RuntimeError('server exited early:\n' + (target / 'server.log').read_text(encoding='utf-8', errors='replace')[-1500:])
         try:
-            if smoke.request(port, 'GET', '/')[0] in (200, 404, 302, 503):
+            if smoke.request(port, 'GET', '/', timeout=1)[0] in (200, 404, 302, 503):
                 return
         except OSError:
             pass
+        except BadStatusLine as error:
+            # An ephemeral client port can equal the target port before xs binds.
+            # Retry an echoed probe from that self-connection, not other bad responses.
+            if error.line != 'GET / HTTP/1.1\r\n':
+                raise
         time.sleep(0.3)
     raise RuntimeError('server never came up')
 
 ADMIN = 'installer1'
 PWD = 'Install#2026'
+chash = smoke.client_hash(ADMIN, PWD)
 
 # ---------- 夹具一：全新部署 ----------
 PORT = args.port
 with closing(sqlite3.connect(':memory:')) as seed:
-    seed.executescript((ROOT / 'install/init.sql').read_text(encoding='utf-8-sig'))
+    seed.executescript((ROOT / 'data/install/init.sql').read_text(encoding='utf-8-sig'))
     seed_counts = (seed.execute('SELECT COUNT(*) FROM user').fetchone()[0],
                    seed.execute('SELECT COUNT(*) FROM member').fetchone()[0])
 check('SQL seed has no admin or member accounts', seed_counts == (0, 0), seed_counts)
@@ -90,7 +97,26 @@ if fail:
 
 workspace = tempfile.TemporaryDirectory(prefix='xadmin-install-')
 target = Path(workspace.name)
-fresh_fixture(target, PORT)
+fresh_fixture(target, PORT + 1)
+
+# A leftover flat settings directory must block startup, not trigger a new install.
+legacy_options = target / 'options'
+legacy_options.mkdir()
+proc = boot(target)
+try:
+    wait_up(proc, PORT + 1, target)
+    st, _, _ = smoke.request(PORT + 1, 'POST', '/', {'username': ADMIN, 'password': chash})
+    check('mixed layout rejects installation', st == 503, 'status=%d' % st)
+    check('mixed layout leaves the site uninstalled',
+          not (target / 'data/db/main.db').exists() and not (target / 'install.lock').exists())
+finally:
+    stop(proc)
+legacy_options.rmdir()
+if fail:
+    workspace.cleanup()
+    sys.exit(1)
+
+write_config(target, PORT)
 proc = boot(target)
 try:
     wait_up(proc, PORT, target)
@@ -106,7 +132,9 @@ try:
               and b'<html' not in body[:100].lower(), (st, headers.get('Content-Type')))
         st, headers, body = smoke.request(PORT, 'HEAD', asset)
         check('wizard HEAD ' + asset, st == 200 and not body and content_type in headers.get('Content-Type', ''))
-    for private in ('/db/main.db', '/main.c', '/layui/../db/main.db', '/layui/%2e%2e/db/main.db'):
+    for private in ('/data/db/main.db', '/data/install/init.sql', '/data/options/global.json',
+                    '/data/forms/demo_form.json', '/main.c',
+                    '/layui/../data/db/main.db', '/layui/%2e%2e/data/db/main.db'):
         st, _, body = smoke.request(PORT, 'GET', private)
         check('wizard does not expose ' + private, st in (200,400,403,404) and
               (st != 200 or 'xAdmin 安装'.encode() in body))
@@ -118,11 +146,11 @@ try:
     st, _, body = smoke.request(PORT, 'POST', '/', {'username': ADMIN, 'password': 'A' * 64})
     check('uppercase hash rejected consistently with login', st == 400 and not json.loads(body)['result'])
     # 正例：安装（客户端哈希 = sha256(user + "_xywhsoft_" + pwd)）
-    chash = hashlib.sha256((ADMIN + '_xywhsoft_' + PWD).encode()).hexdigest()
     st, _, body = smoke.request(PORT, 'POST', '/', {'username': ADMIN, 'password': chash})
     check('install succeeds', st == 200 and json.loads(body)['result'] is True, body[:200])
     check('install returns login destination', json.loads(body).get('loginPath') == '/admin/login')
     check('install.lock written', (target / 'install.lock').exists())
+    check('main database published under data', (target / 'data/db/main.db').is_file())
     # 安装后立即可登录
     st, hd, body = smoke.request(PORT, 'POST', '/admin/login',
                                  {'username': ADMIN, 'password': chash})
@@ -139,7 +167,7 @@ try:
           all(item.get('href') != logs for item in menu))
     check('system logs page remains reachable', smoke.request(PORT, 'GET', logs, cookie=cookie)[0] == 200)
     # Check counts and role predicates only; never select stored account data.
-    with closing(sqlite3.connect(target / 'db/main.db')) as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         admin_count = db.execute('SELECT COUNT(*) FROM user').fetchone()[0]
         installer_count = db.execute('SELECT COUNT(*) FROM user WHERE user=? AND role=1 AND authLevel=999 AND isDelete=0',
                                      (ADMIN,)).fetchone()[0]
@@ -149,13 +177,13 @@ try:
           (admin_count, installer_count, member_count))
 
     # Check audit behavior independently of plugin configuration directory creation.
-    (target / 'options/plugin').mkdir(exist_ok=True)
+    (target / 'data/options/plugin').mkdir(exist_ok=True)
     settings_path = '/admin/plugin/settings'
     st, _, body = smoke.request(PORT, 'POST', settings_path + '?name=hello-sdk',
                                  {'name': 'hello-sdk', 'config': {'welcomeMessage': 'install audit fixture'}},
                                  cookie=cookie)
     check('plugin settings save succeeds', st == 200 and json.loads(body).get('result') is True, 'status=%d' % st)
-    with closing(sqlite3.connect(target / 'db/main.db')) as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         settings_audit = db.execute('SELECT COUNT(*), COUNT(CASE WHEN user=? AND ip IS NOT NULL '
                                     "AND ip != '' AND createTime > 0 AND param='' AND body='' THEN 1 END) "
                                     "FROM logs WHERE uri=? AND method='POST'", (ADMIN, settings_path)).fetchone()
@@ -176,6 +204,8 @@ try:
     }, 'status=%d' % st)
     st, _, body = smoke.request(PORT, 'GET', '/api/v1/auth/providers')
     check('unconfigured third parties remain disabled', st == 200 and json.loads(body)['data']['providers'] == [], body[:150])
+    flat = [name for name in ('db', 'forms', 'install', 'options', 'plugin_data') if (target / name).exists()]
+    check('installation and requests leave no flat data directories', not flat, flat)
 finally:
     stop(proc)
 

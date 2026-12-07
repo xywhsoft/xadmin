@@ -6,7 +6,7 @@ import sqlite3
 
 
 def checks(port, target, cookie, login_path, request, client_hash, password):
-    database = target / 'db/main.db'
+    database = target / 'data/db/main.db'
 
     def query(sql, params=()):
         with sqlite3.connect(database) as db:
@@ -135,7 +135,7 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
         'authLevel': 300, 'password': client_hash('level_admin', password)})
     user_id = created['data']['id']
     assert query('SELECT authLevel FROM user WHERE id=?', (user_id,)) == [(300,)]
-    level_file = target / 'options/level-regression.json'
+    level_file = target / 'data/options/level-regression.json'
     level_file.write_text(json.dumps({'title': 'Test only', 'authLevel': 400, 'classList': []}), encoding='utf-8')
     try:
         session = login('level_admin')

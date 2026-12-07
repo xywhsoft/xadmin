@@ -58,8 +58,8 @@ typedef struct PluginPeriodicTask {
 typedef struct PluginInstance {
 	char xid[PLUGIN_NAME_MAX];
 	char rootPath[PLUGIN_PATH_MAX];   /* package root of the loaded image */
-	char dataPath[PLUGIN_PATH_MAX];   /* AppPath/plugin_data/<xid> */
-	char dbPath[PLUGIN_PATH_MAX];     /* AppPath/db/plugin/<xid>/plugin.db */
+	char dataPath[PLUGIN_PATH_MAX];   /* DataPath/plugin_data/<xid> */
+	char dbPath[PLUGIN_PATH_MAX];     /* DBPath/plugin/<xid>/plugin.db */
 	char pageDir[32];                 /* manifest resources.page，缺省 page */
 	char templateDir[32];             /* manifest resources.template，缺省 template */
 	char optionDir[32];               /* manifest resources.option，缺省 option */
@@ -541,7 +541,7 @@ char* XAdmin_RenderPluginTemplate(XAdminPluginHandle plugin_handle, const char* 
 	return sOutput;
 }
 
-/* 选项装载：数据目录覆盖（plugin_data/<xid>/option/）优先，其次包内 option 目录。 */
+/* 选项装载：数据目录覆盖（data/plugin_data/<xid>/option/）优先，其次包内 option 目录。 */
 static xvalue* Plugin_OptionLoad(PluginInstance* inst, const char* sFileName)
 {
 	char* sDir; char* sPath; xvalue* tbl;
@@ -768,7 +768,28 @@ static sqlite3_int64 Plugin_LastRow(void)
 	return sqlite3_last_insert_rowid(G_DB);
 }
 
-/* v1 库中的旧布局路径（hosts/xadmin[/data]/plugin/...）幂等转换为主线布局。 */
+static void Plugin_DataPaths(const char* xid, char** data, char** db)
+{
+	xstrview parts[] = {xrtStrView(DataPath), XRT_STR_LITERAL("plugin_data"), xrtStrView(xid)};
+	*data = xrtPathBuild(parts, 3, XPATH_NATIVE);
+	xstrview dbParts[] = {xrtStrView(DBPath), XRT_STR_LITERAL("plugin"), xrtStrView(xid), XRT_STR_LITERAL("plugin.db")};
+	*db = xrtPathBuild(dbParts, 4, XPATH_NATIVE);
+}
+
+static bool Plugin_InitDataPaths(PluginInstance* inst, const char* xid)
+{
+	char* data; char* db;
+	Plugin_DataPaths(xid, &data, &db);
+	bool ok = data && db && strlen(data) < sizeof(inst->dataPath) && strlen(db) < sizeof(inst->dbPath);
+	if (ok) {
+		strcpy(inst->dataPath, data);
+		strcpy(inst->dbPath, db);
+	}
+	xrtFree(db); xrtFree(data);
+	return ok;
+}
+
+/* Rebind catalog paths after moving a deployment; do not alter plugin state. */
 static void Plugin_ConvertLegacyPaths(void)
 {
 	sqlite3_stmt* stmt = NULL;
@@ -776,22 +797,27 @@ static void Plugin_ConvertLegacyPaths(void)
 		return;
 	while (sqlite3_step(stmt) == SQLITE_ROW) {
 		const char* sXid = (const char*)sqlite3_column_text(stmt, 0);
+		if (!Plugin_XidValid(sXid)) continue;
 		char* sRoot = xrtPathJoin(AppPath, "plugin");
 		char* sInstall = xrtPathJoin(sRoot, sXid);
-		char* sDataRoot = xrtPathJoin(AppPath, "plugin_data");
-		char* sData = xrtPathJoin(sDataRoot, sXid);
-		char* sDbRoot = xrtPathJoin(AppPath, "db");
-		char* sDbRoot2 = xrtPathJoin(sDbRoot, "plugin");
-		char* sDbDir = xrtPathJoin(sDbRoot2, sXid);
-		char* sDb = xrtPathJoin(sDbDir, "plugin.db");
-		char* sSql;
-		sSql = xrtFormat(
-			"UPDATE plugin_package SET install_path='%s' WHERE xid='%s' AND install_path != '%s';"
-			"UPDATE plugin_runtime SET data_path='%s', private_db_path='%s' WHERE xid='%s' AND (data_path != '%s' OR private_db_path != '%s');",
-			sInstall, sXid, sInstall, sData, sDb, sXid, sData, sDb);
-		if (sSql) Plugin_Exec(sSql);
-		xrtFree(sSql); xrtFree(sDb); xrtFree(sDbDir); xrtFree(sDbRoot2); xrtFree(sDbRoot);
-		xrtFree(sData); xrtFree(sDataRoot); xrtFree(sInstall); xrtFree(sRoot);
+		char* sData; char* sDb;
+		Plugin_DataPaths(sXid, &sData, &sDb);
+		sqlite3_stmt* update = NULL;
+		if (sInstall && sqlite3_prepare_v2(G_DB, "UPDATE plugin_package SET install_path=?1 WHERE xid=?2 AND install_path IS NOT ?1", -1, &update, NULL) == SQLITE_OK) {
+			Plugin_BindText(update, 1, sInstall);
+			Plugin_BindText(update, 2, sXid);
+			sqlite3_step(update);
+		}
+		sqlite3_finalize(update);
+		update = NULL;
+		if (sData && sDb && sqlite3_prepare_v2(G_DB, "UPDATE plugin_runtime SET data_path=?1, private_db_path=?2 WHERE xid=?3 AND (data_path IS NOT ?1 OR private_db_path IS NOT ?2)", -1, &update, NULL) == SQLITE_OK) {
+			Plugin_BindText(update, 1, sData);
+			Plugin_BindText(update, 2, sDb);
+			Plugin_BindText(update, 3, sXid);
+			sqlite3_step(update);
+		}
+		sqlite3_finalize(update);
+		xrtFree(sDb); xrtFree(sData); xrtFree(sInstall); xrtFree(sRoot);
 	}
 	sqlite3_finalize(stmt);
 }
@@ -1802,8 +1828,11 @@ static PluginInstance* Plugin_RegisterGenerated(const char* sRootPath, const cha
 	memset(inst, 0, sizeof(*inst));
 	snprintf(inst->xid, sizeof(inst->xid), "%s", sXid);
 	snprintf(inst->rootPath, sizeof(inst->rootPath), "%s", sRootPath);
-	snprintf(inst->dataPath, sizeof(inst->dataPath), "%s", xrtPathJoin(xrtPathJoin(AppPath, "plugin_data"), (char*)sXid));
-	snprintf(inst->dbPath, sizeof(inst->dbPath), "%s", xrtPathJoin(xrtPathJoin(xrtPathJoin(AppPath, "db"), "plugin"), xrtFormat("%s/plugin.db", sXid)));
+	if (!Plugin_InitDataPaths(inst, sXid)) {
+		xrtValueRelease(manifest);
+		G_PluginCount--;
+		return NULL;
+	}
 	inst->manifest = manifest;
 	{
 		xvalue* res = ValueGet(manifest, "resources");
@@ -2656,9 +2685,9 @@ static void PluginHost_ContextInit(XS_HostInfo* host)
 	G_PluginHostContextTemplate.site_page_path = G_SitePagePath ? G_SitePagePath : xrtPathJoin(AppPath, "site");
 	G_PluginHostContextTemplate.tool_path = xrtPathJoin(AppPath, "tool");
 	G_PluginHostContextTemplate.option_path = OptionPath;
-	G_PluginHostContextTemplate.install_path = xrtPathJoin(AppPath, "install");
+	G_PluginHostContextTemplate.install_path = AppDataPath("install");
 	G_PluginHostContextTemplate.template_path = xrtPathJoin(AppPath, "template");
-	G_PluginHostContextTemplate.attachment_path = AttachmentPath ? AttachmentPath : xrtPathJoin(xrtPathJoin(AppPath, "data"), "uploads");
+	G_PluginHostContextTemplate.attachment_path = AttachmentPath ? AttachmentPath : AppDataPath("uploads");
 }
 
 /* ==================== 扫描与初始化 ==================== */
@@ -2697,8 +2726,13 @@ static int Plugin_ScanProc(const char* sPath, size_t iSize, bool bDir, void* pPa
 				snprintf(inst->xid, sizeof(inst->xid), "%s", sName);
 				snprintf(inst->rootPath, sizeof(inst->rootPath), "%s", image ? root : sPath);
 				inst->contentImage = image;
-				snprintf(inst->dataPath, sizeof(inst->dataPath), "%s", xrtPathJoin(xrtPathJoin(AppPath, "plugin_data"), sName));
-				snprintf(inst->dbPath, sizeof(inst->dbPath), "%s", xrtPathJoin(xrtPathJoin(xrtPathJoin(AppPath, "db"), "plugin"), xrtFormat("%s/plugin.db", sName)));
+				if (!Plugin_InitDataPaths(inst, sName)) {
+					printf("[plugin][warn] data path unavailable, skipped: %s\n", sName);
+					xrtValueRelease(manifest);
+					xrtFree(sManifestPath);
+					G_PluginCount--;
+					return 0;
+				}
 				inst->manifest = manifest;
 				inst->generation = 0;
 				/* 资源目录装载：resources.page/template/option/static（缺省同名约定目录） */

@@ -14,7 +14,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_access'
     package = site / 'plugin' / xid
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     admin = f'/admin/api/plugin/{xid}'
     public = f'/api/plugin/{xid}'
     rules = admin + '/access/rule'
@@ -122,7 +122,7 @@ def main():
             member = 'native_access_member'
             status, _, raw = request(port, 'POST', '/api/v1/register', {'username': member, 'password': PASSWORD})
             assert status == 201, raw
-            with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
                 db.execute('UPDATE member SET authLevel=12 WHERE username=?', (member,))
                 group_id = db.execute('SELECT groupId FROM member WHERE username=?', (member,)).fetchone()[0]
             status, member_headers, raw = request(port, 'POST', '/api/v1/login', {'identifier': member, 'password': PASSWORD})

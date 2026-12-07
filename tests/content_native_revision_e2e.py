@@ -14,7 +14,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_rev'
     folder = site / 'plugin' / xid
-    dbfile = site / 'db/plugin' / xid / 'plugin.db'
+    dbfile = site / 'data/db/plugin' / xid / 'plugin.db'
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     rev = admin + '/revision'
     model = {'xid': xid, 'title': 'Revision upgrade',
@@ -102,7 +102,7 @@ def main():
         old = snapshot(story)
         assert [row[1] for row in old] == [1, 2]
         original = old[0][0]
-        with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
             grant = db.execute('SELECT id FROM auth WHERE name=? AND isDelete=0', (xid + '.revision.view',)).fetchone()[0]
             db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([1, grant]),))
         viewer = login(USER + '_denied')

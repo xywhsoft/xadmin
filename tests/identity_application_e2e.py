@@ -18,7 +18,7 @@ from mfa_e2e import Client,totp
 
 def run(args):
     target = fixture(args.port, register_interval=0)
-    database = target / 'db/main.db'
+    database = target / 'data/db/main.db'
     origin = f'http://127.0.0.1:{args.port}'
     config = json.loads((target / 'xs.json').read_text())
     # smoke.fixture copies the entry point and its includes into AppRoot.
@@ -31,7 +31,7 @@ def run(args):
             'http://[::1]:{port}/api/v1/account/callback']},
         {'client_id': 'example-mobile', 'name': 'Example Mobile', 'redirect_uris': [
             'https://example.test/app/callback']}]}
-    (target / 'db/identity.json').write_text(json.dumps(identity))
+    (target / 'data/db/identity.json').write_text(json.dumps(identity))
     public = target / 'wwwroot/.well-known/assetlinks.json'
     public.parent.mkdir(parents=True, exist_ok=True)
     public.write_text('[]')

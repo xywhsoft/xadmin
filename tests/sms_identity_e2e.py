@@ -11,9 +11,9 @@ from smoke import ROOT, USER, PASSWORD, CSRF, client_hash, fixture, request
 
 
 def run(args):
-    original = hashlib.sha256((ROOT/'db/main.db').read_bytes()).digest()
+    original = hashlib.sha256((ROOT/'data/db/main.db').read_bytes()).digest()
     target = fixture(args.port, source_db=args.source_db)
-    dbpath = target/'db/main.db'
+    dbpath = target/'data/db/main.db'
     cfg = json.loads((target/'xs.json').read_text())
     cfg['services'][0]['host_default']['devfile'] = str(ROOT/'tests/sms_identity_host.c')
     (target/'xs.json').write_text(json.dumps(cfg))
@@ -21,7 +21,7 @@ def run(args):
            'templates': {'verification': {'type': 'verification', 'parameters': ['code', 'minutes', 'purpose', 'expires_in']},
                          'order_update': {'type': 'notification', 'parameters': ['order']},
                          'contact_changed': {'type': 'notification', 'parameters': []}}}
-    (target/'db/identity.json').write_text(json.dumps({'default_country_code': '+86', 'sms': sms}))
+    (target/'data/db/identity.json').write_text(json.dumps({'default_country_code': '+86', 'sms': sms}))
     log = target/'server.log'
     with log.open('wb') as out:
         process = subprocess.Popen([str(args.exe.resolve()), str(target/'xs.json')], cwd=ROOT, stdout=out, stderr=subprocess.STDOUT,
@@ -100,13 +100,13 @@ def run(args):
         csrf = {'X-CSRF-Token': settings['csrf_token']}
         patch = {'sms': {'options': {'url': 'https://new.example.test/send'}}}
         call('PUT', '/admin/member/identity/config', {'revision': settings['revision'], 'config': patch}, admin, headers=csrf)
-        stored = json.loads((target/'db/identity.json').read_text())
+        stored = json.loads((target/'data/db/identity.json').read_text())
         assert stored['sms']['options']['token'] == 'test-sms-secret'
         settings, _ = call('GET', '/admin/member/identity/config', cookie=admin)
         assert settings['reload_required']
         call('PUT', '/admin/member/identity/config', {'revision': settings['revision'], 'config': {'sms': {'provider': 'unregistered'}}}, admin, status=400, headers=csrf)
         print('PASS platform catalog, private key preservation/redaction, saved configuration isolation and unknown-platform rejection')
-        assert hashlib.sha256((ROOT/'db/main.db').read_bytes()).digest() == original
+        assert hashlib.sha256((ROOT/'data/db/main.db').read_bytes()).digest() == original
     finally:
         process.terminate()
         try: process.wait(timeout=10)

@@ -63,16 +63,16 @@ class Client:
 
 
 def run(args):
-    original = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
-    key_existed = (ROOT / 'db/mfa.key').exists()
+    original = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
+    key_existed = (ROOT / 'data/db/mfa.key').exists()
     target = fixture(args.port, protected=args.protected_entry)
     config = json.loads((target / 'xs.json').read_text())
     (target / 'tests').mkdir(exist_ok=True)
     (target / 'tests/mfa_host.c').write_text((ROOT / 'tests/mfa_host.c').read_text(), encoding='utf-8')
     config['services'][0]['host_default']['devfile'] = str(target / 'tests/mfa_host.c')
     (target / 'xs.json').write_text(json.dumps(config))
-    (target / 'db/identity.json').write_text(json.dumps({'public_origin': f'http://127.0.0.1:{args.port}'}))
-    database, log = target / 'db/main.db', target / 'server.log'
+    (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': f'http://127.0.0.1:{args.port}'}))
+    database, log = target / 'data/db/main.db', target / 'server.log'
     login_path = '/smoke-private-entry' if args.protected_entry else '/admin/login'
     process = None
 
@@ -128,7 +128,7 @@ def run(args):
         member.api('POST', '/api/v1/profile/mfa/setup', {}, status=403, headers={'X-CSRF-Token': ''})
         setup, _ = member.api('POST', '/api/v1/profile/mfa/setup', {'password': PASSWORD})
         assert setup['otpauth_uri'].startswith('otpauth://totp/') and '<svg' in setup['qr_svg']
-        assert len((target / 'db/mfa.key').read_bytes()) == 32
+        assert len((target / 'data/db/mfa.key').read_bytes()) == 32
         stored = sql('SELECT secret,hash FROM mfa_setup WHERE owner=?', (owner,))[0]
         assert len(stored[0]) == 48 and stored[1] != setup['setup_id']
         assert base64.b32decode(setup['secret']) not in stored[0]
@@ -304,7 +304,7 @@ def run(args):
 
         # Losing or replacing the private key must fail closed, never silently disable MFA.
         stop()
-        key = target / 'db/mfa.key';key_bytes = key.read_bytes();key.write_bytes(bytes(32))
+        key = target / 'data/db/mfa.key';key_bytes = key.read_bytes();key.write_bytes(bytes(32))
         process = launch()
         for _ in range(60):
             try:
@@ -317,8 +317,8 @@ def run(args):
         stop();key.write_bytes(key_bytes);process = launch();ready()
         content = log.read_text(encoding='utf-8', errors='replace')
         assert '[tcc]' not in content, content[-5000:]
-        assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == original
-        assert (ROOT / 'db/mfa.key').exists() == key_existed
+        assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == original
+        assert (ROOT / 'data/db/mfa.key').exists() == key_existed
         print('PASS private-key mismatch refuses service; zero compiler warnings; real user database unchanged')
     finally:
         stop()

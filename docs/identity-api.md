@@ -10,9 +10,9 @@
 
 使用仓库内更新后的 `xs.exe` 和 `xs.json` 启动；Linux 需相应扩展的 xs。运行时来源见 `tools/xs-runtime.lock.json`，SDK 来源见 xserver 的 `lib/xrt_sources.lock.json`。必需扩展为 sqlite、xjwt、xoauth2、xsmtp、md4c。
 
-首次启动执行带校验登记的迁移。历史账号名不合法或大小写冲突时启动失败并打印会员 ID；在维护窗口明确处理冲突，不自动改名或合并。历史手机、邮箱保留为未验证资料，不能登录。
+如果这是旧布局的已有站点，先按[数据目录与离线迁移](data-layout.md)停服搬迁文件，再启动新版。应用启动后检查主库中的迁移登记，只对尚未迁移的组件执行带校验的[身份表结构迁移](identity-migrations.md)；这一步不是目录搬迁。历史账号名不合法或大小写冲突时启动失败并打印会员 ID；在维护窗口明确处理冲突，不自动改名或合并。历史手机、邮箱保留为未验证资料，不能登录。
 
-后台可保存配置，或按 `install/identity.example.json` 创建私有 `db/identity.json`。该文件不在静态目录、不进入普通配置编辑器，并被 Git 忽略。无文件时：本地注册开放，第三方登录/短信关闭，国家区号空，CORS 列表空。
+后台可保存配置，或按 `data/install/identity.example.json` 创建私有 `data/db/identity.json`。该文件不在静态目录、不进入普通配置编辑器，并被 Git 忽略。无文件时：本地注册开放，第三方登录/短信关闭，国家区号空，CORS 列表空。
 
 `public_origin` 为网站自己的 HTTPS 协议 + 域名/端口，不含路径、尾部斜杠、查询或用户信息。开发允许 `http://127.0.0.1:端口` / `http://localhost:端口`。反向代理也配置外部 HTTPS 地址，它同时决定 Secure Cookie；不盲信 `X-Forwarded-*`。配置每个脚本代内不可变，保存返回 `reload_required:true`，重载或重启后生效。重载清除后台会话及未完成授权，保留会员持久会话。
 
@@ -65,7 +65,7 @@ GitHub 注册自己的 OAuth App，callback 固定 `public_origin + /api/v1/auth
 
 Token 集：`id,access_token,refresh_token,token_type:"Bearer",expires_in:900,csrf_token`。JWT 固定 HS256，校验 issuer/audience/member realm/subject/sid/jti/iat/exp/kid；每次请求仍检查数据库撤销及最新会员/用户组状态。无效或重复 Authorization 不回退到 Cookie。
 
-会话默认闲置 30 天，认证成功的访问会自动延长到访问时间后 30 天，每分钟最多写入一次。有效刷新也续期；过期、撤销和无效凭据不能续期或恢复会话。`db/identity.json` 的 `session_idle_days` 可设为 1–3650 天；`session_max_days` 为 0–3650 天，默认 0（活跃时不设总期限），非零时以登录创建时间计算绝对上限。后台「账户与登录设置」可修改，两项为所有会员客户端通用配置，保存后重载生效。已有未过期会话在下次有效访问时应用新策略，已过期会话仍需重新登录。刷新令牌随机生成并以摘要落库。退出、禁用或删除、密码重置、设备撤销跨进程重启和重载保持失效。
+会话默认闲置 30 天，认证成功的访问会自动延长到访问时间后 30 天，每分钟最多写入一次。有效刷新也续期；过期、撤销和无效凭据不能续期或恢复会话。`data/db/identity.json` 的 `session_idle_days` 可设为 1–3650 天；`session_max_days` 为 0–3650 天，默认 0（活跃时不设总期限），非零时以登录创建时间计算绝对上限。后台「账户与登录设置」可修改，两项为所有会员客户端通用配置，保存后重载生效。已有未过期会话在下次有效访问时应用新策略，已过期会话仍需重新登录。刷新令牌随机生成并以摘要落库。退出、禁用或删除、密码重置、设备撤销跨进程重启和重载保持失效。
 
 默认会话使用单次轮换，旧令牌重放会撤销整个会话族，客户端须协调串行刷新。原生客户端可在密码登录或应用授权码交换时提交布尔值 `persistent:true`，服务端在签发时保存模式，两步验证完成后沿用此模式。持久会话刷新时保留原刷新令牌，允许在响应丢失后重试，同样受会话期限和撤销检查约束。刷新请求中的 `persistent:true` 仅用于要求已签发的持久模式，普通会话会返回 400，需要重新登录才能选择该模式。
 
@@ -137,7 +137,7 @@ userinfo、查询串、fragment 或通配路径。原生客户端无内嵌 clien
 网站只在 sessionStorage 暂存公开 request_id，以衔接现有 GitHub/微信回调，不存令牌。
 容量上限全站 128、每 IP 8 个有效未消费请求；过期记录在新请求时清理。
 
-新增 application 迁移组件，首次保存 `db/identity-before-application-v1.db`。功能回归：
+新增 application 迁移组件，首次保存 `data/db/identity-before-application-v1.db`。功能回归：
 `python tests/identity_application_e2e.py`，仅使用隔离库和本地服务。
 
 沿用管理员 Cookie/URI/RBAC，不接受会员 Bearer。
@@ -180,7 +180,7 @@ python tests/smoke.py --functional-only --protected-entry
 
 Linux 对各测试传 `--exe /path/to/xs`。测试各自使用 `tests/.runtime` SQLite backup 夹具，关闭继承的自动插件、计划任务和邮件；不修改真实主库。验证码/OAuth 是注入传输功能验证，无真实发送/线上授权，无压力/高负载/浸泡。用户页面检查 390px/1280px、登录/资料保存/刷新会话；后台配置 HTTP/RBAC/CSRF/脱敏、JS 语法及浏览器加载已验证，手机布局无横向溢出；Win/Linux 全新安装 16 项功能检查通过。
 
-迁移登记 `xadmin_migration`，不覆盖业务 `PRAGMA user_version`。已发布组件 SQL 不原地改校验，新 schema 追加版本/组件。首次备份分别为 `db/identity-before-v1.db`、`identity-before-auth-v1.db`、`identity-before-challenge-v1.db`、`identity-before-oauth-v1.db`，已有不匹配备份不自动覆盖。
+迁移登记 `xadmin_migration`，不覆盖业务 `PRAGMA user_version`。已发布组件 SQL 不原地改校验，新 schema 追加版本/组件。首次备份位于 `data/db/`：`identity-before-v1.db`、`identity-before-auth-v1.db`、`identity-before-challenge-v1.db` 和 `identity-before-oauth-v1.db`。不自动覆盖已有备份。
 
 部署前整体备份数据库、私有配置和匹配源码。首次维护窗口需整体回退时先停服务，恢复该窗口主库及旧代码；不要拿旧备份覆盖已产生新业务数据的线上库，也不要用旧会员客户端写入已升级密码。阶段备份用于诊断/恢复，不是自动线上回退。
 
@@ -215,7 +215,7 @@ Linux 对各测试传 `--exe /path/to/xs`。测试各自使用 `tests/.runtime` 
 
 申请消费、密码写入、会话撤销和处理记录在同一事务中，失败全部回滚。已处理、过期或版本变更的申请返回 409，不可重放。`member_security_review` 记录处理人、会员、申请、动作、原因和时间，不存答案或密码；既有路由日志屏蔽敏感正文。该记录用于说明管理员做了什么，不替代站点的人工核实流程。
 
-新增 `security` 迁移组件在首次启动前生成 `db/identity-before-security-v1.db`。回退旧代码之前应停止服务并恢复该备份；不要在运行中的数据库上手动删除安全表。功能回归使用隔离库（Windows 和 Linux 均验证通过）：
+新增 `security` 迁移组件在首次执行迁移前生成 `data/db/identity-before-security-v1.db`。回退旧代码之前应停止服务并恢复该备份；不要在运行中的数据库上手动删除安全表。功能回归使用隔离库（Windows 和 Linux 均验证通过）：
 
 ```powershell
 python tests/identity_security_e2e.py --port 19261

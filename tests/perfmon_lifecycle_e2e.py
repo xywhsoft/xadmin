@@ -16,14 +16,14 @@ from smoke import DEFAULT_EXECUTABLE, ROOT, client_hash, request
 
 
 def make_site(site, executable, port):
-    for name in ('src', 'modules', 'include', 'route_http', 'plugin_sdk', 'install',
+    for name in ('src', 'modules', 'include', 'route_http', 'plugin_sdk', 'data/install',
                  'page', 'template', 'content'):
         shutil.copytree(ROOT / name, site / name)
     for name in ('main.c', 'route.h'):
         shutil.copy2(ROOT / name, site / name)
     for name in ('options', 'forms'):
-        shutil.copytree(site / 'install' / name, site / name)
-    for name in ('wwwroot/layui', 'includes', 'librarys', 'options/plugin', 'logs', 'temp'):
+        shutil.copytree(site / 'data/install' / name, site / 'data' / name)
+    for name in ('wwwroot/layui', 'includes', 'librarys', 'data/options/plugin', 'logs', 'temp'):
         (site / name).mkdir(parents=True)
     # A wizard-whitelisted asset identifies this process before any POST.
     (site / 'wwwroot/layui/layui.js').write_bytes(site.name.encode('ascii'))
@@ -65,7 +65,7 @@ def exercise(site, port, process):
     status, headers, raw = request(port, 'POST', '/admin/login', login)
     assert status == 200 and json.loads(raw)['result'], (status, raw)
     cookie = headers['Set-Cookie'].split(';')[0]
-    private_db = site / 'db/plugin/perfmon/plugin.db'
+    private_db = site / 'data/db/plugin/perfmon/plugin.db'
     current_path = '/admin/api/plugin/perfmon/current'
 
     def post(action, expected=True, **fields):
@@ -127,7 +127,7 @@ def exercise(site, port, process):
 
     # Reject host activation after perfmon's OnStart has successfully created
     # its worker. The host must stop the candidate and restart the previous image.
-    with closing(sqlite3.connect(site / 'db/main.db')) as db:
+    with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
         generation = db.execute("SELECT active_generation FROM plugin_runtime WHERE xid='perfmon'").fetchone()[0]
         db.execute(f"""CREATE TRIGGER reject_perfmon_activation BEFORE UPDATE OF active_generation ON plugin_runtime
                        WHEN new.xid='perfmon' AND new.active_generation={generation + 1}

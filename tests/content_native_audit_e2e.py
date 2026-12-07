@@ -13,7 +13,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_audit'
     package = site / 'plugin' / xid
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     api = f'/admin/api/plugin/{xid}'
     audit = api + '/audit-log'
     model = {

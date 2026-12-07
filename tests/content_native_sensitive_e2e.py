@@ -13,7 +13,7 @@ def main():
     port = spare_port()
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.sensitive'
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     folder = site / 'plugin' / xid / 'generated'
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     config = {'strategy': 'block', 'fields': ['title', 'summary', 'body'], 'matchMode': 'substring',
@@ -213,7 +213,7 @@ def main():
             'fields': [{'name': 'title', 'type': 'text'}],
             'capabilities': [{'key': 'content.sensitive', 'config': {'strategy': 'mark'}}]})
         api('POST', '/admin/content/generate', {'xid': old})
-        old_db = site / 'db/plugin' / old / 'plugin.db'
+        old_db = site / 'data/db/plugin' / old / 'plugin.db'
         old_db.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(old_db)) as db, db:
             schema = (ROOT / 'content/capability-pack/content.sensitive/schema.sql').read_text(encoding='utf-8')

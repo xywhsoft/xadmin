@@ -51,12 +51,12 @@ def server(site, port, ready_path='/admin/login'):
 def install_recovery(legacy_empty=False):
     port = spare_port()
     site = fixture(port)
-    database = site / 'db/main.db'
+    database = site / 'data/db/main.db'
     gc.collect()
     database.unlink()
     if legacy_empty:
         database.touch()
-    seed = site / 'install/init.sql'
+    seed = site / 'data/install/init.sql'
     backup = seed.with_suffix('.sql.saved')
     seed.rename(backup)
     user = 'review_installer'
@@ -75,10 +75,10 @@ def install_recovery(legacy_empty=False):
 def main():
     install_recovery()
     install_recovery(legacy_empty=True)
-    root_digest = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    root_digest = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
     port = spare_port()
     site = fixture(port)
-    database = site / 'db/main.db'
+    database = site / 'data/db/main.db'
     cookie = None
 
     def admin(method, path, body=None, result=True):
@@ -216,7 +216,7 @@ def main():
         else:
             raise AssertionError('interrupted task did not resume')
         assert sql("SELECT status FROM sched_run_log WHERE taskName='interrupted'") == [('interrupted',)]
-    assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == root_digest
+    assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == root_digest
     print('PASS interrupted package publication and scheduler task recover on restart')
 
 

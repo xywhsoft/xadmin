@@ -13,10 +13,10 @@ from smoke import ROOT,PASSWORD,CSRF,fixture,request
 from mfa_e2e import Client,totp
 
 def run(args):
-    original=hashlib.sha256((ROOT/'db/main.db').read_bytes()).digest();target=fixture(args.port);database=target/'db/main.db'
+    original=hashlib.sha256((ROOT/'data/db/main.db').read_bytes()).digest();target=fixture(args.port);database=target/'data/db/main.db'
     config=json.loads((target/'xs.json').read_text());config['services'][0]['host_default']['devfile']=str(target/'tests/identity_oauth_host.c');(target/'xs.json').write_text(json.dumps(config))
     origin=f'http://127.0.0.1:{args.port}'
-    (target/'db/identity.json').write_text(json.dumps({'public_origin':origin,
+    (target/'data/db/identity.json').write_text(json.dumps({'public_origin':origin,
         'github':{'enabled':True,'client_id':'github-test','client_secret':'github-secret','callback':origin+'/api/v1/auth/oauth/github/callback'},
         'wechat':{'enabled':True,'client_id':'wechat-test','client_secret':'wechat-secret','callback':origin+'/api/v1/auth/oauth/wechat/callback'}}))
     log=target/'server.log'
@@ -128,7 +128,7 @@ def run(args):
         with ThreadPoolExecutor(max_workers=1)as pool:
             pending=pool.submit(callback,'github',state,browser,'delayed')
             time.sleep(.08);assert call('GET','/api/v1/auth/providers')[0]['providers'];pending.result()
-        assert hashlib.sha256((ROOT/'db/main.db').read_bytes()).digest()==original
+        assert hashlib.sha256((ROOT/'data/db/main.db').read_bytes()).digest()==original
         assert sql("SELECT count(*)FROM identity_oauth WHERE state_hash=?AND status=2",(hashlib.sha256(state.encode()).hexdigest(),))==[(1,)]
         print('PASS expiration/restart cancellation, network lock release and consumption ledger; real DB unchanged')
     except Exception:

@@ -117,7 +117,7 @@ def main():
             call('POST', '/admin/content/save', duplicate, success=False)
 
             # A private DB writer reservation must not force DDL on a public read.
-            db_file = site / 'db/plugin' / xid / 'plugin.db'
+            db_file = site / 'data/db/plugin' / xid / 'plugin.db'
             with closing(sqlite3.connect(db_file)) as other:
                 other.execute('BEGIN IMMEDIATE')
                 assert call('GET', api + f'/detail?id={first}')['data']['id'] == first
@@ -174,7 +174,7 @@ def main():
             call('POST', '/admin/plugin/reload', {'name': transition})
             assert call('GET', trans_api + '/category/list')['data'] == []
             assert call('GET', trans_detail)['data']['data']['summary'] == 'native'
-            with closing(sqlite3.connect(site / 'db/plugin' / transition / 'plugin.db')) as compat_db:
+            with closing(sqlite3.connect(site / 'data/db/plugin' / transition / 'plugin.db')) as compat_db:
                 payload, = compat_db.execute('SELECT payload_json FROM content_item WHERE id=1').fetchone()
                 assert json.loads(payload)['featured'] is True
                 assert json.loads(payload)['gallery'] == [{'xid': 'original'}]

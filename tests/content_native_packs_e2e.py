@@ -175,11 +175,11 @@ void TestCommentDirectSave(XS_ServerObject server, XS_HostObject host, XS_Reques
             assert call('GET', f'/api/plugin/{model_id}/detail?id={id_}')['data']['data']['score'] == 4
             failed_write = call('POST', f'/admin/api/plugin/{model_id}/save', {'data': {'title': 'reject'}}, success=False)
             assert failed_write['message'] == 'deliberate package rejection'
-            with closing(sqlite3.connect(site / 'db/plugin' / model_id / 'plugin.db')) as db:
+            with closing(sqlite3.connect(site / 'data/db/plugin' / model_id / 'plugin.db')) as db:
                 assert db.execute('SELECT id,title FROM content_item').fetchall() == [(id_, 'Native post')]
                 assert db.execute('SELECT content_id FROM comment_changes').fetchall() == [(id_,)]
             call('POST', f'/admin/api/plugin/{model_id}/comment/direct-save', {})
-            with closing(sqlite3.connect(site / 'db/plugin' / model_id / 'plugin.db')) as db:
+            with closing(sqlite3.connect(site / 'data/db/plugin' / model_id / 'plugin.db')) as db:
                 assert db.execute('SELECT title FROM content_item ORDER BY id').fetchall() == [('Native post',), ('external write',)]
                 assert db.execute('SELECT count(*) FROM comment_changes').fetchone()[0] == 2
             proof = f'/api/plugin/{model_id}/comment/proof'
@@ -192,7 +192,7 @@ void TestCommentDirectSave(XS_ServerObject server, XS_HostObject host, XS_Reques
             build()
             call('POST', '/admin/plugin/reload', {'name': model_id}, success=False)
             assert request(port, 'GET', proof)[0] == 200
-            with closing(sqlite3.connect(site / 'db/plugin' / model_id / 'plugin.db')) as db:
+            with closing(sqlite3.connect(site / 'data/db/plugin' / model_id / 'plugin.db')) as db:
                 assert db.execute("SELECT name FROM sqlite_schema WHERE name='failed_start_probe'").fetchone() is None
                 assert db.execute('SELECT pack_id FROM content_pack_migration').fetchall() == [(code_pack,)]
             model['capabilities'].pop()

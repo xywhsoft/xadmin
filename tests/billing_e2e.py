@@ -19,7 +19,7 @@ def main():
     config=json.loads((target/'xs.json').read_text());config['services'][0]['host_default']['devfile']=str(target/'main.c')
     (target/'xs.json').write_text(json.dumps(config))
     origin=f'http://127.0.0.1:{args.port}'
-    (target/'db/identity.json').write_text(json.dumps({'public_origin':origin}))
+    (target/'data/db/identity.json').write_text(json.dumps({'public_origin':origin}))
     log=target/'billing.log'
     def launch():
         with log.open('ab') as output:
@@ -52,20 +52,20 @@ def main():
     try:
         ready();admin=login()
         member,_,_=call('POST','/api/v1/register',{'username':'billing_member','password':PASSWORD},status=201);owner=member['id']
-        sql(target/'db/main.db','UPDATE member SET balance=123 WHERE id=?',(owner,))
+        sql(target/'data/db/main.db','UPDATE member SET balance=123 WHERE id=?',(owner,))
         tokens,_,_=call('POST','/api/v1/login',{'identifier':'billing_member','password':PASSWORD})
         bearer={'Authorization':'Bearer '+tokens['access_token']}
         manage('enable','billing');manage('enable','billing-sdk')
         state,_,_=call('GET','/admin/billing/state',cookie=admin)
         admin_headers={'X-CSRF-Token':state['csrf_token'],'Origin':origin}
-        db=target/'db/plugin/billing/plugin.db'
+        db=target/'data/db/plugin/billing/plugin.db'
         assert account()['cash_micros']==1230000
         adjust={'member_id':owner,'amount_micros':1000000,'operation_id':'topup.1','reason':'Test topup'}
         mutate('/admin/billing/adjust',adjust,status=200);mutate('/admin/billing/adjust',adjust)
         mutate('/admin/billing/adjust',dict(adjust,amount_micros=1000001),status=409)
         assert account()['cash_micros']==2230000
         assert call('GET','/api/v1/balance',headers=bearer)[0]['balance_micros']==2230000
-        assert sql(target/'db/main.db','SELECT balance FROM member WHERE id=?',(owner,))[0][0]==123
+        assert sql(target/'data/db/main.db','SELECT balance FROM member WHERE id=?',(owner,))[0][0]==123
         operation('reserve','request.1',1000000)
         assert account()['cash_reserved_micros']==1000000
         operation('reserve','request.2',2000000,status=402)
@@ -112,7 +112,7 @@ def main():
         assert account()['discount_bps']==10000 and account()['credit_micros']==500000
         manage('disable','billing')
         call('GET','/api/v1/balance',headers=bearer,status=503)
-        assert sql(target/'db/main.db','SELECT balance FROM member WHERE id=?',(owner,))[0][0]==123
+        assert sql(target/'data/db/main.db','SELECT balance FROM member WHERE id=?',(owner,))[0][0]==123
         print('PASS migration, single balance authority, micro-unit cash, atomic holds, insufficient funds, idempotent settle/refund, credit expiry, unknown-cost release, membership renewal, restart and immutable ledger')
     finally:
         process.terminate()

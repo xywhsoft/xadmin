@@ -1,8 +1,9 @@
-"""Import v1 assets without overwriting root development or modifying dev/v1.
+"""Import archived dev/v1 assets into the current development layout (not an upgrade).
 
 The C transforms are deliberately mechanical. Business handlers and SQL remain
 the baseline; compatibility helpers use the current xrt public API only.
-SQLite is copied with backup(), not by copying a live WAL database file.
+Existing destination files and the v1 archive are left untouched. SQLite is
+copied with backup(), not by copying a live WAL database file.
 """
 from pathlib import Path
 import hashlib
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OLD = ROOT / 'dev/v1/hosts/xadmin'
 MODULES = ('auth', 'member', 'member_auth', 'menu', 'logs', 'option', 'guard')
 ROUTES = ('index', 'login', 'auth', 'menu', 'logs', 'brand', 'member', 'api')
+DB_SIDECARS = ('.db-wal', '.db-shm', '.db-journal')
 
 
 def source_text(path):
@@ -60,14 +62,16 @@ def write_new(path, data):
 
 def asset_target(folder, relative):
     name = folder + '/' + relative.as_posix()
-    return 'wwwroot/.errors/404.html' if name == 'page/status/404.html' else name
+    if name == 'page/status/404.html':
+        return 'wwwroot/.errors/404.html'
+    return 'data/' + name if folder in ('options', 'forms', 'uploads') else name
 
 
 def copy_assets(source, folder):
     if not source.exists():
         return
     for path in sorted(source.rglob('*')):
-        if path.is_file() and not path.name.endswith(('.db-wal', '.db-shm')):
+        if path.is_file() and not path.name.endswith(DB_SIDECARS):
             dest = ROOT / asset_target(folder, path.relative_to(source))
             if path.suffix == '.db':
                 backup_database(path, dest)
@@ -102,32 +106,40 @@ def backup_database(source, target):
 def main():
     if not OLD.is_dir():
         raise SystemExit('dev/v1 baseline is missing')
+    if any(os.path.lexists(ROOT / name) for name in ('db', 'forms', 'install', 'options', 'plugin_data')):
+        raise SystemExit('Root-level site data exists; use migrate_data_layout.py offline before importing v1 assets')
+    data = ROOT / 'data'
     for name in ('wwwroot', 'plugin'):
         copy_assets(OLD / name, name)
     for name in ('page', 'template', 'options', 'forms', 'uploads'):
         copy_assets(OLD / 'data' / name, name)
     for path in (OLD / 'data/install').rglob('*'):
-        if path.is_file():
+        if path.is_file() and not path.name.endswith(DB_SIDECARS):
             relative = path.relative_to(OLD / 'data/install')
             if path.suffix == '.db':
-                backup_database(path, ROOT / 'db/install' / relative)
+                backup_database(path, data / 'db/install' / relative)
             else:
-                write_new(ROOT / 'install' / relative, path.read_bytes())
-    backup_database(OLD / 'data/db/main.db', ROOT / 'db/main.db')
+                write_new(data / 'install' / relative, path.read_bytes())
+    # v1 uses data/db/main.db at runtime. The checked-in v1 archive also has
+    # a snapshot in data/main.db for imports without a v1 runtime database.
+    v1_database = OLD / 'data/db/main.db'
+    if not os.path.lexists(v1_database):
+        v1_database = OLD / 'data/main.db'
+    backup_database(v1_database, data / 'db/main.db')
     write_new(ROOT / 'install.lock', (OLD / 'install.lock').read_bytes())
     for plugin in sorted((OLD / 'data/plugin').iterdir()):
         if not plugin.is_dir():
             continue
         for path in plugin.rglob('*'):
-            if not path.is_file() or path.name.endswith(('.db-wal', '.db-shm')):
+            if not path.is_file() or path.name.endswith(DB_SIDECARS):
                 continue
             rel = path.relative_to(plugin)
             if path.suffix == '.db':
-                backup_database(path, ROOT / 'db/plugin' / plugin.name / rel)
+                backup_database(path, data / 'db/plugin' / plugin.name / rel)
             elif path.name == 'config.json':
-                write_new(ROOT / 'options/plugin' / (plugin.name + '.json'), path.read_bytes())
+                write_new(data / 'options/plugin' / (plugin.name + '.json'), path.read_bytes())
             else:
-                write_new(ROOT / 'plugin_data' / plugin.name / rel, path.read_bytes())
+                write_new(data / 'plugin_data' / plugin.name / rel, path.read_bytes())
     for folder, names in (('module', MODULES), ('route_http', ROUTES)):
         for name in names:
             text = transform(source_text(OLD / 'script' / folder / (name + '.h')))
@@ -171,7 +183,7 @@ static void RouteHTTP_Init(void)
                                  'target': asset_target(folder, path.relative_to(src)),
                                  'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
     write_new(ROOT / 'docs/v1-assets.json', (json.dumps(manifest, ensure_ascii=True, indent=2) + '\n').encode())
-    print(f'Imported assets: {len(manifest)}; existing root files left untouched.')
+    print(f'Imported assets: {len(manifest)}; existing destination files left untouched.')
 
 
 if __name__ == '__main__':

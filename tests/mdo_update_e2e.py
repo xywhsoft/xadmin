@@ -97,16 +97,16 @@ def run(exe, apk):
             check(request("GET", info["url"] + "a")[0] == 404, "oversize hash rejected")
             st, _, body = request("GET", "/update/version?platform=" + platform)
             check(st == 200 and json.loads(body) == info, platform + " public metadata")
-            before = (target / "plugin_data/mdo-update/current.json").read_bytes()
+            before = (target / "data/plugin_data/mdo-update/current.json").read_bytes()
             st, _, _ = request("POST", "/admin/api/mdo-update/upload", form, cookie, headers)
-            check(st == 200 and before == (target / "plugin_data/mdo-update/current.json").read_bytes(),
+            check(st == 200 and before == (target / "data/plugin_data/mdo-update/current.json").read_bytes(),
                   platform + " identical upload does not change publication")
             invalid, _ = multipart(platform, b"invalid package", source.name)
             check(request("POST", "/admin/api/mdo-update/upload", invalid, cookie, headers)[0] == 422,
                   platform + " invalid format rejected")
             check(request("POST", "/admin/api/mdo-update/upload", form[:-8], cookie, headers)[0] == 422,
                   platform + " truncated multipart rejected")
-            check(before == (target / "plugin_data/mdo-update/current.json").read_bytes(),
+            check(before == (target / "data/plugin_data/mdo-update/current.json").read_bytes(),
                   platform + " failed upload preserves publication")
             check(info["required"] is False, platform + " legacy upload defaults to optional")
             policy = {"platform": platform, "sha256": info["sha256"], "required": True}
@@ -126,7 +126,7 @@ def run(exe, apk):
                   platform + " public mandatory flag")
             check(request("POST", endpoint, {**policy, "required": False}, cookie, auth)[0] == 200,
                   platform + " revoke mandatory policy without upload")
-        check(not (target / "plugin_data/mdo-update/packages/upload.part").exists(), "staging file removed")
+        check(not (target / "data/plugin_data/mdo-update/packages/upload.part").exists(), "staging file removed")
         check(request("GET", "/update/version?platform=linux")[0] == 400, "unsupported platform")
         policy = {"platform": "windows-x86_64", "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(), "required": True}
         auth = {"X-CSRF-Token": csrf}
@@ -137,7 +137,7 @@ def run(exe, apk):
         check(json.loads(request("GET", "/update/version")[2])["required"] is True,
               "mandatory policy survives reload")
         # Atomic metadata failure must not advance the public pointer.
-        saved = target / "plugin_data/mdo-update/current.json"
+        saved = target / "data/plugin_data/mdo-update/current.json"
         saved.rename(saved.with_suffix(".test-backup"))
         saved.mkdir()
         check(request("POST", "/admin/api/mdo-update/policy", {**policy, "required": False}, cookie, auth)[0] == 503,
@@ -167,10 +167,10 @@ def run(exe, apk):
         check(request("POST", "/admin/api/mdo-update/upload", form, cookie, headers)[0] == 200,
               "publish third Windows package")
         check(request("GET", old["url"])[0] == 404 and
-              not (target / ("plugin_data/mdo-update/packages/" + old["sha256"] + ".exe")).exists(),
+              not (target / ("data/plugin_data/mdo-update/packages/" + old["sha256"] + ".exe")).exists(),
               "obsolete package and URL removed")
         check(request("GET", second["url"])[0] == 200, "one previous package retained")
-        object_path = target / ("plugin_data/mdo-update/packages/" + second["sha256"] + ".exe")
+        object_path = target / ("data/plugin_data/mdo-update/packages/" + second["sha256"] + ".exe")
         object_path.write_bytes(b"damaged")
         check(request("GET", second["url"])[0] == 503, "damaged object is never served")
         print(f"{count} updater checks passed; fixture={target}")

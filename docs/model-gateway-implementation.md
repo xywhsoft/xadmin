@@ -131,7 +131,7 @@ cookie 写请求仍受主机 CSRF 保护。身份只取已验证 session，不�
 5. 「模型网关 → 请求与用量」查看 token 分类、实扣、供应商成本和时延；
    免费售价仍记录可确认的 token 和成本。用户统计扣除退款，收据同时保留原收费和净收费。
 
-私有密钥为 `plugin_data/model-gateway/credentials.json`。按渠道也可用环境变量
+私有密钥为 `data/plugin_data/model-gateway/credentials.json`。按渠道也可用环境变量
 `MODEL_GATEWAY_<渠道标识大写且横线/点转下划线>_API_KEY`，环境变量优先。
 采用环境变量时避免仅大小写、横线、点、下划线不同的渠道名，以免映射重合。
 密钥文件损坏会停用依赖该文件的渠道，后台可明确确认重置后逐条重新配置。
@@ -182,7 +182,7 @@ node --check plugin/model-gateway/static/ui.js
 
 `XADMIN_IDENTITY_CONFIG` 可为独立预览进程指定另一份私有 identity 配置。
 读写都使用此路径，明确指定但文件不存在时初始化失败；没有环境变量时维持默认
-`db/identity.json`。多站点正式进程不要设置站点专用覆盖。home 的 loopback
+`data/db/identity.json`。多站点正式进程不要设置站点专用覆盖。home 的 loopback
 预览工具使用本地副本处理 cookie/CSRF 的 origin，不改线上域名及私有配置。
 
 ## 本站真实联调

@@ -11,14 +11,14 @@ from smoke import ROOT, USER, PASSWORD, client_hash, fixture, request
 
 
 def run(args):
-    original = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    original = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
     target = fixture(args.port)
-    database = target / 'db/main.db'
+    database = target / 'data/db/main.db'
     origin = f'http://127.0.0.1:{args.port}'
     config = json.loads((target / 'xs.json').read_text())
     config['services'][0]['host_default']['devfile'] = str(target / 'tests/identity_management_host.c')
     (target / 'xs.json').write_text(json.dumps(config))
-    (target / 'db/identity.json').write_text(json.dumps({
+    (target / 'data/db/identity.json').write_text(json.dumps({
         'public_origin': origin, 'cors_origins': ['https://client.example.com'],
         'sms_webhook_token': 'test-write-only-secret'}))
     log = target / 'server.log'
@@ -126,15 +126,15 @@ def run(args):
         assert settings['session_idle_days'] == 30 and settings['session_max_days'] == 0
         call('PUT', '/admin/member/identity/config', {'revision': settings['revision'], 'config': {'registration': False}}, admin, status=403)
         csrf = {'X-CSRF-Token': settings['csrf_token'], 'Origin': origin}
-        before = (target / 'db/identity.json').read_bytes()
+        before = (target / 'data/db/identity.json').read_bytes()
         for patch in ({'registration': 'false'}, {'public_origin': 'https://example.com/path'}, {'cors_origins': ['*']},
                       {'github': {'enabled': True}}, {'unexpected': True}, {'session_idle_days': 0},
                       {'session_idle_days': 1.5}, {'session_max_days': -1}, {'session_max_days': 3651}):
             call('PUT', '/admin/member/identity/config', {'revision': settings['revision'], 'config': patch}, admin, status=400, headers=csrf)
-            assert (target / 'db/identity.json').read_bytes() == before
+            assert (target / 'data/db/identity.json').read_bytes() == before
         call('PUT', '/admin/member/identity/config', {'revision': settings['revision'], 'config': {
             'registration': False, 'session_idle_days': 7, 'session_max_days': 90}}, admin, headers=csrf)
-        stored = json.loads((target / 'db/identity.json').read_text(encoding='utf-8-sig'))
+        stored = json.loads((target / 'data/db/identity.json').read_text(encoding='utf-8-sig'))
         assert stored['sms_webhook_token'] == 'test-write-only-secret'
         assert stored['session_idle_days'] == 7 and stored['session_max_days'] == 90
         call('PUT', '/admin/member/identity/config', {'revision': settings['revision'], 'config': {'registration': True}}, admin, status=409, headers=csrf)
@@ -165,7 +165,7 @@ def run(args):
         process.terminate(); process.wait(timeout=10); process = launch(); ready()
         assert not call('GET', '/api/v1/auth/providers')[0]['registration']
         call('GET', '/api/v1/profile', cookie=cookie)
-        assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == original
+        assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == original
         print('PASS normal/emergency key rotation, bounded retention and private settings after restart; real DB unchanged')
     except Exception:
         print(log.read_text(encoding='utf-8', errors='replace')[-5000:])

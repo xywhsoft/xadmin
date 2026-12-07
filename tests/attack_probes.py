@@ -212,7 +212,7 @@ def phase_authz(t, target):
     print(f'  {len(variants)} 个路径变体 × 2 身份：无数据泄露')
 
     # authLevel gate via limited role (has uri permission authID 15, authLevel 0)
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         now = smoke.legacy_now()
         role = db.execute('INSERT INTO role(name,desc,authList,authLevel,createTime,updateTime,isDelete) '
                           "VALUES('probe_limited','',?,0,?,?,0)",
@@ -320,7 +320,7 @@ def phase_logic(t, target):
     _, headers, _ = t.request('POST', '/api/v1/login', {
         'username': m, 'password': smoke.client_hash(m, PASSWORD)})
     mc = headers['Set-Cookie'].split(';')[0]
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         mid = db.execute('SELECT id FROM member WHERE username=?', (m,)).fetchone()[0]
     # --- balance int64 overflow
     t.request('POST', '/admin/member/user/balance', {
@@ -329,14 +329,14 @@ def phase_logic(t, target):
                  -9223372036854775808, -9223372036854775808 + 100):
         status, _, body = t.request('POST', '/admin/member/user/balance', {
             'id': mid, 'type': 0, 'amount': huge}, cookie=cookie)
-        with sqlite3.connect(target / 'db/main.db') as db:
+        with sqlite3.connect(target / 'data/db/main.db') as db:
             balance = db.execute('SELECT balance FROM member WHERE id=?', (mid,)).fetchone()[0]
         print(f'  边界 amount={huge} -> result={json.loads(body).get("result")} 余额={balance}')
     huge = 9223372036854775807 - 50
     status, _, body = t.request('POST', '/admin/member/user/balance', {
         'id': mid, 'type': 0, 'amount': huge}, cookie=cookie)
     result = json.loads(body)
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         balance = db.execute('SELECT balance FROM member WHERE id=?', (mid,)).fetchone()[0]
     print(f'  余额溢出: amount={huge} -> result={result.get("result")} 落库余额={balance}')
     if result.get('result') and 0 < balance < 1000:
@@ -361,7 +361,7 @@ def phase_logic(t, target):
                 '管理员 status=0 后，既有 MSID 会话仍可访问 /api/v1/*（仅删除账号才撤销）。')
     status, _, body = t.request('PUT', '/api/v1/profile', {'nickname': 'revive'}, cookie=mc)
     profile_put_ok = json.loads(body).get('code') == 0
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         status_now = db.execute('SELECT status FROM member WHERE id=?', (mid,)).fetchone()[0]
     print(f'  禁用会员 PUT profile: code=0={profile_put_ok}, 之后 status={status_now}')
     if profile_put_ok and status_now == 1:
@@ -378,7 +378,7 @@ def phase_disclosure(t, target):
     client_hash = smoke.client_hash(ADMIN, PASSWORD)
     t.request('POST', '/admin/login', {
         'username': ADMIN, 'password': client_hash})
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         rows = list(db.execute(
             "SELECT body FROM logs WHERE uri='/admin/login' ORDER BY id DESC LIMIT 1"))
     if rows and client_hash in (rows[0][0] or ''):
@@ -458,7 +458,7 @@ def phase_perf(t, target, seconds=8):
         list(pool.map(writer, range(8)))
     print(f'  8 线程角色写入: {count[0] / seconds:.1f} wps')
     # seeded logs table search latency
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         db.execute('WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<50000) '
                    'INSERT INTO logs(user,ip,uri,method,param,body,createTime) '
                    "SELECT 'perf','','/seed','GET','','', 1 FROM c")
@@ -480,7 +480,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=19110)
     args = parser.parse_args()
-    root_hash = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).hexdigest()
+    root_hash = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).hexdigest()
     target = smoke.fixture(args.port)
     log = open(target / 'probe_server.log', 'ab')
     proc = subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
@@ -519,7 +519,7 @@ def main():
         except subprocess.TimeoutExpired:
             proc.kill()
         log.close()
-        unchanged = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).hexdigest() == root_hash
+        unchanged = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).hexdigest() == root_hash
         print(f'根库未受影响: {unchanged}')
     out = Path(__file__).resolve().parent / '.runtime' / 'probe_findings.json'
     out.write_text(json.dumps(FINDINGS, ensure_ascii=False, indent=2), encoding='utf-8')

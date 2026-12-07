@@ -1,6 +1,5 @@
 /* v1 动态表单引擎：JSON 表单定义 → schema/values 数据接口 + 演示数据保存。
- * 路径适配：v1 的 data/forms、data/install/forms 按本代目录规划平铺为
- * AppPath/forms 与 AppPath/install/forms。
+ * 站点表单从 data/forms 读取，安装默认值来自 data/install/forms。
  * 未迁移：v1 模板 {{#form}} 块的静态 HTML 渲染器（约 600 行，仅服务
  * form/block_demo.html 演示模板与 /admin/view/template/form_demo 演示页）；
  * 新模板引擎经 xtemplateregistry 扩展面接入时一并恢复。 */
@@ -12,10 +11,10 @@ static str Form_GetBasePath()
 	if ( G_FormPath != NULL ) {
 		return G_FormPath;
 	}
-	if ( AppPath == NULL ) {
+	if ( DataPath == NULL ) {
 		return NULL;
 	}
-	return xrtPathJoin(AppPath, "forms");
+	return AppDataPath("forms");
 }
 
 static bool Form_IsSpaceChar(char c)
@@ -450,8 +449,8 @@ static void Form_ReplySuccess(XS_ResponseObject objResp, const char* sMessage, x
 void Form_Init()
 {
 	printf("        Form_Init \n");
-	G_FormPath = xrtPathJoin(AppPath, "forms");
-	G_FormInstallPath = xrtPathJoin(xrtPathJoin(AppPath, "install"), "forms");
+	G_FormPath = AppDataPath("forms");
+	G_FormInstallPath = AppDataPath("install/forms");
 	if ( G_FormPath ) {
 		xrtDirCreateAll(G_FormPath);
 	}

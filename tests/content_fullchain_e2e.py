@@ -68,7 +68,7 @@ try:
     enable_secs = time.time() - t0
     check('enable generated plugin', json.loads(body).get('result') is True, body[:300])
     print('  (enable took %.1fs)' % enable_secs)
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         row = db.execute("SELECT state, error_message FROM plugin_generation WHERE xid='news.post' ORDER BY id DESC LIMIT 1").fetchone()
     check('generation state active', row and row[0] == 'active', str(row))
     if row and row[0] != 'active':
@@ -113,7 +113,7 @@ try:
     st, _, body = smoke.request(PORT, 'POST', '/admin/content/generate', {'xid': 'news.post'}, cookie=cookie)
     r = json.loads(body)
     check('regenerate over existing', r.get('result') is True and r.get('data', {}).get('revision') == 2, body[:200])
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         gens = db.execute("SELECT status FROM content_generation WHERE plugin_xid='news.post' ORDER BY id").fetchall()
     check('content_generation rows', all(g[0] == 'success' for g in gens) and len(gens) == 2, str(gens))
 finally:

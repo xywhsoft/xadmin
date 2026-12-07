@@ -16,7 +16,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.nativeform'
     folder = site / 'plugin' / xid
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     admin, form = f'/admin/api/plugin/{xid}', f'/admin/api/plugin/{xid}/form'
     public = f'/api/plugin/{xid}/form/submit'
     view = f'/admin/view/plugin/{xid}/pack/content_form'
@@ -94,7 +94,7 @@ def main():
         execute('ALTER TABLE content_form_submission DROP COLUMN process_note')
         execute('ALTER TABLE content_form_submission DROP COLUMN processed_by')
         execute('ALTER TABLE content_form_submission DROP COLUMN process_time')
-        with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
             grants = dict(db.execute('SELECT name,id FROM auth WHERE plugin_xid=? AND isDelete=0', (xid,)))
             form_view, form_manage, form_export = [grants[f'{xid}.form.{key}'] for key in ('view', 'manage', 'export')]
             assert len({form_view, form_manage, form_export}) == 3

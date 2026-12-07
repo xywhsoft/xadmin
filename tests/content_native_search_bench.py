@@ -37,7 +37,7 @@ def main():
             'void SearchBench_Query(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);\n' +
             marker + '\n\tCONTENT_RESTRICTED(CONTENT_ADMIN_API "/bench-search", SearchBench_Query),'), encoding='utf-8')
         admin('/admin/plugin/enable', {'name': xid})
-        database = site / 'db/plugin' / xid / 'plugin.db'
+        database = site / 'data/db/plugin' / xid / 'plugin.db'
         with closing(sqlite3.connect(database)) as db, db:
             db.execute('WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<20000) '
                        'INSERT INTO content_item(title,status,create_time,update_time) '

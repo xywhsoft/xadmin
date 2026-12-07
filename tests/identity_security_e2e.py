@@ -15,7 +15,7 @@ from smoke import ROOT, USER, PASSWORD, fixture, request, client_hash
 
 def run(args):
     target = fixture(args.port, source_db=args.source_db)
-    database = target / 'db/main.db'
+    database = target / 'data/db/main.db'
     # Exercise the first migration even when the source deployment has already
     # migrated. Reset only this disposable fixture; never touch the source DB.
     with sqlite3.connect(database) as db:
@@ -25,9 +25,9 @@ def run(args):
             db.execute("DELETE FROM xadmin_migration WHERE component='security'")
         db.commit()
     origin = f'http://127.0.0.1:{args.port}'
-    (target / 'db/identity.json').write_text(json.dumps({'public_origin': origin}))
+    (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': origin}))
     log = target / 'server.log'
-    original = hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest()
+    original = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
 
     def launch():
         with log.open('ab') as output:
@@ -202,7 +202,7 @@ def run(args):
         assert not call('GET', '/api/v1/profile', cookie=cookie)[0]['security_questions_configured']
         # Feature can be disabled per site without deleting stored questions.
         call('PUT', profile_path, answers, cookie)
-        (target / 'db/identity.json').write_text(json.dumps({'public_origin': origin, 'security_questions': False}))
+        (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': origin, 'security_questions': False}))
         process.terminate(); process.wait(timeout=10); process = launch(); ready()
         assert not call('GET', '/api/v1/auth/providers')[0]['security_questions']
         assert call('GET', profile_path, cookie=cookie)[0]['configured']
@@ -210,8 +210,8 @@ def run(args):
         call('POST', recovery_path, {'identifier': 'security_member', **answers}, status=403)
         call('DELETE', profile_path, {}, cookie)
         assert sql("SELECT version FROM xadmin_migration WHERE component='security'") == [(1,)]
-        assert (target / 'db/identity-before-security-v1.db').exists()
-        assert hashlib.sha256((ROOT / 'db/main.db').read_bytes()).digest() == original
+        assert (target / 'data/db/identity-before-security-v1.db').exists()
+        assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == original
         print('PASS member/admin removal, site feature switch, durable migration/restart; real user DB unchanged')
     except Exception:
         print(log.read_text(encoding='utf-8', errors='replace')[-4000:])

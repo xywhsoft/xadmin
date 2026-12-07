@@ -18,9 +18,9 @@
 
 ## 密钥和存储
 
-首次启动执行独立的 mfa 数据库迁移，保留原密码哈希流程。验证器密钥用 AES-256-GCM 加密，随机 nonce，并绑定权限域、账户 ID 和绑定版本。恢复码、登录挑战和绑定挑战只保存摘要；密钥和恢复码不写入日志。
+首次启动执行独立的 mfa 表结构迁移，保留原密码哈希流程。旧布局中的主库和密钥文件应先按[数据目录与离线迁移](data-layout.md)在停服状态下搬迁。验证器密钥用 AES-256-GCM 加密，随机 nonce，并绑定权限域、账户 ID 和绑定版本。恢复码、登录挑战和绑定挑战只保存摘要；密钥和恢复码不写入日志。
 
-加密主密钥默认生成在私有 db/mfa.key，是 32 字节随机二进制内容。进程环境变量 XADMIN_MFA_KEY_FILE 可指定既有密钥文件或首次创建位置；父目录须预先存在。文件使用独占创建，不覆盖既有文件，不跟随符号链接。Linux 创建权限为 0600；Windows 部署应为服务账户和运维管理员设置文件及目录 ACL。
+加密主密钥默认生成在私有 `data/db/mfa.key`，是 32 字节随机二进制内容。进程环境变量 XADMIN_MFA_KEY_FILE 可指定既有密钥文件或首次创建位置；父目录须预先存在。文件使用独占创建，不覆盖既有文件，不跟随符号链接。Linux 创建权限为 0600；Windows 部署应为服务账户和运维管理员设置文件及目录 ACL。
 
 **备份主库时必须另行备份原 mfa.key。** 建议将密钥备份放在受控的独立位置。数据库保存密钥指纹；文件缺失、损坏或替换后，服务拒绝初始化，不能通过删除文件自动更换密钥。数据库备份本身不包含加密主密钥。
 
@@ -67,8 +67,8 @@
 3. 预览指定账户，再执行恢复。示例 ID 仅为示例：
 
 ~~~powershell
-python tools/mfa_recover.py --db db/main.db --realm admin --account-id 1
-python tools/mfa_recover.py --db db/main.db --realm admin --account-id 1 --apply --reason "验证器和恢复码丢失，已核实账户归属"
+python tools/mfa_recover.py --db data/db/main.db --realm admin --account-id 1
+python tools/mfa_recover.py --db data/db/main.db --realm admin --account-id 1 --apply --reason "验证器和恢复码丢失，已核实账户归属"
 ~~~
 
 工具在事务内关闭该账户绑定、增加版本、删除恢复码及未完成挑战、撤销会员持久会话，并记录操作者和原因。必须停服，后台内存会话才同时清除。保留原账号和密码；恢复后按原登录方式登录并重新绑定。--realm member 用于前台账户。

@@ -13,9 +13,9 @@
 | 文件 | 内容 |
 | --- | --- |
 | `plugin/web-search/` | 可分发的插件源码、公开配置默认值、页面 |
-| `options/plugin/web-search.json` | 平台开关、额度等不含密钥的策略 |
-| `plugin_data/web-search/credentials.json` | 仅服务端读取的密钥，已加入 Git 忽略 |
-| `db/plugin/web-search/plugin.db` | 会员/全站的时间窗口调用计数，已加入 Git 忽略 |
+| `data/options/plugin/web-search.json` | 平台开关、额度等不含密钥的策略 |
+| `data/plugin_data/web-search/credentials.json` | 仅服务端读取的密钥，已加入 Git 忽略 |
+| `data/db/plugin/web-search/plugin.db` | 会员/全站的时间窗口调用计数，已加入 Git 忽略 |
 
 密钥文件对象只允许 `bocha`、`zai` 两个字符串字段。管理页面不回显密钥：留空保留，勾选删除清空；保存后新请求立即使用新密钥，已经开始的请求保留自己的快照。文件原子替换；POSIX 数据目录设为 0700、密钥文件为 0600，Windows 继承受控目录 ACL。部署时以专用服务用户运行，并确保这些路径不进入 Web 静态根、安装包或对外备份。
 
@@ -128,7 +128,7 @@ python tests/sms_unit.py
 python tests/smoke.py --functional-only
 ```
 
-搜索测试使用真实 xs/TCC 及隔离数据库，受控传输核对两个平台的请求契约，再用本地临时 CA 的 HTTPS 服务验证真实 TLS 转发、120 KiB 上游正文、UTF-8 截断和不可信证书拒绝。也验证 JWT/Cookie/CSRF、后台权限、手机/邮箱策略、分钟/日/全站预算、进程重启、密钥修复与环境优先级、慢请求时其他接口可用、客户端断开、插件重载及整个宿主换代。测试不会连接付费搜索平台，不修改根目录用户数据，不做压力或高负载测试。
+搜索测试使用真实 xs/TCC 及隔离数据库，受控传输核对两个平台的请求契约，再用本地临时 CA 的 HTTPS 服务验证真实 TLS 转发、120 KiB 上游正文、UTF-8 截断和不可信证书拒绝。也验证 JWT/Cookie/CSRF、后台权限、手机/邮箱策略、分钟/日/全站预算、进程重启、密钥修复与环境优先级、慢请求时其他接口可用、客户端断开、插件重载及整个宿主换代。测试不会连接付费搜索平台，不修改站点运行数据，不做压力或高负载测试。
 
 `--tls` 将入口请求也切换为真实 HTTPS，包括异步响应、CORS/缓存/分帧响应头和热重载期间已接管请求的完成。入口与上游使用独立临时 CA，避免上游测试改写入口证书。2026-10-05：服务器 GCC 动态版 xs 在 Linux 上通过此完整回归，Windows HTTP 回归通过。
 

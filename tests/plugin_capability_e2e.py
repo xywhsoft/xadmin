@@ -72,7 +72,7 @@ try:
     st, _, body = smoke.request(PORT, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)
     check('fresh auth auto-granted to role 1 (was 403)', st == 200 and json.loads(body).get('result') is True,
           'status=%d body=%s' % (st, body[:120]))
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         aid = db.execute("SELECT id FROM auth WHERE plugin_xid='hello-sdk' AND isDelete=0").fetchone()[0]
         r1 = json.loads(db.execute("SELECT authList FROM role WHERE id=1").fetchone()[0])
         check('role1 authList contains new auth', aid in r1, 'auth=%d list=%s' % (aid, r1))
@@ -129,7 +129,7 @@ try:
     # ---- 编译错误聚合落库 ----
     st, _, body = smoke.request(PORT, 'POST', '/admin/plugin/enable', {'name': 'badc'}, cookie=cookie)
     check('badc enable fails', json.loads(body).get('result') is False, body[:150])
-    with sqlite3.connect(target / 'db/main.db') as db:
+    with sqlite3.connect(target / 'data/db/main.db') as db:
         row = db.execute("SELECT state, error_message FROM plugin_generation WHERE xid='badc' ORDER BY id DESC LIMIT 1").fetchone()
     check('failed generation row recorded', row and row[0] == 'failed', str(row))
     check('error message aggregated (multi-line diagnostics)', row and row[1] and ('error' in row[1].lower()) and len(row[1]) > 10,
@@ -149,7 +149,7 @@ try:
     check('OnConfigChanged reject triggers rollback', r.get('result') is False, body[:200])
     st, _, body = smoke.request(PORT, 'GET', '/api/plugin/hello-sdk/state')
     check('config restored after rollback', json.loads(body).get('message') != 'reject-me', body[:150])
-    cfgfile = target / 'options/plugin/hello-sdk.json'
+    cfgfile = target / 'data/options/plugin/hello-sdk.json'
     if cfgfile.exists():
         saved = json.loads(cfgfile.read_text(encoding='utf-8'))
         check('config file restored after rollback', saved.get('welcomeMessage') != 'reject-me', str(saved))

@@ -14,7 +14,7 @@ def main():
     site = fixture(port, legacy_static_pack=True)
     xid = 'qa.native_comment'
     folder = site / 'plugin' / xid
-    database = site / 'db/plugin' / xid / 'plugin.db'
+    database = site / 'data/db/plugin' / xid / 'plugin.db'
     admin = f'/admin/api/plugin/{xid}'
     public = f'/api/plugin/{xid}'
     comments = public + '/comment'
@@ -70,7 +70,7 @@ def main():
             post(article, 'Legacy pending reply', parent=legacy_root)
             legacy_reply = api('GET', moderate + '/moderation-queue')['data'][0]['id']
             assert counts(article) == (2, 1)
-            with closing(sqlite3.connect(site / 'db/main.db')) as db, db:
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
                 grant = db.execute('SELECT id FROM auth WHERE plugin_xid=? AND name=? AND isDelete=0',
                                    (xid, xid + '.comment.view')).fetchone()[0]
                 db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([grant]),))

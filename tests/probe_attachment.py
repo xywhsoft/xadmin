@@ -105,7 +105,7 @@ def main():
         assert not json.loads(b)['result'], b
         # 充值（直改库模拟），卖家分成为 90%
         import sqlite3
-        with sqlite3.connect(target / 'db/main.db') as db:
+        with sqlite3.connect(target / 'data/db/main.db') as db:
             db.execute('UPDATE member SET balance = 100 WHERE username = ?', (buyer,))
             db.commit()
             seller_id = db.execute('SELECT id FROM member WHERE username = ?', (seller,)).fetchone()[0]
@@ -116,7 +116,7 @@ def main():
         # 购买 → 成功，余额 90，卖家 +9
         s, b = req(PORT, 'POST', '/api/v1/attachment/purchase', {'xid': paid_xid}, cookie=bck)
         assert json.loads(b)['result'], b
-        with sqlite3.connect(target / 'db/main.db') as db:
+        with sqlite3.connect(target / 'data/db/main.db') as db:
             bal = db.execute('SELECT balance FROM member WHERE id = ?', (buyer_id,)).fetchone()[0]
             sbal = db.execute('SELECT balance FROM member WHERE id = ?', (seller_id,)).fetchone()[0]
             orders = db.execute('SELECT COUNT(*) FROM attachmentOrder WHERE attachmentXid = ?', (paid_xid,)).fetchone()[0]

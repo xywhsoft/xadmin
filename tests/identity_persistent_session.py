@@ -18,8 +18,8 @@ def run(executable):
     config = json.loads((target / 'xs.json').read_text())
     config['services'][0]['host_default']['devfile'] = 'main.c'
     (target / 'xs.json').write_text(json.dumps(config))
-    (target / 'db/identity.json').write_text(json.dumps({'public_origin': f'http://127.0.0.1:{port}'}))
-    database = target / 'db/main.db'
+    (target / 'data/db/identity.json').write_text(json.dumps({'public_origin': f'http://127.0.0.1:{port}'}))
+    database = target / 'data/db/main.db'
 
     def call(method, path, body=None, status=200, access=None):
         headers = {'Authorization': 'Bearer ' + access} if access else {}
