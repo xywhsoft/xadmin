@@ -273,45 +273,62 @@ static bool ContentPack_UpsertManifest(xvalue* pack, const char* dir)
 	return ok;
 }
 
-static int ContentPack_LoadDirProc(const char* path, size_t size, bool dir, void* param)
+static bool ContentPack_LoadDir(const char* path, xvalue* currentIds, bool legacy)
 {
-	char* manifestPath; char* json; size_t jsonSize = 0;
-	xvalue* pack;
-	bool* pOK = (bool*)param;
-	(void)size;
-	if (!path || !dir) return 0;
-	manifestPath = xrtPathJoin((char*)path, "pack.json");
-	if (!manifestPath || !xrtPathExists(manifestPath)) { xrtFree(manifestPath); return 0; }
-	json = (char*)xrtFileReadAll(manifestPath, &jsonSize);
+	char* manifestPath = xrtPathJoin(path, "pack.json");
+	if (!manifestPath) return false;
+	size_t size = 0;
+	char* json = (char*)xrtFileReadAll(manifestPath, &size);
+	bool missing = !json && xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND;
 	xrtFree(manifestPath);
-	if (!json) { if (pOK) *pOK = false; return 1; }
-	/* 跳过 UTF-8 BOM */
-	{
-		char* p = json;
-		size_t n = jsonSize;
-		if (n >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) { p += 3; n -= 3; }
-		pack = n ? xrtJsonParse(xrtStrViewN(p, n)) : NULL;
+	if (!json) {
+		if (!missing) printf("[content] cannot read pack.json in %s\n", path);
+		return missing;
 	}
+	size_t bom = size >= 3 && !memcmp(json, "\xef\xbb\xbf", 3) ? 3 : 0;
+	xvalue* pack = xrtJsonParse(xrtStrViewN(json + bom, size - bom));
 	xrtFree(json);
-	if (!pack || xrtValueType(pack) != XVALUE_OBJECT) {
-		xrtValueRelease(pack);
-		if (pOK) *pOK = false;
-		return 1;
-	}
-	if (!ContentPack_UpsertManifest(pack, path) && pOK) *pOK = false;
+	const char* id = ValueText(pack, "packId");
+	bool ok = id && *id;
+	if (ok && !(legacy && ValueHas(currentIds, id)))
+		ok = ContentPack_UpsertManifest(pack, path) && (legacy || ValueSetBool(currentIds, id, true));
+	if (!ok) printf("[content] cannot register capability pack in %s\n", path);
 	xrtValueRelease(pack);
-	return 0;
+	return ok;
+}
+
+static bool ContentPack_Scan(const char* relative, xvalue* currentIds, bool legacy)
+{
+	char* path = xrtPathJoin(AppPath, relative);
+	if (!path) return false;
+	xdir dir = xrtDirOpen(path, XDIR_STAT);
+	bool ok = dir || xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND;
+	if (dir) {
+		xdirentry entry;
+		xdirnext next = XDIR_NEXT_END;
+		while (ok && (next = xrtDirNext(dir, &entry)) == XDIR_NEXT_ITEM) {
+			if (entry.Info.Type != XFILE_TYPE_DIRECTORY) continue;
+			char* packDir = xrtDirEntryPath(dir, &entry);
+			ok = packDir && ContentPack_LoadDir(packDir, currentIds, legacy);
+			xrtFree(packDir);
+		}
+		ok = ok && next == XDIR_NEXT_END;
+		xrtDirClose(dir);
+	}
+	if (!ok) printf("[content] cannot scan capability packs in %s\n", path);
+	xrtFree(path);
+	return ok;
 }
 
 static bool ContentPack_Init(void)
 {
-	bool ok = true;
-	char* packDir = xrtPathJoin(AppPath, "capability-pack");
-	if (packDir) {
-		xrtDirCreateAll(packDir);
-		if (xrtDirExists(packDir)) DirScan(packDir, false, ContentPack_LoadDirProc, &ok);
-		xrtFree(packDir);
-	}
+	/* Refresh catalog paths by pack ID; options and model bindings are independent.
+	 * The old root remains readable for local packages not present in the new one. */
+	xvalue* currentIds = ValueObject();
+	bool ok = currentIds && DB_BeginWrite();
+	if (ok) ok = DB_EndWrite(ContentPack_Scan("content/capability-pack", currentIds, false) &&
+		ContentPack_Scan("capability-pack", currentIds, true));
+	xrtValueRelease(currentIds);
 	return ok;
 }
 

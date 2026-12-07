@@ -133,7 +133,11 @@ if (!(Test-LiveServer $BaseUrl $TimeoutSec) -and $StartServer) {
 	if (!(Test-Path $ServerExe)) {
 		throw "ServerExe not found: $ServerExe"
 	}
-	$logDir = Join-Path $Root 'data/logs'
+	# v1 kept smoke logs under data/; the current site uses root logs/.
+	$logDir = Join-Path $Root 'logs'
+	if (!(Test-Path -LiteralPath (Join-Path $Root 'content')) -and (Test-Path -LiteralPath (Join-Path $Root 'hosts/xadmin') -PathType Container)) {
+		$logDir = Join-Path $Root 'data/logs'
+	}
 	if (!(Test-Path $logDir)) {
 		New-Item -ItemType Directory -Path $logDir | Out-Null
 	}

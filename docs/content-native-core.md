@@ -10,9 +10,12 @@
 | `modules/content_native_packs.h` | 源文件和资源部署、包依赖和排序、配置快照、生命周期与写入接线 |
 | `content/templates/core_*.c.tpl`、`core_*.inc.tpl` | 连接插件生命周期、静态路由表以及详情、列表和写入流程 |
 | `content/runtime/` | SQLite 迁移与语句复用、类型读写、xrt 页面渲染 |
+| `content/capability-pack/` | 以 `pack.json` 为入口的内置及本地内容能力包 |
 | `generated/model.inc` | 当前模型的列、绑定、投影、排序和过滤 SQL |
 | `generated/assets.inc` | 当前版本的页面、表单元数据和接口契约 |
 | `runtime/migration.plan.json` | 该版本的自定义列、类型及启动时执行的条件迁移 SQL |
+
+启动时按 `packId` 登记能力包并刷新源目录。优先使用 `content/capability-pack/`；旧根目录 `capability-pack/` 只为新目录中没有同一 `packId` 的本地包保留读取兼容。目录迁移不改变包 ID、全局选项、模型挂载或生成插件内的文件布局。
 
 生成将候选包发布到 `plugin/<xid>/`。启用或重载时，宿主将候选包复制到 `.live/<xid>/` 的版本目录，从同一版本编译并读取页面、模板与静态资源。正常重启直接加载上次批准的版本。修改候选目录中的资源后，通过重载发布。
 

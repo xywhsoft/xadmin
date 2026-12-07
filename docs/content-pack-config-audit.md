@@ -1,6 +1,6 @@
 # 能力包配置面审计（2026-09-16）
 
-> 数据来源：capability-pack/*/instance.xform.json（21 包 166 字段）× 生成插件 gui.cmsdemo（启用全部能力面）的配置读取点全量提取（Managed_AbilityPackConfig{Int,Bool,TextDup,ArrayDup} + SeoConfigText + SearchWeight + RoutePrefixDup）。
+> 数据来源：content/capability-pack/*/instance.xform.json（21 包 166 字段）× 生成插件 gui.cmsdemo（启用全部能力面）的配置读取点全量提取（Managed_AbilityPackConfig{Int,Bool,TextDup,ArrayDup} + SeoConfigText + SearchWeight + RoutePrefixDup）。
 
 ## 总览
 

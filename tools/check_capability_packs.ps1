@@ -5,10 +5,24 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$packRoot = Join-Path $Root 'hosts/xadmin/capability-pack'
-$advisorFile = Join-Path $Root 'hosts/xadmin/script/content/content_advisor.h'
-$generatorFile = Join-Path $Root 'hosts/xadmin/script/content/content_generator.h'
-$managedTemplate = Join-Path $Root 'hosts/xadmin/data/content/templates/managed_main.c.tpl'
+# A v1 checkout can still be checked with -Root dev/v1. Do not fall back if
+# the current content layout is present but its capability-pack directory is missing.
+$legacyHost = Join-Path $Root 'hosts/xadmin'
+if (!(Test-Path -LiteralPath (Join-Path $Root 'content')) -and (Test-Path -LiteralPath $legacyHost -PathType Container)) {
+	$packRoot = Join-Path $legacyHost 'capability-pack'
+	$advisorFile = Join-Path $legacyHost 'script/content/content_advisor.h'
+	$generatorFile = Join-Path $legacyHost 'script/content/content_generator.h'
+	$templateDir = Join-Path $legacyHost 'data/content/templates'
+	$packIdCondition = '\bif\s*\(\s*strcmp\s*\(\s*sPackId\s*,\s*"([^"]+)"\s*\)\s*==\s*0\s*\)'
+	$builtinReturn = 'TRUE'
+} else {
+	$packRoot = Join-Path $Root 'content/capability-pack'
+	$advisorFile = Join-Path $Root 'modules/content.h'
+	$generatorFile = Join-Path $Root 'modules/content_generator.h'
+	$templateDir = Join-Path $Root 'content/templates'
+	$packIdCondition = '\bif\s*\(\s*!\s*strcmp\s*\(\s*packId\s*,\s*"([^"]+)"\s*\)\s*\)'
+	$builtinReturn = 'true'
+}
 $errors = New-Object System.Collections.Generic.List[string]
 $warnings = New-Object System.Collections.Generic.List[string]
 
@@ -256,14 +270,18 @@ function Convert-PackIdToSafeKey($packId) {
 	[regex]::Replace($text, '[^A-Za-z0-9_]', '_')
 }
 
-if (!(Test-Path $packRoot)) {
+if (!(Test-Path -LiteralPath $packRoot -PathType Container)) {
 	throw "capability-pack directory not found: $packRoot"
 }
+$packDirs = @(Get-ChildItem -LiteralPath $packRoot -Directory | Sort-Object Name)
+if ($packDirs.Count -eq 0) {
+	throw "No capability packs found in: $packRoot"
+}
 
-$advisorText = if (Test-Path $advisorFile) { Get-Content -Raw -Encoding UTF8 $advisorFile } else { '' }
-$generatorText = if (Test-Path $generatorFile) { Get-Content -Raw -Encoding UTF8 $generatorFile } else { '' }
-$templateText = if (Test-Path $managedTemplate) { Get-Content -Raw -Encoding UTF8 $managedTemplate } else { '' }
-$packDirs = Get-ChildItem -Path $packRoot -Directory | Sort-Object Name
+$advisorText = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $advisorFile)
+$generatorText = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $generatorFile)
+$templateText = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $templateDir 'managed_main.c.tpl'))
+$abilityTemplate = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $templateDir 'managed_ability.html.tpl'))
 $staticAuthSafeKeys = @{}
 foreach ($match in [regex]::Matches($templateText, '\bint\s+auth_([A-Za-z0-9_]+)\s*=\s*0\s*;')) {
 	$staticAuthSafeKeys[$match.Groups[1].Value] = $true
@@ -271,7 +289,7 @@ foreach ($match in [regex]::Matches($templateText, '\bint\s+auth_([A-Za-z0-9_]+)
 $builtinPackIds = @{}
 $builtinMatch = [regex]::Match($generatorText, '(?s)bool\s+Content_IsBuiltinAbilityPack\s*\([^)]*\)\s*\{(?<body>.*?)\n\}')
 if ($builtinMatch.Success) {
-	foreach ($match in [regex]::Matches($builtinMatch.Groups['body'].Value, 'strcmp\s*\(\s*sPackId\s*,\s*"([^"]+)"\s*\)\s*==\s*0\s*\)\s*return\s+TRUE')) {
+	foreach ($match in [regex]::Matches($builtinMatch.Groups['body'].Value, ($packIdCondition + '\s*return\s+' + $builtinReturn + '\s*;'))) {
 		$builtinPackIds[$match.Groups[1].Value] = $true
 	}
 } else {
@@ -280,7 +298,7 @@ if ($builtinMatch.Success) {
 $permissionPackIds = @{}
 $permissionMatch = [regex]::Match($generatorText, '(?s)const\s+char\*\s+Content_DefaultAbilityPermission\s*\([^)]*\)\s*\{(?<body>.*?)\n\}')
 if ($permissionMatch.Success) {
-	foreach ($match in [regex]::Matches($permissionMatch.Groups['body'].Value, 'strcmp\s*\(\s*sPackId\s*,\s*"([^"]+)"\s*\)\s*==\s*0\s*\)\s*return\s*"([^"]+)"')) {
+	foreach ($match in [regex]::Matches($permissionMatch.Groups['body'].Value, ($packIdCondition + '\s*return\s*"([^"]+)"\s*;'))) {
 		$permissionPackIds[$match.Groups[1].Value] = $match.Groups[2].Value
 	}
 } else {
@@ -289,7 +307,7 @@ if ($permissionMatch.Success) {
 $menuTitlePackIds = @{}
 $menuTitleMatch = [regex]::Match($generatorText, '(?s)const\s+char\*\s+Content_DefaultAbilityMenuTitle\s*\([^)]*\)\s*\{(?<body>.*?)\n\}')
 if ($menuTitleMatch.Success) {
-	foreach ($match in [regex]::Matches($menuTitleMatch.Groups['body'].Value, 'strcmp\s*\(\s*sPackId\s*,\s*"([^"]+)"\s*\)\s*==\s*0')) {
+	foreach ($match in [regex]::Matches($menuTitleMatch.Groups['body'].Value, $packIdCondition)) {
 		$menuTitlePackIds[$match.Groups[1].Value] = $true
 	}
 } else {
@@ -596,7 +614,6 @@ foreach ($dir in $packDirs) {
 		if ($templateText -notmatch [regex]::Escape('Managed_RequestAbilityPackView')) {
 			Add-Error "$packId generated pack view handler is missing"
 		}
-		$abilityTemplate = Get-Content -Raw -Encoding UTF8 (Join-Path $Root 'hosts/xadmin/data/content/templates/managed_ability.html.tpl')
 		if ($abilityTemplate -notmatch [regex]::Escape($safeToPackMarker)) {
 			Add-Error "$packId managed ability page safeToPack is missing: $safeToPackMarker"
 		}

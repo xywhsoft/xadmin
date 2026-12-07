@@ -30,10 +30,10 @@ Windows 工作树白名单门禁的 34 个脚本分批通过：长跑完成前 2
 ## 内容升级专项
 
 - **P1：首次切换到批准镜像机制时，已启用站点可能停服。** 旧宿主可以运行修订 N，同时生成但未应用 N+1；[生成发布成功后](../modules/content_generator.h#L2966) 清理上一个包目录。首次新宿主启动若没有 `.live` 镜像，[自启动](../modules/plugin_host.h#L2377) 只允许候选与已应用修订一致（[检查](../modules/plugin_content_activation.h#L193)）。这时没镜像可恢复、又不能启动候选。升级前应保全正在运行的修订；补跨宿主、候选尚未激活时的重启测试。
-- **P1：旧兼容包的导入暂存文件可能随批准镜像被清理。** 旧生成源码获取静态资源路径时会落在其自己的 `.live` 镜像；[新的暂存迁移](../capability-pack/content.import-export/native/transfer_stage.c#L61) 只扫描候选镜像，[批准后](../modules/plugin_host.h#L2572) 删除上一镜像。补跨宿主的旧源码升级；从候选和旧批准镜像两处定位、校验并迁移暂存文件，确认可读后再删旧镜像。
-- **P1：历史待发布内容的计划时间可能漏迁。** [内容时间迁移](../include/xadmin/content_time.h#L69) 只转换基础列，[字段回填](../modules/content_core_generator.h#L263) 原样复制模型字段，[工作流到期查询](../capability-pack/content.workflow/native/workflow_store.c#L40) 则按 XRT 毫秒判断。保留 v1 本地日历秒的待发布内容可能被判为已到期；已用合成值验证比较结果，未做生产数据迁移。启用轮询前按来源版本和模型声明转换计划字段，未知格式应暂停并报告。
+- **P1：旧兼容包的导入暂存文件可能随批准镜像被清理。** 旧生成源码获取静态资源路径时会落在其自己的 `.live` 镜像；[新的暂存迁移](../content/capability-pack/content.import-export/native/transfer_stage.c#L61) 只扫描候选镜像，[批准后](../modules/plugin_host.h#L2572) 删除上一镜像。补跨宿主的旧源码升级；从候选和旧批准镜像两处定位、校验并迁移暂存文件，确认可读后再删旧镜像。
+- **P1：历史待发布内容的计划时间可能漏迁。** [内容时间迁移](../include/xadmin/content_time.h#L69) 只转换基础列，[字段回填](../modules/content_core_generator.h#L263) 原样复制模型字段，[工作流到期查询](../content/capability-pack/content.workflow/native/workflow_store.c#L40) 则按 XRT 毫秒判断。保留 v1 本地日历秒的待发布内容可能被判为已到期；已用合成值验证比较结果，未做生产数据迁移。启用轮询前按来源版本和模型声明转换计划字段，未知格式应暂停并报告。
 - **P2：双引擎对队列取消的处理不一致。** [兼容取消](../content/templates/managed_main.c.tpl#L11439) 只改任务状态，[原生队列](../content/runtime/job_queue.h#L20) 却按 `active` 去重并按任务状态轮询。合成 SQL 验证：切回原生后旧记录既不执行又挡住新任务。将取消、重试、去重共用一个事务契约，并清理已有不一致状态。
-- **P2：栏目移出受限父栏目后，静态 URL 可能仍显示受限占位页。** [栏目搬移](../capability-pack/content.category/native/category_tree.c#L117) 没有触发静态访问状态刷新；[静态读路径](../capability-pack/content.static/native/static_artifact.c#L171) 仍使用持久化标志。补换父与批量排序触发子树刷新，以及动态与静态内容一致性的回归。
+- **P2：栏目移出受限父栏目后，静态 URL 可能仍显示受限占位页。** [栏目搬移](../content/capability-pack/content.category/native/category_tree.c#L117) 没有触发静态访问状态刷新；[静态读路径](../content/capability-pack/content.static/native/static_artifact.c#L171) 仍使用持久化标志。补换父与批量排序触发子树刷新，以及动态与静态内容一致性的回归。
 
 ## 生命周期、资源与性能
 

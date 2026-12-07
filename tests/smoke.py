@@ -57,14 +57,14 @@ def fixture(port, protected=False, register_interval=0, source_db=None, *, legac
     base = Path(os.environ.get('XADMIN_TEST_RUNTIME_ROOT') or ROOT / 'tests/.runtime').resolve()
     base.mkdir(parents=True, exist_ok=True)
     target = Path(tempfile.mkdtemp(prefix='smoke-', dir=base))
-    for name in ('wwwroot', 'page', 'template', 'plugin_sdk', 'install', 'capability-pack', 'content', 'site',
+    for name in ('wwwroot', 'page', 'template', 'plugin_sdk', 'install', 'content', 'site',
                  'includes', 'librarys'):
         shutil.copytree(ROOT / name, target / name)
     for name in ('options', 'forms'):
         shutil.copytree(target / 'install' / name, target / name)
     if legacy_static_pack:
         # Exercise the legacy generator even when all shipped packs are native.
-        manifest = target / 'capability-pack' / CONTENT_COMPAT_PACK / 'pack.json'
+        manifest = target / 'content/capability-pack' / CONTENT_COMPAT_PACK / 'pack.json'
         package = json.loads(manifest.read_bytes())
         package.pop('native', None)
         manifest.write_text(json.dumps(package, ensure_ascii=False), encoding='utf-8')

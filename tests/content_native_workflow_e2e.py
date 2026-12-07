@@ -125,7 +125,7 @@ def main():
         rel = 'generated/packs/content.workflow/native/'
         for name in ('workflow.h', 'workflow_internal.h', 'workflow_store.c', 'workflow_actions.c',
                      'workflow_admin.c', 'schedule.sql', 'workbench.html.tpl'):
-            assert (folder / (rel + name)).read_bytes() == (ROOT / 'capability-pack/content.workflow/native' / name).read_bytes()
+            assert (folder / (rel + name)).read_bytes() == (ROOT / 'content/capability-pack/content.workflow/native' / name).read_bytes()
             if name.endswith('.c'):
                 assert rel + name in manifest['build']['sources']
         entry = (folder / 'generated/main.c').read_text(encoding='utf-8')

@@ -112,7 +112,7 @@ def main():
         rel = 'generated/packs/content.revision/native/'
         for name in ('revision.h', 'revision_internal.h', 'revision_store.c', 'revision_admin.c', 'revision_diff.c',
                      'lookup.sql', 'workbench.html.tpl'):
-            assert (folder / (rel + name)).read_bytes() == (ROOT / 'capability-pack/content.revision/native' / name).read_bytes()
+            assert (folder / (rel + name)).read_bytes() == (ROOT / 'content/capability-pack/content.revision/native' / name).read_bytes()
             if name.endswith('.c'):
                 assert rel + name in manifest['build']['sources']
         entry = (folder / 'generated/main.c').read_text(encoding='utf-8')

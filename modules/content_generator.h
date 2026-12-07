@@ -62,19 +62,10 @@ static char* Content_SanitizeSqlIdent(const char* text, const char* fallback)
 	return out;
 }
 
-static char* Content_TemplatePath(const char* name)
+/* 读模板并去 UTF-8 BOM。directory 为模板根或目录登记中的能力包路径。 */
+static char* Content_LoadGeneratorText(const char* directory, const char* name)
 {
-	if (!AppPath || !name || !name[0]) return NULL;
-	char* directory = xrtPathJoin(AppPath, "content/templates");
-	char* path = directory ? xrtPathJoin(directory, name) : NULL;
-	xrtFree(directory);
-	return path;
-}
-
-/* 读模板 + 去 UTF-8 BOM；失败返回 NULL（v1 Content_LoadGeneratorTemplate 同语义） */
-static char* Content_LoadGeneratorTemplate(const char* name)
-{
-	char* path = Content_TemplatePath(name);
+	char* path = directory && *directory && name && *name ? xrtPathJoin(directory, name) : NULL;
 	char* text = NULL;
 	if (path) {
 		size_t size = 0;
@@ -91,6 +82,14 @@ static char* Content_LoadGeneratorTemplate(const char* name)
 		}
 		xrtFree(path);
 	}
+	return text;
+}
+
+static char* Content_LoadGeneratorTemplate(const char* name)
+{
+	char* directory = AppPath ? xrtPathJoin(AppPath, "content/templates") : NULL;
+	char* text = Content_LoadGeneratorText(directory, name);
+	xrtFree(directory);
 	return text;
 }
 
@@ -1863,8 +1862,10 @@ static char* Content_FillPluginPageTokens(char* page, const char* pluginXid, con
 
 static char* Content_BuildManagedCategoryHtml(const char* pluginXid)
 {
-	return Content_FillPluginPageTokens(Content_LoadGeneratorTemplate("../../capability-pack/content.category/native/category.html.tpl"),
-		pluginXid, "Categories");
+	xvalue* pack = ContentPack_GetDetail("content.category");
+	char* page = Content_LoadGeneratorText(ValueText(pack, "path"), "native/category.html.tpl");
+	xrtValueRelease(pack);
+	return Content_FillPluginPageTokens(page, pluginXid, "Categories");
 }
 
 static char* Content_BuildManagedPublicHtml(const char* pluginXid)

@@ -94,7 +94,7 @@ def main():
         rel = 'packs/content.import-export/native/'
         for name in ('transfer.h', 'transfer_internal.h', 'transfer_store.c', 'transfer_import.c', 'transfer_export.c',
                      'transfer_fields.c', 'transfer_jobs.c', 'transfer_stage.c', 'transfer.sql', 'workbench.html.tpl'):
-            assert (generated / (rel + name)).read_bytes() == (ROOT / 'capability-pack/content.import-export/native' / name).read_bytes()
+            assert (generated / (rel + name)).read_bytes() == (ROOT / 'content/capability-pack/content.import-export/native' / name).read_bytes()
             if name.endswith('.c'):
                 assert 'generated/' + rel + name in manifest['build']['sources']
         main = generated / 'main.c'

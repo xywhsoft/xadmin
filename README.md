@@ -36,7 +36,7 @@ xs 静态层默认 404 与 xAdmin 的标准 HTML 404 共用 [`wwwroot/.errors/40
 | `forms/`、`uploads/`、`install/` | 已导入的表单、受控附件和安装资产，处理模块待接入 |
 | `plugin/`、`plugin_data/` | 原插件包与其他私有数据，插件运行时待适配 |
 
-基础内容模型的原生 C 插件、私有 SQLite、页面模板和兼容迁移见[内容系统原生核心](docs/content-native-core.md)。
+内置能力包位于 `content/capability-pack/`。升级时，新目录中的包优先；旧根目录 `capability-pack/` 中没有同名 `packId` 的本地包仍可加载。基础内容模型的原生 C 插件、私有 SQLite、页面模板和兼容迁移见[内容系统原生核心](docs/content-native-core.md)。
 
 ## Windows x64 发布与隔离门禁
 

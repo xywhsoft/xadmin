@@ -16,8 +16,8 @@ def main():
     xid = 'qa.native_static'
     plugin = site / 'plugin' / xid
     dbfile = site / 'db/plugin' / xid / 'plugin.db'
-    root = ROOT / 'capability-pack/content.static'
-    manifest_file = site / 'capability-pack/content.static/pack.json'
+    root = ROOT / 'content/capability-pack/content.static'
+    manifest_file = site / 'content/capability-pack/content.static/pack.json'
     admin = f'/admin/api/plugin/{xid}'
     public = f'/api/plugin/{xid}'
     static = admin + '/static'

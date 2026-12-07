@@ -96,7 +96,7 @@ def main():
         native = 'generated/packs/content.media/native/'
         for name in ('media.h', 'media_internal.h', 'media_store.c', 'media_refs.c', 'media_read.c', 'media_admin.c',
                      'media_metadata.c', 'detail.html.tpl', 'workbench.html.tpl', 'references.sql'):
-            assert (folder / (native + name)).read_bytes() == (ROOT / 'capability-pack/content.media/native' / name).read_bytes()
+            assert (folder / (native + name)).read_bytes() == (ROOT / 'content/capability-pack/content.media/native' / name).read_bytes()
             if name.endswith('.c'):
                 assert native + name in manifest['build']['sources']
         assert '#include "packs/content.media/native/media.h"' in (folder / 'generated/main.c').read_text(encoding='utf-8')

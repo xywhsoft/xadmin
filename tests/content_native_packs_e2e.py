@@ -18,7 +18,7 @@ def main():
     target = site / 'plugin' / model_id
 
     def install(name, native, dependencies=()):
-        package = site / 'capability-pack' / name
+        package = site / 'content/capability-pack' / name
         package.mkdir()
         (package / 'pack.json').write_text(json.dumps({
             'formatVersion': 1, 'packId': name, 'name': name, 'title': name,

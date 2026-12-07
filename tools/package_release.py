@@ -33,7 +33,7 @@ DEFAULT_FILES = {
     CONFIG: 'xs.json',
 }
 SOURCE_DIRS = frozenset({
-    'capability-pack', 'content', 'docs', 'include', 'modules', 'page', 'plugin',
+    'content', 'docs', 'include', 'modules', 'page', 'plugin',
     'plugin_sdk', 'route_http', 'site', 'src', 'template', 'wwwroot',
 })
 REQUIRED = frozenset({

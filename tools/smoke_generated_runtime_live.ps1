@@ -138,6 +138,11 @@ if ([string]::IsNullOrWhiteSpace($ServerExe)) {
 	$ServerExe = Join-Path $Root 'xs.exe'
 }
 
+$legacyHost = Join-Path $Root 'hosts/xadmin'
+$isV1 = !(Test-Path -LiteralPath (Join-Path $Root 'content')) -and (Test-Path -LiteralPath $legacyHost -PathType Container)
+$pluginRoot = Join-Path $Root 'plugin'
+if ($isV1) { $pluginRoot = Join-Path $legacyHost 'plugin' }
+
 $started = $null
 $SmokeWebSession = New-SmokeWebSession $BaseUrl
 $alreadyLive = Test-LiveServer $BaseUrl $TimeoutSec
@@ -145,7 +150,8 @@ if (!$alreadyLive -and $StartServer) {
 	if (!(Test-Path $ServerExe)) {
 		throw "ServerExe not found: $ServerExe"
 	}
-	$logDir = Join-Path $Root 'data/logs'
+	$logDir = Join-Path $Root 'logs'
+	if ($isV1) { $logDir = Join-Path $Root 'data/logs' }
 	if (!(Test-Path $logDir)) {
 		New-Item -ItemType Directory -Path $logDir | Out-Null
 	}
@@ -179,10 +185,10 @@ try {
 		Invoke-PluginAction $BaseUrl $PluginXid 'reload' $TimeoutSec | Out-Null
 	}
 	if ([string]::IsNullOrWhiteSpace($RuntimeDir) -and ![string]::IsNullOrWhiteSpace($PluginXid)) {
-		$RuntimeDir = Join-Path $Root ("hosts/xadmin/plugin/$PluginXid/runtime")
+		$RuntimeDir = Join-Path $pluginRoot "$PluginXid/runtime"
 	}
 	if ([string]::IsNullOrWhiteSpace($RuntimeDir)) {
-		throw 'RuntimeDir is required unless GenerateXid or PluginXid can resolve hosts/xadmin/plugin/{pluginXid}/runtime'
+		throw "RuntimeDir is required unless GenerateXid or PluginXid can resolve a runtime under $pluginRoot"
 	}
 	$args = @(
 		'-BaseUrl', $BaseUrl,

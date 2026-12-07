@@ -216,7 +216,7 @@ def main():
         old_db = site / 'db/plugin' / old / 'plugin.db'
         old_db.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(old_db)) as db, db:
-            schema = (ROOT / 'capability-pack/content.sensitive/schema.sql').read_text(encoding='utf-8')
+            schema = (ROOT / 'content/capability-pack/content.sensitive/schema.sql').read_text(encoding='utf-8')
             db.executescript(schema.replace("group_key TEXT NOT NULL DEFAULT 'default',\n", ''))
             db.execute("INSERT INTO sensitive_word(word,scope) VALUES('early','all')")
         api('POST', '/admin/plugin/enable', {'name': old})

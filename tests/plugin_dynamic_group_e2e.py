@@ -12,7 +12,7 @@ from smoke import PASSWORD, USER, client_hash, fixture, request
 def main():
     port = spare_port()
     site = fixture(port)
-    package = site / 'capability-pack/qa.route_group'
+    package = site / 'content/capability-pack/qa.route_group'
     package.mkdir()
     (package / 'pack.json').write_text(json.dumps({
         'formatVersion': 1, 'packId': 'qa.route_group', 'name': 'route_group', 'title': 'Route group',

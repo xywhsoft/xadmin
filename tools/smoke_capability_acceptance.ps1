@@ -254,13 +254,18 @@ if (![string]::IsNullOrWhiteSpace($RuntimeDir)) {
 	}
 }
 
-$packRoot = Join-Path $Root 'hosts/xadmin/capability-pack'
-if (!(Test-Path $packRoot)) {
+$packRoot = Join-Path $Root 'content/capability-pack'
+# Keep support for a v1 checkout passed as -Root without hiding missing current packs.
+$legacyHost = Join-Path $Root 'hosts/xadmin'
+if (!(Test-Path -LiteralPath (Join-Path $Root 'content')) -and (Test-Path -LiteralPath $legacyHost -PathType Container)) {
+	$packRoot = Join-Path $legacyHost 'capability-pack'
+}
+if (!(Test-Path -LiteralPath $packRoot -PathType Container)) {
 	throw "capability-pack directory not found: $packRoot"
 }
 
 $acceptance = @{}
-Get-ChildItem -Path $packRoot -Directory | Sort-Object Name | ForEach-Object {
+Get-ChildItem -LiteralPath $packRoot -Directory | Sort-Object Name | ForEach-Object {
 	$packJson = Join-Path $_.FullName 'pack.json'
 	if (!(Test-Path $packJson)) { return }
 	$pack = Read-PackManifest $packJson

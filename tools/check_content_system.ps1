@@ -13,19 +13,22 @@ function Invoke-Step($name, [scriptblock]$body) {
 function Invoke-NodeScript($name, $script) {
 	$tmp = Join-Path $env:TEMP $name
 	$enc = New-Object System.Text.UTF8Encoding($false)
-	[System.IO.File]::WriteAllText($tmp, $script, $enc)
+	Push-Location -LiteralPath $Root
 	try {
+		[System.IO.File]::WriteAllText($tmp, $script, $enc)
 		node $tmp
 		if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 	} finally {
+		Pop-Location
 		Remove-Item -Force $tmp -ErrorAction SilentlyContinue
 	}
 }
 
 Invoke-Step 'capability packs' {
-	powershell -ExecutionPolicy Bypass -File (Join-Path $Root 'tools/check_capability_packs.ps1') -Root $Root
+	$packCheckPath = Join-Path $PSScriptRoot 'check_capability_packs.ps1'
+	powershell -ExecutionPolicy Bypass -File $packCheckPath -Root $Root
 	if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-	$packCheckScript = Get-Content -Raw -Encoding UTF8 (Join-Path $Root 'tools/check_capability_packs.ps1')
+	$packCheckScript = Get-Content -Raw -Encoding UTF8 -LiteralPath $packCheckPath
 	foreach ($needle in @(
 		'Test-SchemaFile',
 		'schema.sql has unsupported statement',
@@ -54,6 +57,13 @@ Invoke-Step 'capability packs' {
 			throw "check_capability_packs.ps1 missing schema guard marker: $needle"
 		}
 	}
+}
+
+# The pack validator above supports the current layout. The remaining checks
+# below assert v1 source/template/compiler wiring and must use one v1 tree.
+# Never substitute baseline files silently or report the partial run as a pass.
+if ((Test-Path -LiteralPath (Join-Path $Root 'content')) -or !(Test-Path -LiteralPath (Join-Path $Root 'hosts/xadmin') -PathType Container)) {
+	throw 'The remaining content system checks require a v1 checkout (use -Root dev/v1). For the current checkout, run tools/check_capability_packs.ps1.'
 }
 
 Invoke-Step 'content editor javascript' {

@@ -85,7 +85,7 @@ def main():
             manifest = build('native-core')
             prefix = 'generated/packs/content.comment/native/'
             for name in ('comment.h', 'detail.html.tpl', 'moderation.html.tpl', 'comment_data.sql'):
-                assert (folder / (prefix + name)).read_bytes() == (ROOT / 'capability-pack/content.comment/native' / name).read_bytes()
+                assert (folder / (prefix + name)).read_bytes() == (ROOT / 'content/capability-pack/content.comment/native' / name).read_bytes()
             assert prefix + 'comment_public.c' in manifest['build']['sources']
             entry = (folder / 'generated/main.c').read_text(encoding='utf-8')
             assert '#include "packs/content.comment/native/comment.h"' in entry

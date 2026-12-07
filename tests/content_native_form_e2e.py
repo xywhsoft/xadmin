@@ -106,7 +106,7 @@ def main():
         native = 'generated/packs/content.form/native/'
         for name in ('form.h', 'form_internal.h', 'form_store.c', 'form_schema.c', 'form_submit.c', 'form_admin.c',
                      'form_notification.c', 'workbench.html.tpl', 'queries.sql'):
-            assert (folder / (native + name)).read_bytes() == (ROOT / 'capability-pack/content.form/native' / name).read_bytes()
+            assert (folder / (native + name)).read_bytes() == (ROOT / 'content/capability-pack/content.form/native' / name).read_bytes()
             if name.endswith('.c'):
                 assert native + name in manifest['build']['sources']
         entry = (folder / 'generated/main.c').read_text(encoding='utf-8')
