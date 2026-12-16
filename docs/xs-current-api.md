@@ -1,6 +1,8 @@
-# 新版 xs/xrt 接口适配（2026-10-08）
+# xs/xrt 接口与运行时
 
-应用现要求带 xrt `8e9623c4` 或同一时间/等待契约的 xs。核心、扩展原生实现和 TCC SDK 必须来自同一批源码，不能只替换头文件。
+当前 Windows 运行时由 xs `fdaf387` 构建，包含该提交锁定的 XRT 2.1.0（`99c6e755`）。核心、扩展原生实现和 TCC SDK 来自同一份源码快照。二进制校验值与来源见 [运行时锁](../tools/xs-runtime.lock.json)。
+
+同步 HTTP 响应失败时，请求入口返回 `XS_HTTP_ERROR`，由 xs 关闭连接并停止处理后续流水线请求。异步路由仍以 `XS_TAKEOVER` 交接连接，使用各自的发送截止时间并负责关闭。
 
 XRT 的 `xtime` 和 `xrtNow()` 使用公元 UTC 毫秒。内容主表的基础时间列直接使用该值，宿主主库等已有 Unix 微秒契约在各自边界做换算。JWT、会话过期和验证码的协议字段使用 Unix 秒。
 
@@ -13,11 +15,10 @@ HTTP、TLS、异步回复和 SMTP 在一项操作内共享单调截止预算，�
 使用待发布的完整 xs 程序执行隔离回归：
 
 ```sh
-python tests/time_contract.py --exe ../xserver/.build/xrt-latest-native/xs.exe
-python tests/smoke.py --functional-only --exe ../xserver/.build/xrt-latest-native/xs.exe
-python tests/identity_application_e2e.py --exe ../xserver/.build/xrt-latest-native/xs.exe --port 19087
-python tests/stream_e2e.py --exe ../xserver/.build/xrt-latest-native/xs.exe --port 19085
-python tests/stream_e2e.py --tls --exe ../xserver/.build/xrt-latest-native/xs.exe --port 19086
+python -B tools/check_release.py --worktree
+python tests/identity_application_e2e.py --exe ./xs.exe --port 19087
+python tests/stream_e2e.py --exe ./xs.exe --port 19085
+python tests/stream_e2e.py --tls --exe ./xs.exe --port 19086
 ```
 
 Linux 使用对应 ELF 路径。本次时间契约测试覆盖 Unix 纪元、负值向下取整、历史日期、真实当前时间和短单调预算；业务测试使用独立数据库，覆盖身份授权、CSRF、一次性回调、续期/撤销、插件重载、计划任务、异步回复及流式超时。没有运行压力或高负载测试。

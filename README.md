@@ -14,7 +14,7 @@
 .\xs.exe .\xs.json
 ```
 
-默认仅监听 `127.0.0.1:9081`。`xs.exe` 来自同级 `xserver/release`，使用其内置 C SDK/TCC 环境，不加载 v1 的 `tcc` 或旧版 xs。
+默认仅监听 `127.0.0.1:9081`。仓库内的 `xs.exe` 按锁定的 xserver 源码构建，运行 C 脚本和插件时使用内置的 C SDK 与 TCC。版本和校验值见 [运行时锁](tools/xs-runtime.lock.json)。
 
 主库是 `data/db/main.db`，后台管理员协议保持原样；会员身份服务使用新的原始密码协议，详见下文。若 `data/options/global.json` 中配置了 `cp_url`，登录仍走该受保护入口，直接访问 `/admin/login` 返回 404 是原有行为；未设置时才使用 `/admin/login`。
 

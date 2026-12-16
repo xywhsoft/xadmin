@@ -84,14 +84,20 @@ done:
 	xrtValueRelease(session);
 }
 
+static XS_RequestResult XAdmin_ResponseResult(const XAdminRequest* req)
+{
+	return req->replied && !req->reply_failed ? XS_OK : XS_HTTP_ERROR;
+}
+
 XS_RequestResult RequestProc(XS_HttpReq* raw)
 {
 	XAdminRequest req = {0}; char* target; char* query; RouteInfo route; RouteInfo* found;
 	bool alias; const char* lookup; xnetaddr addr; xnetstream* stream;
-	if (!G_Ready && !G_InstallMode) { ReplyText(raw, 503, "xadmin initialization failed"); return XS_OK; }
+	if (!G_Ready && !G_InstallMode)
+		return ReplyText(raw, 503, "xadmin initialization failed") ? XS_OK : XS_HTTP_ERROR;
 	req.raw = raw;
 	target = xrtStrDupView(raw->head->Target);
-	if (!target) { ReplyText(raw, 500, "out of memory"); return XS_OK; }
+	if (!target) return ReplyText(raw, 500, "out of memory") ? XS_OK : XS_HTTP_ERROR;
 	query = strchr(target, '?');
 	if (query) *query++ = 0;
 	req.path = target; req.query = query ? query : "";
@@ -108,7 +114,7 @@ XS_RequestResult RequestProc(XS_HttpReq* raw)
 		xrtMutexUnlock(G_RequestLock);
 		XAdmin_RequestHeadersRelease(&req);
 		xrtFree(req.body); xrtFree(target);
-		return asset ? XS_FALLBACK : XS_OK;
+		return asset ? XS_FALLBACK : XAdmin_ResponseResult(&req);
 	}
 	if(!strncmp(req.path,"/api/v1/",8)&&xsReqMethodID(&req)==XHTTP_METHOD_OPTIONS){
 		bool bad=false;const xhttpfield* method=XA_Header(&req,"Access-Control-Request-Method",&bad);
@@ -128,7 +134,8 @@ XS_RequestResult RequestProc(XS_HttpReq* raw)
 		}
 		if(allowed)xsHttpReplyAuto(&req,204,"Access-Control-Allow-Methods: GET, POST, PUT, DELETE\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-CSRF-Token, Idempotency-Key\r\nAccess-Control-Max-Age: 300\r\n","",0);
 		else XA_Reply(&req,403,"CORS preflight rejected",NULL,NULL);
-		xrtMutexUnlock(G_RequestLock);XAdmin_RequestHeadersRelease(&req);xrtFree(req.body);xrtFree(target);return XS_OK;
+		xrtMutexUnlock(G_RequestLock);XAdmin_RequestHeadersRelease(&req);xrtFree(req.body);xrtFree(target);
+		return XAdmin_ResponseResult(&req);
 	}
 	alias = Option_AdminEntryIsMatch(req.path);
 	lookup = alias ? "/admin/login" : req.path;
@@ -148,5 +155,6 @@ XS_RequestResult RequestProc(XS_HttpReq* raw)
 	XAdmin_RequestHeadersRelease(&req);
 	xrtFree(req.body);
 	xrtFree(target);
-	return req.deferred ? XS_TAKEOVER : (found || handled ? XS_OK : XS_FALLBACK);
+	if (req.deferred) return XS_TAKEOVER;
+	return found || handled ? XAdmin_ResponseResult(&req) : XS_FALLBACK;
 }

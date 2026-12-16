@@ -68,6 +68,11 @@ static void ProbeEcho(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, 
 	(void)s; (void)h; (void)session;
 	xsHttpReplyAuto(resp, 200, HTTP_CT_TEXT, req->body, req->body_size);
 }
+static void ProbeReplyFailure(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)s; (void)h; (void)req; (void)session;
+	xsHttpReplyAuto(resp, 200, HTTP_CT_TEXT, NULL, 1);
+}
 static void Public(RouteInfo* route)
 {
 	if (route) { route->bAuth = false; route->bAdmin = false; }
@@ -91,5 +96,6 @@ void ServiceInit(XS_HostInfo* host)
 	Public(AddStaticRouteHTTP("/__test/crash", XHTTP_METHOD_GET, ProbeCrash, false));
 	Public(AddStaticRouteHTTP("/__test/reload", XHTTP_METHOD_POST, ProbeReload, false));
 	Public(AddStaticRouteHTTP("/__test/echo", XHTTP_METHOD_POST, ProbeEcho, false));
+	Public(AddStaticRouteHTTP("/__test/reply-failure", XHTTP_METHOD_GET, ProbeReplyFailure, false));
 	G_Ready = RouteHTTP_Compile();
 }

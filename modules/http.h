@@ -15,7 +15,7 @@ typedef struct XAdminRequest {
 	/* 动态参数是借用视图，生命周期仅限当前处理函数。 */
 	xstrview param_name[8], param_value[8];
 	size_t param_count;
-	bool replied;
+	bool replied, reply_failed;
 	bool deferred; /* owned async route; protocol returns XS_TAKEOVER */
 	bool streaming, stream_failed;
 	bool static_dispatch;
@@ -154,6 +154,7 @@ static int xsHttpReplyAuto(XS_ResponseObject req, int code, const char* headers,
 	} else {
 		ok = ReplyRawHeaders(req->raw, (uint16)code, content_type, body, size, fields, count);
 		req->replied = true;
+		req->reply_failed = !ok;
 	}
 	xrtFree(copy);
 	return ok ? 0 : -1;

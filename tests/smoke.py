@@ -259,6 +259,11 @@ def checks(port, target, protected=False, functional_only=False):
     finally:
         conn.close()
     print('PASS chunked body and next keep-alive request')
+    with socket.create_connection(('127.0.0.1', port), timeout=5) as conn:
+        conn.sendall(b'GET /__test/reply-failure HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'
+                     b'GET /__test/method HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
+        assert conn.recv(4096) == b'', 'a failed reply must close before serving the next request'
+    print('PASS failed response closes the HTTP pipeline')
     # JSON CRUD writes only the disposable database; inspect the actual row too.
     status, _, body = request(port, 'POST', '/admin/auth/user', {
         'username': 'smoke_added', 'password': client_hash('smoke_added', PASSWORD), 'role': 1}, cookie)
