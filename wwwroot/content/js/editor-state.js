@@ -78,6 +78,8 @@ function buildSpec() {
 		if (used[packId]) return null;
 		used[packId] = true;
 		var old = (contentState.baseSpec && contentState.baseSpec.capabilities || []).find(function(c) { return normalizeCapabilityKey(c.key) === packId; });
+		var pack = contentState.capabilities.find(function(p) { return p.packId === packId; });
+		if (!old && pack && pack.storeSha256) old = {packVersion:pack.version, packSha256:pack.storeSha256};
 		return Object.assign({mount:{}}, old, {key:packId, enabled:true, config:contentState.capabilityConfig[packId] || contentState.capabilityConfig[key] || {}});
 	}).filter(function(item) {
 		return !!item;

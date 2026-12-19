@@ -397,6 +397,7 @@ main.c
 modules/attachment.h
 modules/auth.h
 modules/content.h
+modules/content_catalog.h
 modules/content_core_generator.h
 modules/content_generator.h
 modules/content_history.h
@@ -643,6 +644,7 @@ template/member/user_edit.html
 template/option/menu_edit.html
 template/option/menu_edit_category.html
 template/sched/c_task_runner.c
+tools/content_pack.py
 tools/migrate_data_layout.py
 tools/xs-runtime.lock.json
 tools/xs.release.json

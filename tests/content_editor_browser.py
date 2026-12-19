@@ -5,6 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 from mainline_recovery_e2e import server, spare_port
+from content_store_e2e import stage
 from smoke import USER, PASSWORD, client_hash, fixture, request
 
 
@@ -13,6 +14,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='xa-browser-') as tmp:
         os.environ['XADMIN_TEST_RUNTIME_ROOT'] = tmp
         site = fixture(port)
+        stage(site)
         (site / 'data/db/identity.json').write_text(json.dumps({'public_origin': f'http://127.0.0.1:{port}'}))
         with server(site, port):
             _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})

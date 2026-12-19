@@ -218,6 +218,24 @@ void Request_Content_Generate(XS_ServerObject objServer, XS_HostObject objHost, 
 	}
 }
 
+void Request_Content_Catalog(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+{
+	(void)objServer; (void)objHost; (void)objSession;
+	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
+	xvalue* catalog = ContentCatalog_Read();
+	Content_SendData(objResp, catalog != NULL, catalog ? NULL : "无法读取已核验目录", catalog);
+}
+
+void Request_Content_CatalogInstall(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+{
+	(void)objServer; (void)objHost; (void)objSession;
+	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
+	xvalue* body = Content_ReadBodyJson(objReq);
+	bool ok = body && ContentCatalog_Register(body);
+	xrtValueRelease(body);
+	PluginRoute_SendResult(objResp, ok, ok ? "能力包已登记" : "目录已变化、依赖缺失或与本机包冲突，请重新同步并检查依赖");
+}
+
 void Request_Content_Packs(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer; (void)objHost; (void)objSession;

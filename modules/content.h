@@ -334,7 +334,7 @@ static xvalue* ContentPack_ListAll(void)
 	sqlite3_stmt* stmt = NULL;
 	xvalue* rows = ValueArray();
 	if (!rows) return NULL;
-	if (sqlite3_prepare_v2(G_DB, "SELECT pack_id,name,title,description,version,author,source,install_type,status,path,update_channel,update_package_id,can_update,can_uninstall,readonly,system,sort,effects_json,instance_form_json FROM content_pack ORDER BY sort ASC,id ASC", -1, &stmt, NULL) == SQLITE_OK) {
+	if (sqlite3_prepare_v2(G_DB, "SELECT pack_id,name,title,description,version,author,source,install_type,status,path,update_channel,update_package_id,can_update,can_uninstall,readonly,system,sort,effects_json,instance_form_json,manifest_json FROM content_pack ORDER BY sort ASC,id ASC", -1, &stmt, NULL) == SQLITE_OK) {
 		while (sqlite3_step(stmt) == SQLITE_ROW) {
 			xvalue* row = ValueObject();
 			ValueSetText(row, "packId", (const char*)sqlite3_column_text(stmt, 0));
@@ -356,6 +356,11 @@ static xvalue* ContentPack_ListAll(void)
 			ValueSetInt(row, "sort", sqlite3_column_int(stmt, 16));
 			ValueSetText(row, "effectsJson", (const char*)sqlite3_column_text(stmt, 17));
 			ValueSetText(row, "instanceFormJson", (const char*)sqlite3_column_text(stmt, 18));
+			xvalue* manifest = JsonParseN((const char*)sqlite3_column_text(stmt, 19), 0);
+			xvalue* deps = ValueGet(ValueGet(manifest, "requires"), "packs");
+			if (deps) ValueSetRef(row, "dependencies", deps);
+			if (ValueText(manifest, "storeSha256")) ValueSetText(row, "storeSha256", ValueText(manifest, "storeSha256"));
+			xrtValueRelease(manifest);
 			ValueArrayOwn(rows, row);
 		}
 		sqlite3_finalize(stmt);
@@ -469,20 +474,7 @@ static const char* ContentPack_NormalizeId(const char* packId)
 	return packId;
 }
 
-static bool ContentPack_Exists(const char* packId)
-{
-	sqlite3_stmt* stmt = NULL;
-	bool exists = false;
-	const char* normalized;
-	if (!G_DB || !packId || !packId[0]) return false;
-	normalized = ContentPack_NormalizeId(packId);
-	if (sqlite3_prepare_v2(G_DB, "SELECT 1 FROM content_pack WHERE pack_id=? AND status='active' LIMIT 1", -1, &stmt, NULL) != SQLITE_OK)
-		return false;
-	Plugin_BindText(stmt, 1, normalized);
-	exists = sqlite3_step(stmt) == SQLITE_ROW;
-	sqlite3_finalize(stmt);
-	return exists;
-}
+#include "content_catalog.h"
 
 /* ==================== spec 校验与指纹（content_spec） ==================== */
 
@@ -735,10 +727,7 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 				if (error) *error = xrtFormat("capabilities[%u].key: invalid capability key", i);
 				return false;
 			}
-			if (!ContentPack_Exists(key)) {
-				if (error) *error = xrtFormat("capabilities[%u].key: unknown capability '%s'", i, key);
-				return false;
-			}
+			if (!ContentPack_CheckLock(key, cap, capabilities, error)) return false;
 			for (j = i + 1; j < ValueCount(capabilities); j++) {
 				xvalue* other = xrtValueArrayGet(capabilities, j);
 				str otherKey = (other && xrtValueType(other) == XVALUE_OBJECT) ? ValueText(other, "key") : NULL;

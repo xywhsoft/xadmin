@@ -40,7 +40,7 @@ SOURCE_DIRS = frozenset({
 })
 REQUIRED = frozenset({
     'README.md', 'main.c', 'route.h', 'xs.exe', LOCK, SEED_SQL,
-    'data/install/identity.example.json', 'docs/data-layout.md', 'tools/migrate_data_layout.py',
+    'data/install/identity.example.json', 'docs/data-layout.md', 'tools/migrate_data_layout.py', 'tools/content_pack.py',
     'includes/.gitkeep', 'librarys/.gitkeep',
     'page/install.html', f'wwwroot/{ERROR_PAGE}', 'wwwroot/layui/layui.js', *DEFAULT_FILES,
 })

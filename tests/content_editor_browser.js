@@ -15,7 +15,7 @@ const url = 'http://127.0.0.1:' + port;
         page.setDefaultTimeout(12000);
         const errors = [];
         page.on('pageerror', e => {errors.push(e.message); console.error(e.message);});
-        page.on('dialog', d => {if (d.type() === 'confirm' && d.message().includes('确认保存并生成')) return d.accept(); errors.push(d.message()); console.error(d.message()); d.dismiss();});
+        page.on('dialog', d => {if (d.type() === 'confirm' && (d.message().includes('确认保存并生成') || d.message().startsWith('确认登记 qa.note '))) return d.accept(); errors.push(d.message()); console.error(d.message()); d.dismiss();});
         async function post(path, data, headers = {}) {
             const reply = await ctx.request.post(url + path, {data, headers});
             const body = await reply.json();
@@ -103,6 +103,13 @@ const url = 'http://127.0.0.1:' + port;
         assert.deepEqual(await page.locator('.content-feeds li').allTextContents(), ['Visible & <plain>']);
         await page.goto(url + '/admin/view/content/pack-store');
         await page.selectOption('[data-model]', 'site.blog');
+        await page.locator('[data-remote] summary').click();
+        await page.getByRole('button', {name:'登记到本机'}).click();
+        await page.waitForSelector('[data-pack="qa.note"]');
+        await page.locator('[data-pack="qa.note"] button').click();
+        await page.waitForSelector('[data-save]:enabled');
+        assert.match(await page.innerText('[data-impact]'), /content.like.*\nqa.note 0.1.0/);
+        await page.click('[data-cancel]');
         await page.fill('[data-query]', 'content.like');
         for (const [action, rev] of [['预检安装', 2], ['预检移除', 3]]) {
             await page.getByRole('button', {name:action, exact:true}).click();
@@ -115,6 +122,10 @@ const url = 'http://127.0.0.1:' + port;
             assert.equal(!!capabilities.find(c => c.key === 'content.like'), rev === 2);
             assert.equal(capabilities.find(c => c.key === 'content.category').config.maxDepth, 1);
         }
+        await page.click('[data-lock]');
+        await page.waitForSelector('[data-save]:enabled');
+        assert.match(await page.innerText('[data-impact]'), /content.category/);
+        await page.click('[data-cancel]');
         await post('/admin/plugin/enable', {name:'billing'});
         const member = await post('/api/v1/register', {username:'reader_browser',password}, {Origin:url});
         const billing = await (await ctx.request.get(url + '/admin/billing/state')).json();

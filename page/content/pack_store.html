@@ -33,13 +33,19 @@
   <div class="actions"><button type="button" class="primary" data-save disabled>确认保存修订</button>
   <button type="button" data-cancel>取消</button></div>
 </div>
+<details data-remote>
+  <summary>在线目录 · <span data-count>尚未同步</span></summary>
+  <p>由运维使用 tools/content_pack.py sync 核验并同步。登记会变更全站可选版本，已运行的插件仍使用原版本。请先审阅来源和代码，再按依赖顺序登记。</p>
+  <div class="catalog" data-available></div>
+</details>
+<div class="actions"><h3>本机能力包</h3><button data-lock type="button" disabled>预检锁定全部版本</button></div>
 <div data-packs class="catalog"></div>
 <script>
 (() => {
   'use strict';
   const root = document.getElementById('content-store');
   const el = id => root.querySelector('[data-' + id + ']');
-  let catalog = [], model, spec, pending, sequence = 0, busy = false;
+  let catalog = [], remote = [], model, spec, pending, sequence = 0, busy = false;
   function node(tag, text) {
     const item = document.createElement(tag);
     item.textContent = text;
@@ -64,18 +70,57 @@
     return value.includes('.') ? value : 'content.' + value;
   }
   function selected(pack) { return spec?.capabilities?.find(entry => key(entry) === pack.packId); }
+  function renderRemote(query) {
+    const grid = el('available');
+    grid.replaceChildren();
+    for (const pack of remote) {
+      if (![pack.title, pack.packId, pack.author, pack.description].join(' ').toLowerCase().includes(query)) continue;
+      const current = catalog.find(p => p.packId === pack.packId);
+      const installed = current?.storeSha256 === pack.sha256;
+      const blocked = current && !current.storeSha256;
+      const missing = pack.requires.packs.filter(id => !catalog.some(p => p.packId === id && p.status === 'active'));
+      const card = node('article', '');
+      const action = node('button', installed ? '已登记' : blocked ? '本机包受保护' : current ? '切换登记版本' : '登记到本机');
+      card.append(node('small', pack.packId + ' · ' + pack.version + ' · ' + pack.author), node('h3', pack.title),
+        node('p', pack.description), node('small', 'SHA-256 ' + pack.sha256));
+      if (missing.length) card.append(node('small', '请先登记 ' + missing.join('、')));
+      action.type = 'button';
+      action.disabled = busy || installed || blocked || !!missing.length;
+      action.onclick = async () => {
+        if (!confirm('确认登记 ' + pack.packId + ' ' + pack.version + '？这将变更全站的可选版本。')) return;
+        reset();
+        busy = el('model').disabled = true;
+        render();
+        let message;
+        try {
+          await api('catalog/install', {packId:pack.packId, sha256:pack.sha256, expectedSha256:current?.storeSha256 || ''});
+          catalog = await api('packs');
+          message = '已登记 ' + pack.packId + '，请选择模型并预检。';
+        } catch (error) { message = error.message; }
+        finally {
+          busy = el('model').disabled = false;
+          render();
+          el('status').textContent = message;
+        }
+      };
+      card.append(action);
+      grid.append(card);
+    }
+  }
   function render() {
     const query = el('query').value.trim().toLowerCase(), filter = el('filter').value;
+    renderRemote(query);
+    el('lock').disabled = busy || !spec?.capabilities?.some(c => c.enabled !== false);
     const grid = el('packs');
     grid.replaceChildren();
     for (const pack of catalog) {
       const entry = selected(pack), on = entry && entry.enabled !== false;
-      const changed = on && entry.packVersion && entry.packVersion !== pack.version;
+      const changed = on && ((entry.packVersion && entry.packVersion !== pack.version) || entry.packSha256 !== pack.storeSha256);
       if ((filter === 'on' && !on) || (filter === 'off' && on) || (filter === 'update' && !changed)) continue;
       if (![pack.title, pack.packId, pack.author, pack.description].join(' ').toLowerCase().includes(query)) continue;
       const card = document.createElement('article');
       card.dataset.pack = pack.packId;
-      const state = changed ? '版本变化 · 原 ' + entry.packVersion : on ? '已选用' : pack.status === 'active' ? '可选用' : '已停用';
+      const state = changed ? '版本变化 · 原 ' + entry.packVersion : on ? (entry.packVersion ? '已锁定' : '已选用 · 未锁定') : pack.status === 'active' ? '可选用' : '已停用';
       card.append(node('small', state + '　' + pack.version + ' · ' + pack.author),
         node('h3', pack.title), node('p', pack.description), node('small', pack.packId));
       const actions = node('div', '');
@@ -89,6 +134,7 @@
         actions.append(action);
       }
       if (!on || changed) button(on ? '预检更新' : '预检安装', false);
+      if (on && !changed && !entry.packVersion && pack.version) button('预检锁定版本', false);
       if (on) button('预检移除', true);
       card.append(actions);
       grid.append(card);
@@ -99,15 +145,29 @@
     reset();
     const request = sequence, next = JSON.parse(JSON.stringify(spec));
     const list = next.capabilities || (next.capabilities = []);
-    const prior = list.find(entry => key(entry) === pack.packId);
-    if (remove) next.capabilities = list.filter(entry => entry !== prior);
-    else {
-      const item = prior || {key:pack.packId, config:{}};
-      Object.assign(item, {enabled:true, packVersion:pack.version});
-      if (!prior) list.push(item);
+    const prior = pack && list.find(entry => key(entry) === pack.packId);
+    const locked = [], seen = new Set();
+    function pin(id, parents) {
+      if (parents.includes(id)) throw Error('依赖循环 ' + [...parents, id].join(' → '));
+      if (seen.has(id)) return;
+      const selected = catalog.find(p => p.packId === id && p.status === 'active');
+      if (!selected?.version) throw Error('请先登记带版本的能力包 ' + id);
+      for (const dependency of selected.dependencies || []) pin(dependency, [...parents, id]);
+      const old = list.find(entry => key(entry) === id);
+      const entry = old || {key:id, config:{}};
+      Object.assign(entry, {enabled:true, packVersion:selected.version});
+      if (selected.storeSha256) entry.packSha256 = selected.storeSha256;
+      else delete entry.packSha256;
+      if (!old) list.push(entry);
+      locked.push(id + ' ' + selected.version + (selected.storeSha256 ? ' · ' + selected.storeSha256 : ''));
+      seen.add(id);
     }
+    if (remove) next.capabilities = list.filter(entry => entry !== prior);
+    else if (pack) pin(pack.packId, []);
+    else for (const item of list.slice()) if (item.enabled !== false) pin(key(item), []);
     el('preview').hidden = false;
-    el('plan').textContent = model.title + ' · ' + (remove ? '移除' : prior ? '更新' : '安装') + '「' + pack.title + '」';
+    el('plan').textContent = model.title + ' · ' + (!pack ? '锁定全部版本' :
+      (remove ? '移除' : prior ? '更新' : '安装') + '「' + pack.title + '」');
     el('impact').textContent = '正在验证配置和存储变化…';
     el('preview').scrollIntoView({block:'nearest'});
     let result;
@@ -115,6 +175,7 @@
     catch (error) { if (request === sequence) el('impact').textContent = error.message; return; }
     if (request !== sequence) return;
     const lines = ['生成引擎　' + (result.engine || '未确定')];
+    if (locked.length) lines.push('将锁定以下能力包及其依赖', ...locked);
     if (remove) lines.push('此修订将移除实例配置，可通过模型历史恢复。');
     for (const item of result.items || []) lines.push(item.message);
     for (const col of result.columns || []) if (col.action !== 'keep') lines.push(col.action + ' · ' + col.column);
@@ -156,11 +217,17 @@
       el('status').textContent = status;
     }
   };
+  el('lock').onclick = () => preview(null, false).catch(report);
   el('cancel').onclick = reset;
   el('query').oninput = el('filter').onchange = () => { if (!busy) reset(); render(); };
   el('model').onchange = () => changeModel().catch(report);
   async function init() {
     catalog = await api('packs');
+    try {
+      const snapshot = await api('catalog');
+      remote = snapshot.packs;
+      if (snapshot.sha256) el('count').textContent = remote.length + ' 个已核验包 · ' + snapshot.sha256.slice(0, 12);
+    } catch (error) { el('count').textContent = error.message; }
     render();
     for (let page = 1; ; page++) {
       const data = await api('types?limit=100&page=' + page);
