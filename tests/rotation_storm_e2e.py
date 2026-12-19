@@ -1,23 +1,13 @@
 # -*- coding: utf-8 -*-
 """轮换风暴门禁：xlogserver 自启（复现触发条件）+ tool reload 三连 + 脚本重载 + 紧轮询。
 固化 2026-09-15 竞态类挂死的回归探针——历史上曾必现于 smoke 尾段（多代重载 + 插件自启）。"""
-import sys, time, subprocess, json, sqlite3, socket, shutil
-sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
-from pathlib import Path
-import importlib.util
-spec = importlib.util.spec_from_file_location('smoke', Path(__file__).parent / 'smoke.py')
-smoke = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(smoke)
+import sys, time, json, socket, shutil
+import smoke
+from mainline_recovery_e2e import server, spare_port
 
-PORT = 18290
+PORT = spare_port()
 target = smoke.fixture(PORT)
 shutil.copytree(smoke.ROOT / 'tests/plugins/xlogserver', target / 'plugin/xlogserver')
-db = sqlite3.connect(target / 'data/db/main.db')
-db.execute("UPDATE plugin_runtime SET enabled=1 WHERE xid='xlogserver'")
-db.commit(); db.close()
-proc = subprocess.Popen([str(smoke.ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=smoke.ROOT,
-                        stdout=open(target / 'server.log', 'wb'), stderr=subprocess.STDOUT,
-                        creationflags=subprocess.CREATE_NO_WINDOW)
 ok = fail = 0
 def check(name, cond, detail=''):
     global ok, fail
@@ -52,16 +42,16 @@ def relogin():
             return line.split(b':', 1)[1].strip().split(b';')[0].decode()
     return None
 
-try:
-    for _ in range(80):
-        if proc.poll() is not None:
-            raise RuntimeError((target / 'server.log').read_text(encoding='utf-8', errors='replace')[-1500:])
-        r = req('/admin/login')
-        if r and b'200' in r.split(b'\r\n')[0]:
-            break
-        time.sleep(0.3)
+# 全新安装库尚未发现插件，先通过管理接口启用，重启后只检查本次启动的日志。
+with server(target, PORT):
+    status, _, body = smoke.request(PORT, 'POST', '/admin/plugin/enable', {'name': 'xlogserver'}, cookie=relogin())
+    assert status == 200 and json.loads(body)['result'], body
+
+log_path = target / 'mainline-recovery.log'
+start = log_path.stat().st_size
+with server(target, PORT):
     cookie = relogin()
-    log = (target / 'server.log').read_text(encoding='utf-8', errors='replace')
+    log = log_path.read_bytes()[start:].decode('utf-8', errors='replace')
     check('boot with xlogserver autostart', cookie and '[xlogserver] started' in log)
 
     rounds = [('host', '/admin/tool/reload/host'), ('server', '/admin/tool/reload/server'),
@@ -94,13 +84,13 @@ try:
         check('%s xlog services alive' % label, r is not None and b' 200 ' in r.split(b'\r\n')[0] + b' ',
               'resp=%s' % (r.split(b'\r\n')[0] if r else 'HANG'))
         time.sleep(0.1)
-    log = (target / 'server.log').read_text(encoding='utf-8', errors='replace')
+    for _ in range(30):
+        log = log_path.read_bytes()[start:].decode('utf-8', errors='replace')
+        if log.count('DB_Unit close=') >= len(rounds):
+            break
+        time.sleep(0.1)
+    check('all retired generations closed their database', log.count('DB_Unit close=0') == len(rounds), log[-300:])
     check('no unexpected errors', '[xadmin][error]' not in log, log[-300:])
-finally:
-    proc.terminate()
-    try: proc.wait(5)
-    except Exception: proc.kill()
-    time.sleep(0.5)
 
 print('=' * 60)
 print('RESULT: %d pass / %d fail' % (ok, fail))
