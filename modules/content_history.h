@@ -64,10 +64,15 @@ static xvalue* Content_Undelete(const char* xid, int64 revision, str* error)
  * No package is published and the private DB is opened read-only, if present. */
 static bool Content_PreviewColumns(xvalue* migrations, const char* plugin)
 {
-	PluginInstance* inst = Plugin_Find(plugin);
+	/* A disabled or not-yet-discovered plugin may already have a private DB. */
+	if (!Content_IsValidXid(plugin) || !strcmp(plugin, ".") || !strcmp(plugin, "..")) return false;
+	char *dataPath = NULL, *dbPath = NULL;
+	Plugin_DataPaths(plugin, &dataPath, &dbPath);
 	sqlite3* db = NULL;
-	bool ok = !inst || !xrtPathExists(inst->dbPath) ||
-		sqlite3_open_v2(inst->dbPath, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK;
+	bool ok = dbPath && (!xrtPathExists(dbPath) ||
+		sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK);
+	xrtFree(dataPath);
+	xrtFree(dbPath);
 	if (db && ok) {
 		sqlite3_stmt* q = NULL;
 		ok = sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master LIMIT 1", -1, &q, NULL) == SQLITE_OK;
@@ -99,7 +104,7 @@ static void Content_PreviewModel(xvalue* spec, xvalue* advisor)
 	bool native = !plan.hasLegacy && ContentCore_Eligible(spec);
 	ValueSetText(advisor, "engine", native ? "native-core" : "managed-compat");
 	if (ok && !native && ContentCore_RequiresNative(spec)) {
-		error = xrtStrDup("ordered review requires native-core");
+		error = xrtStrDup("ordered review, themes and site composition require native-core");
 		ok = false;
 	}
 	if (ok && native && plan.packs.Count)

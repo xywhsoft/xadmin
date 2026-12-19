@@ -116,7 +116,7 @@ function applyModelTemplate(spec, title) {
 	setTab('overview');
 }
 
-['page_admin','page_public','page_detail','page_list_columns','page_detail_fields','page_default_sort','page_page_size','page_max_scan_rows','page_display_groups','page_field_groups'].forEach(function(id) {
+['page_theme','page_site_models','page_admin','page_public','page_detail','page_list_columns','page_detail_fields','page_default_sort','page_page_size','page_max_scan_rows','page_display_groups','page_field_groups'].forEach(function(id) {
 	var el = $(id);
 	el.onchange = function() { readPageControls(); updateImpact(); };
 	el.oninput = function() { readPageControls(); updateImpact(); };
@@ -133,3 +133,20 @@ writePolicyControls(contentState.policies);
 contentLoadCapabilities();
 loadModel();
 setTab('overview');
+
+ContentApi.request('/admin/content/types?page=1&limit=100').then(function(response) {
+	if (!response.result) return;
+	response.data.items.forEach(function(model) {
+		$('page_site_add').add(new Option(model.title + ' · ' + model.xid, model.xid));
+	});
+});
+$('page_site_add').onchange = function() {
+	var id = this.value;
+	this.selectedIndex = 0;
+	readPageControls();
+	var ids = contentState.pages.siteModels;
+	if (!id || id === formData('content_model_form').xid || ids.indexOf(id) >= 0 || ids.length >= 8) return;
+	$('page_site_models').value = ids.concat(id).join(', ');
+	readPageControls();
+	updateImpact();
+};

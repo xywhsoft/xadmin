@@ -75,9 +75,30 @@ static int Billing_Buy(int64_t member,const char* asset,const char* operation,in
         Billing_End(false);
         return replay?0:prior==0?XBILL_CONFLICT:prior;
     }
-    if(!found){Billing_End(false);return 0;}
+    /* Two checkouts can race with different operation IDs. Bind the second
+     * successful response to the original receipt as well, so a delayed
+     * retry cannot spend cash after a refund or a subsequent repurchase. */
+    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT request_id,amount FROM purchase_alias WHERE operation_id=?");
+    XP_Bind(s,1,operation);
+    int rc=s?sqlite3_step(s):SQLITE_ERROR;
+    if(rc==SQLITE_ROW){
+        const char* original=(const char*)sqlite3_column_text(s,0);
+        bool replay=found==0 && original && !strcmp(original,out->request_id) && amount==sqlite3_column_int64(s,1);
+        sqlite3_finalize(s);
+        Billing_End(false);
+        return replay?0:XBILL_CONFLICT;
+    }
+    sqlite3_finalize(s);
+    if(rc!=SQLITE_DONE){Billing_End(false);return XBILL_UNAVAILABLE;}
+    if(found==0){
+        s=XP_SQL(G_DB,"INSERT INTO purchase_alias(operation_id,request_id,amount) VALUES(?,?,?)");
+        XP_Bind(s,1,operation);
+        XP_Bind(s,2,out->request_id);
+        if(s)sqlite3_bind_int64(s,3,amount);
+        return Billing_End(XP_Done(s))?0:XBILL_UNAVAILABLE;
+    }
     if(!Billing_Ensure(member)){Billing_End(false);return XBILL_UNAVAILABLE;}
-    sqlite3_stmt* s=XP_SQL(G_DB,"UPDATE account SET cash=cash-? WHERE member_id=? AND cash-reserved>=?");
+    s=XP_SQL(G_DB,"UPDATE account SET cash=cash-? WHERE member_id=? AND cash-reserved>=?");
     if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,member);sqlite3_bind_int64(s,3,amount);}
     if(!XP_Done(s)){Billing_End(false);return XBILL_UNAVAILABLE;}
     if(sqlite3_changes(G_DB)!=1){Billing_End(false);return XBILL_INSUFFICIENT;}

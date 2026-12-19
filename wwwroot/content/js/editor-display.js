@@ -1,4 +1,5 @@
 function setTab(tab) {
+	if (contentState.tab === 'fields' && tab !== 'fields' && !flushSelectedField()) return;
 	var tabTitles = {
 		overview: '概览',
 		fields: '字段',
@@ -28,6 +29,8 @@ function setTab(tab) {
 
 function readPageControls() {
 	contentState.pages = Object.assign({}, contentState.pages, {
+		theme: $('page_theme').value,
+		siteModels: $('page_site_models').value.split(/[,，]/).map(function(s) { return s.trim(); }).filter(Boolean),
 		admin: $('page_admin').checked,
 		public: $('page_public').checked,
 		detail: $('page_detail').checked,
@@ -39,11 +42,18 @@ function readPageControls() {
 		displayGroups: parseGroupLines($('page_display_groups').value),
 		fieldGroups: parseGroupLines($('page_field_groups').value)
 	});
+	var box = $('site_preview'), theme = contentState.pages.theme;
+	box.style.background = theme === 'ink' ? '#faf8f1' : theme === 'grove' ? '#edf6f3' : 'white';
+	box.style.color = theme === 'ink' ? '#9c3320' : theme === 'grove' ? '#14604f' : '#334155';
+	box.style.fontFamily = theme === 'ink' ? 'Georgia, "Songti SC", serif' : 'system-ui';
+	box.textContent = '栏目预览　' + ['本栏首页'].concat(contentState.pages.siteModels).join('　·　');
 }
 
 function writePageControls(pages) {
 	pages = pages || {};
 	contentState.pages = Object.assign({}, pages);
+	$('page_theme').value = pages.theme || 'default';
+	$('page_site_models').value = (pages.siteModels || []).join(', ');
 	$('page_admin').checked = pages.admin !== false;
 	$('page_public').checked = pages.public !== false;
 	$('page_detail').checked = pages.detail !== false;
@@ -128,6 +138,7 @@ function fillForm(spec) {
 		try {
 			var parsed = JSON.parse(spec.specJson);
 			contentState.baseSpec = cloneSpec(parsed);
+			form.elements.note.value = parsed.note || '';
 			form.elements.pluginTitle.value = parsed.pluginTitle || spec.pluginTitle || '';
 			form.elements.menuTitle.value = parsed.menuTitle || spec.menuTitle || '';
 			contentState.fields = parsed.fields || [];

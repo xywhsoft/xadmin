@@ -297,6 +297,21 @@
 				<div id="tab_pages" class="hidden">
 					<div class="panel-title">页面</div>
 					<div class="layui-form">
+						<div class="form-section-title">站点外观与栏目</div>
+						<div class="form-row">
+							<div class="layui-form-item">
+								<label class="layui-form-label" for="page_theme">主题</label>
+								<div class="layui-input-block"><select id="page_theme" class="layui-input" lay-ignore>
+									<option value="default">保留模板样式</option><option value="ink">墨印 · 文章</option><option value="grove">青林 · 卡片</option>
+								</select></div>
+							</div>
+							<div class="layui-form-item">
+								<label class="layui-form-label" for="page_site_models">关联模型</label>
+								<div class="layui-input-block"><input id="page_site_models" class="layui-input" placeholder="按顺序输入模型 XID，以逗号分隔">
+								<select id="page_site_add" lay-ignore class="layui-input"><option value="">选择要添加的栏目（最多 8 个）</option></select></div>
+							</div>
+						</div>
+						<div id="site_preview" style="padding:16px;margin-bottom:16px;border:1px solid #ddd;border-radius:8px"></div>
 						<div class="form-section-title">生成页面</div>
 						<div class="layui-form-item">
 							<input type="checkbox" id="page_admin" title="后台页面" checked>

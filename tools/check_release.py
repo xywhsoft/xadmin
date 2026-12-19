@@ -25,6 +25,7 @@ RELEASE_TESTS = {
     'mainline_recovery_e2e.py': (),
     'content_parallel_e2e.py': (),
     'content_paid_e2e.py': (),
+    'content_composition_e2e.py': (),
     'content_model_e2e.py': (),
     'content_activation_e2e.py': (),
     'plugin_resource_e2e.py': (),

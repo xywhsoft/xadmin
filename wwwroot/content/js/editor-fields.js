@@ -15,7 +15,7 @@ function renderFields() {
 			+ '</div></div>';
 	}).join('');
 	Array.prototype.forEach.call(box.querySelectorAll('.side-item'), function(item) {
-		item.onclick = function() { selectField(Number(item.getAttribute('data-index'))); };
+		item.onclick = function() { if (flushSelectedField()) selectField(Number(item.getAttribute('data-index'))); };
 	});
 	updateImpact();
 }
@@ -81,6 +81,13 @@ function cleanProps(props) {
 	return props;
 }
 
+function flushSelectedField() {
+	if (contentState.selectedField < 0) return true;
+	var result = commitFieldForm();
+	if (!result.ok) alert(result.message);
+	return result.ok;
+}
+
 function selectField(index) {
 	contentState.selectedField = index;
 	var field = contentState.fields[index] || {};
@@ -116,6 +123,8 @@ function selectField(index) {
 	form.elements.componentPropsJson.value = Object.keys(extraProps).length ? JSON.stringify(extraProps, null, 2) : '';
 	form.elements.description.value = field.description || '';
 	renderFieldOptions(optionTextFromField(field));
+	syncOptionText();
+	contentState.fieldSnapshot = JSON.stringify(formData('content_field_form'));
 	if (layuiForm) layuiForm.render();
 	renderFields();
 }
@@ -183,6 +192,7 @@ function addFieldOption() {
 }
 
 function newField() {
+	if (!flushSelectedField()) return;
 	contentState.fields.push({
 		name:'field_' + (contentState.fields.length + 1),
 		title:'新字段',
@@ -205,6 +215,8 @@ function commitFieldForm() {
 	syncOptionText();
 	try {
 	var data = formData('content_field_form');
+	if (contentState.selectedField < 0) return {ok:false, message:'请至少添加一个字段'};
+	if (JSON.stringify(data) === contentState.fieldSnapshot) return {ok:true};
 	var previous = contentState.fields[contentState.selectedField] || {};
 	var componentType = data.type || 'text';
 	var storageType = data.storageType || defaultStorageType(componentType);
@@ -223,7 +235,7 @@ function commitFieldForm() {
 	if (defaultValue && /^[\[{"]|^-?\d+(\.\d+)?$|^(true|false|null)$/.test(defaultValue.trim())) {
 		defaultValue = parseJsonField(defaultValue, defaultValue, '默认值 JSON 必须合法；纯文本默认值不要以 JSON 符号开头');
 	}
-	var field = {
+	var field = Object.assign({}, previous, {
 		name: data.name,
 		title: data.title,
 		type: componentType,
@@ -244,7 +256,10 @@ function commitFieldForm() {
 		filterable: !!data.filterable,
 		searchable: !!data.searchable,
 		description: data.description
-	};
+	});
+	delete field.semantic;
+	delete field.layoutSpan;
+	delete field.sortIndex;
 	if (!field.storage.key && previous.name && previous.name !== field.name) field.storage.key = previous.name;
 	if (typeof previous.public === 'boolean') field.public = previous.public;
 	if (previous.validation) field.validation = previous.validation;
@@ -259,8 +274,8 @@ function commitFieldForm() {
 	}
 	if (data.semanticRole) field.semantic = {role:data.semanticRole};
 	if (data.layoutSpan) field.layoutSpan = Number(data.layoutSpan) || 1;
-	if (contentState.selectedField < 0) contentState.fields.push(field);
-	else contentState.fields[contentState.selectedField] = field;
+	contentState.fields[contentState.selectedField] = field;
+	contentState.fieldSnapshot = JSON.stringify(data);
 	renderFields();
 	return {ok:true, message:''};
 	} catch (err) {
@@ -278,15 +293,16 @@ function deleteField() {
 	if (contentState.selectedField < 0) return;
 	contentState.fields.splice(contentState.selectedField, 1);
 	contentState.selectedField = contentState.fields.length ? 0 : -1;
-	if (contentState.selectedField >= 0) selectField(contentState.selectedField);
-	else renderFields();
+	selectField(contentState.selectedField);
 }
 
 function copyField() {
-	if (contentState.selectedField < 0) return;
+	if (contentState.selectedField < 0 || !flushSelectedField()) return;
 	var source = contentState.fields[contentState.selectedField];
-	var copy = {};
-	Object.keys(source).forEach(function(key) { copy[key] = source[key]; });
+	var copy = cloneSpec(source);
+	if (copy.storage) delete copy.storage.key;
+	delete copy.semantic;
+	delete copy.semanticRole;
 	copy.name = (source.name || 'field') + '_copy';
 	copy.title = (source.title || source.name || '字段') + ' 副本';
 	contentState.fields.splice(contentState.selectedField + 1, 0, copy);
@@ -296,7 +312,7 @@ function copyField() {
 function moveField(offset) {
 	var from = contentState.selectedField;
 	var to = from + offset;
-	if (from < 0 || to < 0 || to >= contentState.fields.length) return;
+	if (from < 0 || to < 0 || to >= contentState.fields.length || !flushSelectedField()) return;
 	var item = contentState.fields[from];
 	contentState.fields.splice(from, 1);
 	contentState.fields.splice(to, 0, item);

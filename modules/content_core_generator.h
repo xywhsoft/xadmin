@@ -8,9 +8,13 @@ typedef struct ContentCoreFile {
 
 static bool ContentCore_RequiresNative(xvalue* spec)
 {
+	xvalue* pages = ValueGet(spec, "pages");
+	const char* theme = ValueText(pages, "theme");
+	if ((theme && *theme && strcmp(theme, "default")) || ValueCount(ValueGet(pages, "siteModels"))) return true;
 	xvalue* caps = ValueGet(spec, "capabilities");
 	for (size_t i = 0; i < ValueCount(caps); ++i) {
 		xvalue* cap = xrtValueArrayGet(caps, i);
+		if (!Content_CapabilityEnabled(cap)) continue;
 		const char* key = ValueText(cap, "key");
 		const char* stages = ValueText(ValueGet(cap, "config"), "reviewStages");
 		if (key && !strcmp(key, "content.workflow") && stages && *stages) return true;
@@ -746,6 +750,75 @@ static char* ContentCore_Page(const char* plugin, const char* relative, const ch
 	return page;
 }
 
+/* Only trusted bundled files can supply CSS and script. Model titles are
+ * text in both HTML and the template language. */
+static bool ContentCore_SiteLabel(xstrbuf* out, const char* text)
+{
+	for (; *text; text++) {
+		const char* encoded = *text == '&' ? "&amp;" : *text == '<' ? "&lt;" : *text == '>' ? "&gt;" :
+			*text == '{' ? "&#123;" : *text == '}' ? "&#125;" : NULL;
+		if (!(encoded ? ContentCore_Text(out, encoded) : xrtStrBufAppend(out, xrtStrViewN(text, 1)))) return false;
+	}
+	return true;
+}
+
+static bool ContentCore_SiteLink(xstrbuf* nav, const char* modelId)
+{
+	xvalue* row = Content_GetModelByXid(modelId);
+	const char* plugin = Content_TextOr(ValueText(row, "generatedPluginXid"), modelId);
+	const char* text = ValueText(row, "specJson");
+	xvalue* spec = text ? xrtJsonParse(xrtStrView(text)) : NULL;
+	xvalue* pages = ValueGet(spec, "pages");
+	bool detail = !ValueHas(pages, "detail") || ValueBool(pages, "detail");
+	bool ok = spec && Content_IsValidXid(plugin) && strcmp(plugin, ".") && strcmp(plugin, "..") &&
+		xrtStrBufAppendFormat(nav, "<a href=\"/plugin/%s\" data-site-model=\"%s\" data-detail=\"%d\">", plugin, plugin, detail ? 1 : 0) &&
+		ContentCore_SiteLabel(nav, Content_TextOr(ValueText(row, "title"), modelId)) && ContentCore_Text(nav, "</a>");
+	xrtValueRelease(spec);
+	xrtValueRelease(row);
+	return ok;
+}
+
+static char* ContentCore_StylePage(char* page, xvalue* spec, const char* plugin, bool detail)
+{
+	xvalue* pages = ValueGet(spec, "pages");
+	xvalue* models = ValueGet(pages, "siteModels");
+	const char* theme = Content_TextOr(ValueText(pages, "theme"), "default");
+	bool styled = strcmp(theme, "default") != 0;
+	if (!page || (!styled && !ValueCount(models))) return page;
+	char* css = Content_LoadGeneratorTemplate("../themes/site.css");
+	char* palette = styled ? Content_LoadGeneratorTemplate(!strcmp(theme, "ink") ? "../themes/ink.css" : "../themes/grove.css") : NULL;
+	bool viewport = strstr(page, "name=\"viewport\"") != NULL;
+	char* head = (css && (!styled || palette)) ? xrtFormat("%s<style data-content-theme=\"%s\">%s\n%s</style></head>",
+		viewport ? "" : "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">", theme, css, palette ? palette : "") : NULL;
+	xrtFree(css);
+	xrtFree(palette);
+	if (!head || !strstr(page, "</head>")) { xrtFree(head); xrtFree(page); return NULL; }
+	page = Content_TemplateSet(page, "</head>", head);
+	xrtFree(head);
+	if (!page || !ValueCount(models)) return page;
+	const char* body = strstr(page, "<body");
+	const char* start = body ? strchr(body, '>') : NULL;
+	const char* end = start ? strstr(start, "</body>") : NULL;
+	xstrbuf out = {0};
+	if (start) start++;
+	bool ok = end && xrtStrBufAppend(&out, xrtStrViewN(page, (size_t)(start - page))) &&
+		ContentCore_Text(&out, "<nav data-content-site aria-label=\"站点栏目\">");
+	if (ok && (!ValueHas(pages, "public") || ValueBool(pages, "public")))
+		ok = xrtStrBufAppendFormat(&out, "<a href=\"/plugin/%s\">%s</a>", plugin, detail ? "返回列表" : "本栏首页");
+	for (size_t i = 0; ok && i < ValueCount(models); i++) ok = ContentCore_SiteLink(&out, ValueArrayText(models, i));
+	ok = ok && ContentCore_Text(&out, "</nav>") && xrtStrBufAppend(&out, xrtStrViewN(start, (size_t)(end - start)));
+	if (ok && !detail) {
+		char* feed = Content_LoadGeneratorTemplate("../themes/feed.html");
+		ok = feed && ContentCore_Text(&out, feed);
+		xrtFree(feed);
+	}
+	ok = ok && ContentCore_Text(&out, end);
+	xrtFree(page);
+	char* html = ok ? xrtStrBufTake(&out) : NULL;
+	xrtStrBufFree(&out);
+	return html;
+}
+
 static const char* ContentCore_TemplateTag(const char* from, const char** open, xstrview* name)
 {
 	while ((*open = strstr(from, "{{")) != NULL) {
@@ -840,6 +913,7 @@ static bool ContentCore_Assemble(ContentCoreFile* files, size_t count, xvalue* s
 		xrtFree(indexPath);
 	}
 	detailPage = ContentNative_FillPage(plan, detailPage, true);
+	detailPage = ContentCore_StylePage(detailPage, spec, plugin, true);
 	xstrbuf assets = {0};
 	bool ok = ContentCore_PreparePage(&detailPage) &&
 		(!privateMeta || (publicResponse && publicContractResponse)) &&

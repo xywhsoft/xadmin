@@ -13,11 +13,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='xa-browser-') as tmp:
         os.environ['XADMIN_TEST_RUNTIME_ROOT'] = tmp
         site = fixture(port)
+        (site / 'data/db/identity.json').write_text(json.dumps({'public_origin': f'http://127.0.0.1:{port}'}))
         with server(site, port):
             _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
             session = headers['Set-Cookie'].split(';')[0].split('=', 1)
             subprocess.run(['node', str(Path(__file__).with_suffix('.js'))], check=True, timeout=100,
-                           input=json.dumps([port, session]), text=True)
+                           input=json.dumps([port, session, PASSWORD]), text=True)
 
 
 if __name__ == '__main__':

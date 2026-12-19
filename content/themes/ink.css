@@ -1,0 +1,9 @@
+body{--accent:#9c3320;--line:#dcd3c5;margin:0;color:#292421;background:#faf8f1;font:18px/1.85 Georgia,"Songti SC",serif}
+body main{margin:auto;max-width:46rem;padding:clamp(1rem,5vw,3rem);overflow-wrap:anywhere}
+main h1{font-size:clamp(2rem,6vw,3.6rem);line-height:1.2;letter-spacing:-.03em;border-bottom:3px double var(--line);padding-bottom:1rem}
+main article,main li{border-top:1px solid var(--line);padding-block:.8rem}
+main ul{list-style:none;padding:0}
+main a{color:var(--accent);text-underline-offset:.22em}
+main input,main button{font:inherit;max-width:100%;padding:.25rem .65rem;background:#fffdf7;border:1px solid var(--line);box-sizing:border-box}
+main button{background:var(--accent);color:white;cursor:pointer}
+main img{max-width:100%;height:auto}

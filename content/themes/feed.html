@@ -1,0 +1,30 @@
+<aside class="content-feeds" aria-label="其他栏目最新内容"></aside>
+<script>
+(() => {
+  const feeds = document.querySelector('.content-feeds');
+  for (const link of document.querySelectorAll('[data-content-site] [data-site-model]')) {
+    const block = document.createElement('section'), heading = document.createElement('h2');
+    const list = document.createElement('ul'), hint = document.createElement('p');
+    heading.append(link.cloneNode(true));
+    hint.textContent = '加载中…';
+    block.append(heading, hint, list);
+    feeds.append(block);
+    fetch('/api/plugin/' + link.dataset.siteModel + '/list?limit=5&sortBy=id&sortDir=desc',
+      {cache:'no-store', credentials:'same-origin', signal:globalThis.AbortSignal?.timeout?.(8000)})
+      .then(response => response.json()).then(result => {
+        if (!result.result || !Array.isArray(result.data)) throw Error();
+        hint.textContent = result.data.length ? '' : '暂无可见内容';
+        for (const row of result.data.slice(0, 5)) {
+          const entry = document.createElement('li'), title = row.title || '内容 ' + row.id;
+          if (link.dataset.detail === '1' && Number.isSafeInteger(row.id)) {
+            const a = document.createElement('a');
+            a.href = link.getAttribute('href') + '/detail?id=' + row.id;
+            a.textContent = title;
+            entry.append(a);
+          } else entry.textContent = title;
+          list.append(entry);
+        }
+      }).catch(() => { hint.textContent = '栏目暂不可用'; });
+  }
+})();
+</script>

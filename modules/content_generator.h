@@ -3072,7 +3072,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	if (!ContentNative_Collect(&nativePlan, capabilities, &validateError)) goto invalid_native;
 	buildCore = !nativePlan.hasLegacy && ContentCore_Eligible(spec);
 	if (!buildCore && ContentCore_RequiresNative(spec)) {
-		validateError = xrtStrDup("ordered review requires native-core");
+		validateError = xrtStrDup("ordered review, themes and site composition require native-core");
 		goto invalid_native;
 	}
 	if (buildCore && nativePlan.packs.Count) {
@@ -3148,6 +3148,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 		if (!detailPath) xrtFree(indexTemplate);
 		xrtFree(detailPath);
 		publicHtml = ContentNative_FillPage(&nativePlan, publicHtml, false);
+		publicHtml = ContentCore_StylePage(publicHtml, spec, pluginXid, false);
 	} else {
 		publicHtml = Content_BuildManagedPublicHtml(pluginXid);
 		abilityHtml = Content_BuildManagedAbilityHtml(pluginXid);

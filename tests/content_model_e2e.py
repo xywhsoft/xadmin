@@ -27,6 +27,13 @@ def main():
     with server(site, port):
         _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
         cookie = headers['Set-Cookie'].split(';')[0]
+        # Inspect a restored private database before a candidate is discovered or enabled.
+        restored_db = site / 'data/db/plugin/qa.restored/plugin.db'
+        restored_db.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(restored_db)) as db:
+            db.execute('CREATE TABLE content_item(id INTEGER PRIMARY KEY,f_stars INTEGER)')
+        snapshot = dict(spec, xid='qa.restored', fields=spec['fields'] + [dict(name='stars',type='integer')])
+        assert call('content/advisor', snapshot)['columns'][0]['action'] == 'keep'
         bad = dict(spec, fields=spec['fields'] + [dict(name='a', storage={'key': 'TITLE'})])
         assert call('content/advisor', bad)['status'] == 'error'
         call('content/save', bad, False)

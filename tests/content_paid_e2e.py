@@ -55,15 +55,19 @@ def main():
         receipt = call(path, order, None, bearer)
         assert receipt['chargedMicros'] == 750000
         assert call(path, order, None, bearer) == receipt
-        assert call(path, dict(order, operationId='another'), None, bearer) == receipt
+        concurrent = dict(order, operationId='another')
+        assert call(path, concurrent, None, bearer) == receipt
+        assert call(path, concurrent, None, bearer) == receipt
         check(True)
         assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 250000
         call('/admin/billing/refund', {'request_id': receipt['requestId'], 'operation_id': 'refund.1',
                                        'reason': 'Test'}, cookie, csrf)
         check(False)
         call(path, order, None, bearer, 409)
+        call(path, concurrent, None, bearer, 409)
         assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 1000000
         assert call(path, dict(order, operationId='repurchase'), None, bearer)['requestId'] != receipt['requestId']
+        call(path, concurrent, None, bearer, 409)
         check(True)
     print('PASS paid access, pricing, receipts, retry, refund, repurchase')
 

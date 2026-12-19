@@ -1,19 +1,174 @@
-<div style="padding:16px;">
-	<div class="layui-card">
-		<div class="layui-card-header">能力包商店</div>
-		<div class="layui-card-body">
-			<div class="layui-row layui-col-space12">
-				<div class="layui-col-md4">
-					<input class="layui-input" placeholder="搜索能力包名称、分类或作者" disabled>
-				</div>
-				<div class="layui-col-md2">
-					<button class="layui-btn layui-btn-primary" disabled><i class="layui-icon layui-icon-search"></i> 搜索</button>
-				</div>
-			</div>
-			<div class="layui-empty" style="padding:60px 0;">
-				<div style="font-size:16px;font-weight:600;margin-bottom:8px;">能力包商店暂未开放</div>
-				<div style="color:#666;">后续将用于在线发现、安装、更新和发布能力包。当前请在“能力包管理”中查看本机内建能力包。</div>
-			</div>
-		</div>
-	</div>
+<section id="content-store">
+<style>
+#content-store{font:14px/1.65 system-ui,sans-serif;padding:24px;background:#f5f7fa;color:#233449;min-height:70vh}
+#content-store h2,#content-store h3,#content-store p{margin:0 0 8px}
+#content-store h2{font-size:23px}#content-store h3{font-size:17px}
+#content-store .tools,#content-store .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:14px}
+#content-store select,#content-store input,#content-store button,#content-store .edit{font:inherit;color:inherit;border:1px solid #cbd5df;background:white;padding:7px 12px;border-radius:6px;max-width:100%;box-sizing:border-box}
+#content-store button,#content-store a{cursor:pointer}
+#content-store button.primary{background:#176359;color:white;border-color:#176359}
+#content-store button:disabled{opacity:.5;cursor:default}
+#content-store .catalog{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(285px,100%),1fr));gap:14px}
+#content-store .catalog article,#content-store .preview{background:white;border:1px solid #e1e7ed;border-radius:10px;padding:18px;overflow-wrap:anywhere}
+#content-store article{display:flex;flex-direction:column}
+#content-store article p{flex:1}
+#content-store small{color:#567084;font-size:13px}
+#content-store output{display:block;padding:12px 0;color:#365469}
+#content-store .preview{margin-bottom:16px;border-color:#65a997}
+#content-store pre{white-space:pre-wrap;font:inherit;max-height:220px;overflow:auto}
+#content-store [hidden]{display:none}
+</style>
+<h2>能力包商店</h2>
+<p>选择模型，查看本机已登记的能力包。保存会创建模型修订，生成并启用或重载插件后生效。移除能力将保留已有业务数据。</p>
+<div class="tools">
+  <select data-model aria-label="目标模型" lay-ignore><option value="">选择目标模型</option></select>
+  <input data-query type="search" placeholder="搜索能力、作者或标识" aria-label="搜索能力包">
+  <select data-filter aria-label="筛选能力包" lay-ignore><option value="">全部能力</option><option value="on">已选用</option><option value="off">未选用</option><option value="update">版本变化</option></select>
+  <a data-editor class="edit" target="_blank" rel="noopener" href="/admin/view/content/editor">打开模型编辑器</a>
 </div>
+<output data-status role="status">正在读取本机目录…</output>
+<div class="preview" data-preview hidden>
+  <h3 data-plan></h3>
+  <pre data-impact></pre>
+  <div class="actions"><button type="button" class="primary" data-save disabled>确认保存修订</button>
+  <button type="button" data-cancel>取消</button></div>
+</div>
+<div data-packs class="catalog"></div>
+<script>
+(() => {
+  'use strict';
+  const root = document.getElementById('content-store');
+  const el = id => root.querySelector('[data-' + id + ']');
+  let catalog = [], model, spec, pending, sequence = 0, busy = false;
+  function node(tag, text) {
+    const item = document.createElement(tag);
+    item.textContent = text;
+    return item;
+  }
+  async function api(path, body) {
+    const response = await fetch('/admin/content/' + path, body ? {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body)} : {cache:'no-store'});
+    const reply = await response.json();
+    if (!response.ok || !reply.result) throw Error(reply.message || '请求失败，请重新登录或刷新');
+    return reply.data;
+  }
+  function report(error) { el('status').textContent = error.message; }
+  function reset() {
+    sequence++;
+    pending = null;
+    el('save').disabled = true;
+    el('preview').hidden = true;
+  }
+  function key(entry) {
+    const value = entry.key === 'view' ? 'view-stat' : entry.key;
+    return value.includes('.') ? value : 'content.' + value;
+  }
+  function selected(pack) { return spec?.capabilities?.find(entry => key(entry) === pack.packId); }
+  function render() {
+    const query = el('query').value.trim().toLowerCase(), filter = el('filter').value;
+    const grid = el('packs');
+    grid.replaceChildren();
+    for (const pack of catalog) {
+      const entry = selected(pack), on = entry && entry.enabled !== false;
+      const changed = on && entry.packVersion && entry.packVersion !== pack.version;
+      if ((filter === 'on' && !on) || (filter === 'off' && on) || (filter === 'update' && !changed)) continue;
+      if (![pack.title, pack.packId, pack.author, pack.description].join(' ').toLowerCase().includes(query)) continue;
+      const card = document.createElement('article');
+      card.dataset.pack = pack.packId;
+      const state = changed ? '版本变化 · 原 ' + entry.packVersion : on ? '已选用' : pack.status === 'active' ? '可选用' : '已停用';
+      card.append(node('small', state + '　' + pack.version + ' · ' + pack.author),
+        node('h3', pack.title), node('p', pack.description), node('small', pack.packId));
+      const actions = node('div', '');
+      actions.className = 'actions';
+      function button(label, remove) {
+        const action = node('button', label);
+        action.type = 'button';
+        action.disabled = !spec || busy || (!remove && pack.status !== 'active');
+        if (!remove) action.className = 'primary';
+        action.onclick = () => preview(pack, remove).catch(report);
+        actions.append(action);
+      }
+      if (!on || changed) button(on ? '预检更新' : '预检安装', false);
+      if (on) button('预检移除', true);
+      card.append(actions);
+      grid.append(card);
+    }
+    el('status').textContent = (model ? model.xid + ' · 修订 ' + model.currentRevision + '　' : '仅浏览目录　') + grid.childElementCount + ' 个能力包';
+  }
+  async function preview(pack, remove) {
+    reset();
+    const request = sequence, next = JSON.parse(JSON.stringify(spec));
+    const list = next.capabilities || (next.capabilities = []);
+    const prior = list.find(entry => key(entry) === pack.packId);
+    if (remove) next.capabilities = list.filter(entry => entry !== prior);
+    else {
+      const item = prior || {key:pack.packId, config:{}};
+      Object.assign(item, {enabled:true, packVersion:pack.version});
+      if (!prior) list.push(item);
+    }
+    el('preview').hidden = false;
+    el('plan').textContent = model.title + ' · ' + (remove ? '移除' : prior ? '更新' : '安装') + '「' + pack.title + '」';
+    el('impact').textContent = '正在验证配置和存储变化…';
+    el('preview').scrollIntoView({block:'nearest'});
+    let result;
+    try { result = await api('advisor', next); }
+    catch (error) { if (request === sequence) el('impact').textContent = error.message; return; }
+    if (request !== sequence) return;
+    const lines = ['生成引擎　' + (result.engine || '未确定')];
+    if (remove) lines.push('此修订将移除实例配置，可通过模型历史恢复。');
+    for (const item of result.items || []) lines.push(item.message);
+    for (const col of result.columns || []) if (col.action !== 'keep') lines.push(col.action + ' · ' + col.column);
+    el('impact').textContent = lines.join('\n');
+    if (result.status === 'ok') {
+      pending = {spec:next, expectedRevision:model.currentRevision};
+      el('save').disabled = false;
+    }
+  }
+  async function changeModel() {
+    reset();
+    const request = sequence, id = el('model').value;
+    model = spec = null;
+    el('editor').href = '/admin/view/content/editor' + (id ? '?xid=' + encodeURIComponent(id) : '');
+    render();
+    if (!id) return;
+    const result = await api('type?xid=' + encodeURIComponent(id));
+    if (request !== sequence) return;
+    spec = JSON.parse(result.specJson);
+    model = result;
+    render();
+  }
+  el('save').onclick = async () => {
+    if (!pending || busy) return;
+    const data = pending;
+    busy = el('cancel').disabled = el('model').disabled = el('save').disabled = true;
+    render();
+    try {
+      const saved = await api('save', data);
+      await changeModel();
+      el('status').textContent = '已保存修订 ' + saved.revision + '，请在编辑器中检查配置并生成插件。';
+    } catch (error) {
+      reset();
+      report(error);
+    } finally {
+      busy = el('cancel').disabled = el('model').disabled = false;
+      const status = el('status').textContent;
+      render();
+      el('status').textContent = status;
+    }
+  };
+  el('cancel').onclick = reset;
+  el('query').oninput = el('filter').onchange = () => { if (!busy) reset(); render(); };
+  el('model').onchange = () => changeModel().catch(report);
+  async function init() {
+    catalog = await api('packs');
+    render();
+    for (let page = 1; ; page++) {
+      const data = await api('types?limit=100&page=' + page);
+      for (const item of data.items) el('model').add(new Option(item.title + ' · ' + item.xid, item.xid));
+      if (!data.items.length || page * 100 >= data.count) break;
+    }
+  }
+  init().catch(report);
+})();
+</script>
+</section>

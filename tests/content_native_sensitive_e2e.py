@@ -142,15 +142,37 @@ def main():
         assert check('never-exposed')['passed'] and not select("SELECT id FROM sensitive_word WHERE word='never-exposed'")
         with closing(sqlite3.connect(database)) as db, db:
             db.execute('DROP TRIGGER reject_word')
-        # The writer can stage its new matcher with another connection
-        # reading, but SQLite cannot commit the dictionary until that read ends.
+        # A SQL-only comment projection now shares the WAL reader pool. The
+        # old read snapshot stays stable while the new matcher becomes visible.
         with closing(sqlite3.connect(database)) as reader:
+            assert reader.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+            reader.execute('BEGIN')
+            before_words = reader.execute('SELECT count(*) FROM sensitive_word').fetchone()
+            word('committed-during-read')
+            assert reader.execute('SELECT count(*) FROM sensitive_word').fetchone() == before_words
+            assert not check('committed-during-read')['passed']
+            reader.rollback()
+            assert reader.execute('SELECT count(*) FROM sensitive_word').fetchone()[0] == before_words[0] + 1
+
+        # Keep the commit-failure test on a guarded model using the rollback
+        # journal. The staged matcher must be discarded on a failed COMMIT.
+        guarded = 'qa.sensitive_guarded'
+        api('POST', '/admin/content/save', dict(model, xid=guarded,
+            capabilities=model['capabilities'] + [{'key': 'content.access'}]))
+        api('POST', '/admin/content/generate', {'xid': guarded})
+        api('POST', '/admin/plugin/enable', {'name': guarded})
+        with closing(sqlite3.connect(site / 'data/db/plugin' / guarded / 'plugin.db')) as reader:
             assert reader.execute('PRAGMA journal_mode').fetchone()[0] == 'delete'
             reader.execute('BEGIN')
             reader.execute('SELECT count(*) FROM sensitive_word').fetchone()
-            word('commit-blocked', ok=False)
+            api('POST', f'/admin/api/plugin/{guarded}/sensitive/word/save',
+                {'word': 'commit-blocked', 'scope': 'all', 'level': 1, 'status': 1}, ok=False)
             reader.rollback()
-        assert check('commit-blocked')['passed'] and not select("SELECT id FROM sensitive_word WHERE word='commit-blocked'")
+            assert not reader.execute("SELECT id FROM sensitive_word WHERE word='commit-blocked'").fetchall()
+        assert api('POST', f'/api/plugin/{guarded}/sensitive/check',
+                   {'data': {'title': 'commit-blocked'}}, who=None)['passed']
+        assert api('POST', f'/admin/api/plugin/{guarded}/sensitive/word/save',
+                   {'word': 'commit-blocked', 'scope': 'all', 'level': 1, 'status': 1})['id']
 
         before_content = select('SELECT count(*) FROM content_item')[0][0]
         assert 'sensitive word hit' in save('contains legacy-key', ok=False)['message']

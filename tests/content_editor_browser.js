@@ -1,6 +1,6 @@
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
-const [port, [name, value]] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const [port, [name, value], password] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const url = 'http://127.0.0.1:' + port;
 
 (async () => {
@@ -16,6 +16,21 @@ const url = 'http://127.0.0.1:' + port;
         const errors = [];
         page.on('pageerror', e => {errors.push(e.message); console.error(e.message);});
         page.on('dialog', d => {if (d.type() === 'confirm' && d.message().includes('确认保存并生成')) return d.accept(); errors.push(d.message()); console.error(d.message()); d.dismiss();});
+        async function post(path, data, headers = {}) {
+            const reply = await ctx.request.post(url + path, {data, headers});
+            const body = await reply.json();
+            assert.ok(reply.ok() && body.result !== false, path + ': ' + body.message);
+            return body;
+        }
+        const xid = 'qa.readers';
+        const admin = '/admin/api/plugin/' + xid;
+        await post('/admin/content/save', {xid, title:'读者专栏', fields:[{name:'title', type:'text'}],
+            capabilities:[{key:'content.access'}]});
+        await post('/admin/content/generate', {xid});
+        await post('/admin/plugin/enable', {name:xid});
+        await post(admin + '/save', {data:{title:'Visible & <plain>'}});
+        const paidId = (await post(admin + '/save', {data:{title:'Paid article'}})).id;
+        await post(admin + '/access/rule/save', {contentId:paidId, accessMode:'paid', status:1, price:75});
         await page.goto(url + '/admin/view/content/editor');
         for (const [preset, xid] of [['downloads-v1','site.downloads'], ['blog-v1','site.blog']]) {
             await page.selectOption('#content_preset', preset);
@@ -23,9 +38,19 @@ const url = 'http://127.0.0.1:' + port;
             assert.equal(await page.inputValue('[lay-filter=content_model_form] [name=xid]'), xid);
             assert.match(await page.innerText('#content_state'), /已载入/);
         }
+        await page.click('[data-tab=fields]');
+        await page.fill('[lay-filter=content_field_form] [name=title]', '新标题');
+        await page.click('#side_fields [data-index="1"]');
+        await page.click('[data-tab=pages]');
+        await page.selectOption('#page_theme', 'ink');
+        await page.selectOption('#page_site_add', xid);
+        assert.match(await page.innerText('#site_preview'), /qa.readers/);
         await page.click('[data-tab=advanced]');
         const spec = JSON.parse(await page.inputValue('#advanced_spec'));
         assert.equal(spec.pages.sitePreset, 'blog-v1');
+        assert.equal(spec.fields[0].title, '新标题');
+        assert.equal(spec.fields[0].validation.maxLength, 120);
+        spec.fields[0].siteMetadata = {example: true};
         spec.fields.push({name:'rating',type:'integer',title:'Rating'});
         await page.click('#spec_unlock');
         await page.fill('#advanced_spec', JSON.stringify(spec));
@@ -38,12 +63,47 @@ const url = 'http://127.0.0.1:' + port;
         assert.equal(response.data.revision, 1);
         const saved = await (await ctx.request.get(url+'/admin/content/type?xid=site.blog')).json();
         assert.ok(JSON.parse(saved.data.specJson).fields.some(f => f.name === 'rating'));
+        assert.deepEqual(JSON.parse(saved.data.specJson).fields[0], spec.fields[0]);
         await page.click('[data-tab=history]');
         await page.waitForFunction(() => document.querySelector('#model_versions').value === '1');
         await page.click('#model_compare');
         await page.waitForFunction(() => document.querySelector('#model_prior').textContent.includes('rating'));
         await page.click('[data-tab=generate]');
         assert.match(await page.innerText('#generate_database'), /f_rating/);
+        await post('/admin/plugin/enable', {name:'site.blog'});
+        await page.goto(url + '/plugin/site.blog');
+        assert.equal(await page.locator('style[data-content-theme="ink"]').count(), 1);
+        await page.waitForSelector('.content-feeds li');
+        assert.deepEqual(await page.locator('.content-feeds li').allTextContents(), ['Visible & <plain>']);
+        await page.goto(url + '/admin/view/content/pack-store');
+        await page.selectOption('[data-model]', 'site.blog');
+        await page.fill('[data-query]', 'content.like');
+        for (const [action, rev] of [['预检安装', 2], ['预检移除', 3]]) {
+            await page.getByRole('button', {name:action, exact:true}).click();
+            await page.click('[data-save]', {timeout:6000}).catch(async e => {
+                console.error(await page.innerText('[data-impact]')); throw e;
+            });
+            await page.waitForFunction(n => document.querySelector('[data-status]').textContent.includes('已保存修订 ' + n), rev);
+            const model = await (await ctx.request.get(url+'/admin/content/type?xid=site.blog')).json();
+            const capabilities = JSON.parse(model.data.specJson).capabilities;
+            assert.equal(!!capabilities.find(c => c.key === 'content.like'), rev === 2);
+            assert.equal(capabilities.find(c => c.key === 'content.category').config.maxDepth, 1);
+        }
+        await post('/admin/plugin/enable', {name:'billing'});
+        const member = await post('/api/v1/register', {username:'reader_browser',password}, {Origin:url});
+        const billing = await (await ctx.request.get(url + '/admin/billing/state')).json();
+        await post('/admin/billing/adjust', {member_id:member.data.id, amount_micros:1000000,
+            operation_id:'browser.topup', reason:'Fixture'}, {Origin:url,'X-CSRF-Token':billing.data.csrf_token});
+        await post('/api/v1/login', {identifier:'reader_browser',password}, {Origin:url});
+        await page.goto(url + '/api/plugin/' + xid + '/access/checkout?contentId=' + paidId);
+        await page.click('#purchase');
+        await page.waitForSelector('#read:visible').catch(async e => {console.error(await page.innerText('#message')); throw e;});
+        await page.click('#read');
+        assert.match(await page.innerText('h1'), /Paid article/);
+        await page.goto(url + '/plugin/site.blog');
+        await page.waitForSelector('.content-feeds li:nth-child(2)');
+        assert.match(await page.innerText('.content-feeds'), /Paid article/);
+        console.log('PASS Chrome theme, filtered site feed, pack store installation and removal, member checkout');
         assert.deepEqual(errors, []);
         console.log('PASS Chrome preset switching, JSON roundtrip and revision-bound generation');
     } finally { await browser.close(); }

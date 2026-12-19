@@ -592,6 +592,40 @@ static const char* ContentCore_FieldIssue(const xvalue* field, bool* legacy)
 	return unsupported ? "validation contains an unsupported rule" : NULL;
 }
 
+static xvalue* Content_GetModelByXid(const char* xid);
+
+static bool Content_ValidateSite(xvalue* pages, const char* xid, str* error)
+{
+	const char* theme = ValueText(pages, "theme");
+	if (ValueHas(pages, "theme") && (!theme || (*theme && strcmp(theme, "default") && strcmp(theme, "ink") && strcmp(theme, "grove")))) {
+		if (error) *error = xrtStrDup("pages.theme: expected default, ink or grove");
+		return false;
+	}
+	xvalue* models = ValueGet(pages, "siteModels");
+	if (!models) return true;
+	if (xrtValueType(models) != XVALUE_ARRAY || ValueCount(models) > 8) {
+		if (error) *error = xrtStrDup("pages.siteModels: select up to 8 models");
+		return false;
+	}
+	for (size_t i = 0; i < ValueCount(models); ++i) {
+		const char* id = ValueArrayText(models, i);
+		bool valid = Content_IsValidXid(id) && strcmp(id, xid) && strcmp(id, ".") && strcmp(id, "..");
+		for (size_t j = 0; valid && j < i; ++j) valid = strcmp(id, ValueArrayText(models, j)) != 0;
+		xvalue* target = valid ? Content_GetModelByXid(id) : NULL;
+		const char* text = ValueText(target, "specJson");
+		xvalue* spec = text ? xrtJsonParse(xrtStrView(text)) : NULL;
+		xvalue* config = ValueGet(spec, "pages");
+		valid = spec && (!ValueHas(config, "public") || ValueBool(config, "public"));
+		xrtValueRelease(spec);
+		xrtValueRelease(target);
+		if (!valid) {
+			if (error) *error = xrtFormat("pages.siteModels[%u]: select a distinct model with a public page", (unsigned)i);
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool Content_SpecValidate(xvalue* spec, str* error)
 {
 	xvalue* fields; xvalue* capabilities; xvalue* pages; xvalue* policies;
@@ -709,7 +743,8 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 				if (error) *error = xrtFormat("capabilities[%u].config: invalid config object", i);
 				return false;
 			}
-			if (!strcmp(key, "content.workflow") && ValueGet(config, "reviewStages")) {
+			if (!strcmp(key, "content.workflow") && ValueGet(config, "reviewStages") &&
+				(!ValueHas(cap, "enabled") || ValueBool(cap, "enabled"))) {
 				const char* stages = ValueText(config, "reviewStages");
 				int64 ids[10];
 				int count = stages ? XAdmin_ReviewStages(stages, ids) : -1;
@@ -728,6 +763,7 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 		return false;
 	}
 	if (pages) {
+		if (!Content_ValidateSite(pages, xid, error)) return false;
 		const char* preset = ValueText(pages, "sitePreset");
 		if (preset && *preset && strcmp(preset, "blog-v1") && strcmp(preset, "downloads-v1")) {
 			if (error) *error = xrtStrDup("pages.sitePreset: unknown site preset");

@@ -349,6 +349,10 @@ content/runtime/taxonomy.h
 content/templates/core_detail.html.tpl
 content/templates/core_detail.inc.tpl
 content/templates/core_index.html.tpl
+content/themes/feed.html
+content/themes/grove.css
+content/themes/ink.css
+content/themes/site.css
 content/templates/core_list.inc.tpl
 content/templates/core_main.c.tpl
 content/templates/core_tasks.html.tpl

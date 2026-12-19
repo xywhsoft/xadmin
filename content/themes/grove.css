@@ -1,0 +1,10 @@
+body{--accent:#14604f;--line:#c9e1da;margin:0;color:#193c34;background:#edf6f3;font:16px/1.7 system-ui,sans-serif}
+body main{max-width:62rem;margin:0 auto;padding:clamp(1rem,5vw,3rem);overflow-wrap:anywhere}
+main h1{font-size:clamp(2rem,5vw,3.6rem);letter-spacing:-.03em;line-height:1.2}
+main a{color:var(--accent);text-underline-offset:.2em}
+main>ul{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(15rem,100%),1fr));gap:1rem;list-style:none;padding:0}
+main>ul>li,main article{background:white;border:1px solid var(--line);border-radius:1rem;padding:1.25rem;margin:1rem 0}
+main h2{font-size:1.35rem;line-height:1.35}
+main input,main button{font:inherit;padding:.5rem 1rem;border:1px solid var(--line);border-radius:.65rem;max-width:100%;box-sizing:border-box}
+main button{background:var(--accent);color:white;cursor:pointer}
+main img{max-width:100%;height:auto}
