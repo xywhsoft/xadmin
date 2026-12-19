@@ -21,7 +21,9 @@ static bool Billing_Schema(void)
         "CREATE INDEX IF NOT EXISTS reservation_due ON reservation(expires_at) WHERE state IN('reserved','pending');"
         "CREATE TABLE IF NOT EXISTS allocation(request_id TEXT NOT NULL REFERENCES reservation(request_id),credit_id INTEGER NOT NULL,amount INTEGER NOT NULL CHECK(amount>=0),charged INTEGER NOT NULL DEFAULT 0 CHECK(charged BETWEEN 0 AND amount),PRIMARY KEY(request_id,credit_id));"
         "CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY,entry_key TEXT NOT NULL UNIQUE,member_id INTEGER NOT NULL REFERENCES account(member_id),kind TEXT NOT NULL,amount INTEGER NOT NULL,source TEXT NOT NULL,request_id TEXT NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL,created_at INTEGER NOT NULL);"
-        "CREATE INDEX IF NOT EXISTS ledger_member ON ledger(member_id,created_at);"
+        /* id aliases rowid. The owner index also orders ledger entries by id. */
+        "CREATE INDEX IF NOT EXISTS ledger_owner ON ledger(member_id);"
+        "DROP INDEX IF EXISTS ledger_member;"
         "CREATE TRIGGER IF NOT EXISTS ledger_no_update BEFORE UPDATE ON ledger BEGIN SELECT RAISE(ABORT,'immutable ledger'); END;"
         "CREATE TRIGGER IF NOT EXISTS ledger_no_delete BEFORE DELETE ON ledger BEGIN SELECT RAISE(ABORT,'immutable ledger'); END;"
         "CREATE TABLE IF NOT EXISTS plan(id TEXT PRIMARY KEY,title TEXT NOT NULL,duration_seconds INTEGER NOT NULL,period_seconds INTEGER NOT NULL,credit_amount INTEGER NOT NULL,discount_bps INTEGER NOT NULL CHECK(discount_bps BETWEEN 1 AND 10000),concurrency_limit INTEGER NOT NULL CHECK(concurrency_limit BETWEEN 1 AND 16),model_ids TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN(0,1)));"

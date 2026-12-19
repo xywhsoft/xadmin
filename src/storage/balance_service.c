@@ -66,11 +66,43 @@ static int Member_ServiceAdjust(int64 owner,int64 cents,const char* reason,const
         service->adjust_cash(owner,cents*10000,operation,reason?reason:"Balance adjustment",actor?actor:"administrator")==0;
     if(lease)XAdmin_ReleaseService(lease);return ok?1:-1;
 }
-static xvalue* Member_ServiceTransactions(int64 owner,int64 offset,int limit)
+static xvalue* Member_LegacyTransactions(int64 owner,int64 offset,int limit)
+{
+    sqlite3_stmt* stmt=stmt_mbalance_all;
+    xvalue* rows=ValueArray();
+    if(!stmt || !rows || sqlite3_bind_int64(stmt,1,owner)!=SQLITE_OK ||
+       sqlite3_bind_int(stmt,2,limit)!=SQLITE_OK || sqlite3_bind_int64(stmt,3,offset)!=SQLITE_OK)goto failed;
+    int rc;
+    while((rc=sqlite3_step(stmt))==SQLITE_ROW){
+        xvalue* row=ValueObject();
+        if(!row)goto failed;
+        ValueSetInt(row,"id",sqlite3_column_int64(stmt,0));
+        ValueSetInt(row,"type",sqlite3_column_int(stmt,1));
+        ValueSetInt(row,"amount",sqlite3_column_int64(stmt,2));
+        ValueSetInt(row,"balance",sqlite3_column_int64(stmt,3));
+        ValueSetText(row,"remark",(str)sqlite3_column_text(stmt,4));
+        ValueSetText(row,"operator",(str)sqlite3_column_text(stmt,5));
+        ValueSetInt(row,"createTime",sqlite3_column_int64(stmt,6));
+        if(!ValueArrayOwn(rows,row))goto failed;
+    }
+    if(rc!=SQLITE_DONE)goto failed;
+    sqlite3_reset(stmt);
+    return rows;
+failed:
+    DB_ResetStatement(stmt);
+    xrtValueRelease(rows);
+    return NULL;
+}
+
+static xvalue* Member_Transactions(int64 owner,int64 offset,int limit)
 {
     MemberBalanceReader reader;
     Member_OpenBalances(&reader);
-    xvalue* rows=reader.service?reader.service->transactions(owner,offset,limit):NULL;
+    if(reader.managed && !reader.service)return NULL;
+    xvalue* rows;
+    if(offset<0)rows=ValueArray();
+    else if(reader.service)rows=reader.service->transactions(owner,offset,limit);
+    else rows=Member_LegacyTransactions(owner,offset,limit);
     if(reader.lease)XAdmin_ReleaseService(reader.lease);
     return rows;
 }

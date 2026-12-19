@@ -7,7 +7,6 @@
 static int Member_BalanceAuthority(char name[65]);
 static int Member_ServiceAdjust(int64 owner,int64 cents,const char* reason,const char* actor);
 static bool Member_SetBalance(xvalue* data,int64 owner,int64 legacy_cents);
-static xvalue* Member_ServiceTransactions(int64 owner,int64 offset,int limit);
 
 
 
@@ -18,8 +17,11 @@ void Member_Init()
 {
 	printf("        Member_Init \n");
 	sqlite3* db = G_DB;
-	if (sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_member_group ON member(groupId,isDelete)", NULL, NULL, NULL) != SQLITE_OK)
-		printf("[member] idx_member_group: %s\n", sqlite3_errmsg(db));
+	if (sqlite3_exec(db,
+		"CREATE INDEX IF NOT EXISTS idx_member_group ON member(groupId,isDelete);"
+		"CREATE INDEX IF NOT EXISTS idx_member_balance_owner ON memberBalanceLog(memberId);",
+		NULL, NULL, NULL) != SQLITE_OK)
+		printf("[member] list indexes: %s\n", sqlite3_errmsg(db));
 
 	/* 搜索和全量查询共用返回列，计数复用同一筛选条件。 */
 #define MEMBER_LIST_COLUMNS \
@@ -159,7 +161,7 @@ void Member_Init()
 	
 	// memberBalanceLog 表 - 分页获取余额变动日志
 	sqlite3_prepare_v3(db,
-		"SELECT id, memberId, type, amount, balance, remark, operator, createTime "
+		"SELECT id, type, amount, balance, remark, operator, createTime "
 		"FROM memberBalanceLog WHERE memberId = ? ORDER BY id DESC LIMIT ? OFFSET ?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mbalance_all, NULL);
 	

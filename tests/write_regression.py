@@ -345,7 +345,7 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
 
     # A log insertion failure must roll back the preceding balance update.
     username = 'write_balance'
-    _, created = call('POST', '/admin/member/user', {'username': username, 'password': password, 'groupId': 1})
+    _, created = call('POST', '/admin/member/user', {'username': username, 'password': password, 'groupId': 1, 'status': 1})
     member_id = created['data']['id']
     payload = {'id': member_id, 'type': 0, 'amount': 100, 'remark': 'write regression'}
     before_member, before_logs = snapshot('member'), snapshot('memberBalanceLog')
@@ -354,6 +354,14 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
     assert snapshot('member') == before_member and snapshot('memberBalanceLog') == before_logs
     call('POST', '/admin/member/user/balance', payload)
     assert query('SELECT balance FROM member WHERE id=?', (member_id,)) == [(100,)]
+
+    balance_cookie = login(username, member=True)
+    execute("INSERT INTO memberBalanceLog(memberId,amount) SELECT id,42 FROM member WHERE username='write_api'")
+    history = '/api/v1/balance/log?limit=100&page='
+    rows = api('GET', history + '1', auth=balance_cookie)['data']
+    assert len(rows) == 1 and rows[0]['amount'] == rows[0]['balance'] == 100
+    assert rows[0]['remark'] == payload['remark'] and rows[0]['createTime'] > 0
+    assert api('GET', history + '9223372036854775807', auth=balance_cookie)['data'] == []
 
     # F1: a failed disable must not revoke sessions; a successful one must.
     username = 'write_disable'

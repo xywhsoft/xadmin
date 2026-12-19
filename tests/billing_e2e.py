@@ -107,8 +107,19 @@ def main():
         else:raise AssertionError('mutable ledger')
         call('POST','/admin/billing/adjust',adjust,admin,status=403)
         call('GET','/api/v1/billing/account',status=401)
-        # Restart keeps the authority, balances, original imported cash and period idempotency.
-        process.terminate();process.wait(timeout=10);process=launch();ready();admin=login()
+        history='/api/v1/balance/log?limit=2&page='
+        expected=sql(db,'SELECT id,amount FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT 2 OFFSET 2',(owner,))
+        rows=call('GET',history+'2',headers=bearer)[0]
+        assert len(rows)==2 and [(r['id'],r['amount_micros']) for r in rows]==expected
+        assert call('GET',history+'9223372036854775807',headers=bearer)[0]==[]
+        # Restart with the previous index and verify the migration preserves ledger contents.
+        process.terminate();process.wait(timeout=10)
+        sql(db,'CREATE INDEX IF NOT EXISTS ledger_member ON ledger(member_id,created_at)')
+        sql(db,'DROP INDEX IF EXISTS ledger_owner')
+        process=launch();ready();admin=login()
+        assert call('GET',history+'2',headers=bearer)[0]==rows
+        indexes={r[1] for r in sql(db,'PRAGMA index_list(ledger)')}
+        assert 'ledger_owner' in indexes and 'ledger_member' not in indexes
         assert account()['cash_micros']==2230000 and account()['credit_micros']==500000
         # Cancellation ends current rights without reclaiming earned credit.
         current=sql(db,"SELECT id FROM subscription WHERE member_id=? AND starts_at<=? ORDER BY id DESC LIMIT 1",(owner,int(time.time())))[0][0]
@@ -126,6 +137,7 @@ def main():
         assert sql(db,"SELECT next_grant_at=expires_at FROM subscription WHERE operation_id='subscribe.2'")==[(1,)]
         manage('disable','billing')
         call('GET','/api/v1/balance',headers=bearer,status=503)
+        call('GET',history+'9223372036854775807',headers=bearer,status=503)
         assert sql(target/'data/db/main.db','SELECT balance FROM member WHERE id=?',(owner,))[0][0]==123
         print('PASS migration, single balance authority, micro-unit cash, atomic holds, insufficient funds, idempotent settle/refund, credit expiry, unknown-cost release, membership renewal, restart and immutable ledger')
     finally:

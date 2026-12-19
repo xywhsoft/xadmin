@@ -43,54 +43,9 @@ void API_BalanceLog(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 		return;
 	}
 	
-	int64 iMemberId = ValueInt(objSession, "id");
-	
-	// 解析分页参数
-	int64 iPage = 1;
-	int64 iLimit = 20;
-	char sParam[64];
-	if ( xsReqQueryValue(objReq, "page", sParam, sizeof(sParam)) > 0 ) {
-		iPage = atoll(sParam);
-	}
-	if ( xsReqQueryValue(objReq, "limit", sParam, sizeof(sParam)) > 0 ) {
-		iLimit = atoll(sParam);
-	}
-	if ( iPage < 1 ) iPage = 1;
-	if ( iLimit < 1 ) iLimit = 20;
-	if ( iLimit > 100 ) iLimit = 100;
-	
-	int64 iOffset = (iPage - 1) * iLimit;
-	char provider[65];int managed=Member_BalanceAuthority(provider);
-	if(managed){
-		xvalue* rows=managed>0?Member_ServiceTransactions(iMemberId,iOffset,(int)iLimit):NULL;
-		XA_Reply(objResp,rows?200:503,rows?"success":"Balance provider unavailable",rows,NULL);xrtValueRelease(rows);return;
-	}
-	
-	// 构建返回数据
-	xvalue* arrRet = ValueArray();
-	
-	sqlite3_bind_int64(stmt_mbalance_all, 1, iMemberId);
-	sqlite3_bind_int64(stmt_mbalance_all, 2, iLimit);
-	sqlite3_bind_int64(stmt_mbalance_all, 3, iOffset);
-	
-	while ( sqlite3_step(stmt_mbalance_all) == SQLITE_ROW ) {
-		xvalue* tblRow = ValueObject();
-		ValueSetInt(tblRow, "id", sqlite3_column_int64(stmt_mbalance_all, 0));
-		ValueSetInt(tblRow, "type", sqlite3_column_int(stmt_mbalance_all, 2));
-		ValueSetInt(tblRow, "amount", sqlite3_column_int64(stmt_mbalance_all, 3));
-		ValueSetInt(tblRow, "balance", sqlite3_column_int64(stmt_mbalance_all, 4));
-		ValueSetText(tblRow, "remark", (str)sqlite3_column_text(stmt_mbalance_all, 5));
-		ValueSetText(tblRow, "operator", (str)sqlite3_column_text(stmt_mbalance_all, 6));
-		ValueSetInt(tblRow, "createTime", sqlite3_column_int64(stmt_mbalance_all, 7));
-		ValueArrayOwn(arrRet, tblRow);
-	}
-	sqlite3_reset(stmt_mbalance_all);
-	
-	// 返回 JSON 响应
-	size_t iJSONSize = 0;
-	str sJSON = xrtJsonStringify(arrRet, false, &iJSONSize);
-	xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"code\":0,\"msg\":\"success\",\"data\":%s}", sJSON);
-	xrtFree(sJSON);
-	xrtValueRelease(arrRet);
+	/* 流水接口不返回总数，以 SQLite 行数上限检查偏移，避免额外的 COUNT。 */
+	int64 limit, offset = Table_Offset(objReq, INT64_MAX, 20, &limit);
+	xvalue* rows = Member_Transactions(ValueInt(objSession, "id"), offset, (int)limit);
+	XA_Reply(objResp, rows ? 200 : 503, rows ? "success" : "Balance provider unavailable", rows, NULL);
+	xrtValueRelease(rows);
 }
-
