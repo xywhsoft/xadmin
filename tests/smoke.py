@@ -253,6 +253,18 @@ def checks(port, target, protected=False, functional_only=False):
         conn.request('POST', '/__test/echo', body=iter(chunks), encode_chunked=True)
         resp = conn.getresponse()
         assert resp.status == 200 and resp.read() == b''.join(chunks)
+        binary = bytes(range(256)) * 257
+        # End the last chunk just before a 16 KiB boundary and split the trailer across it.
+        data = b'x' * 16370
+        wire = b'%x\r\n' % len(data) + data + b'\r\n0\r\nX-Sample: ' + b'a' * 5000 + b'\r\n\r\n'
+        for payload, headers, expected in (
+                (binary, {}, binary), (b'', {}, b''),
+                (wire, {'Transfer-Encoding': 'chunked'}, data),
+                (b'1\r\n\0\r\n' * 4096 + b'0\r\n\r\n', {'Transfer-Encoding': 'chunked'}, b'\0' * 4096),
+                (b'0\r\n\r\n', {'Transfer-Encoding': 'chunked'}, b'')):
+            conn.request('POST', '/__test/echo', body=payload, headers=headers)
+            resp = conn.getresponse()
+            assert resp.status == 200 and resp.read() == expected
         conn.request('GET', '/__test/method')
         resp = conn.getresponse()
         assert resp.status == 200 and resp.read() == b'replacement'

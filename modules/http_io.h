@@ -116,191 +116,70 @@ static bool ReplyText(XS_HttpReq* pReq, uint16 iStatus, const char* sText)
 		sText, strlen(sText));
 }
 
-
-
-static bool ReplyHTML(XS_HttpReq* pReq, uint16 iStatus, const char* sHTML)
+/* XS 已缓存并校验完整请求，后面可能紧跟下一条请求。一个窗口内可连续
+ * 发布多个 DATA。跨窗口的尾部字段从尚未消费的位置重读，窗口与 XS 上限一致。 */
+static bool ReqBodyChunks(xhttp1body* body, const xnetbuf* input, char** text, size_t* size)
 {
-	if ( sHTML == NULL ) sHTML = "";
-	return ReplyRaw(pReq, iStatus, "text/html; charset=utf-8",
-		sHTML, strlen(sHTML));
+	unsigned char window[16384];
+	xbuffer output = {0};
+	size_t available = xrtNetBufSize(input);
+	for (size_t offset = 0; offset < available; ) {
+		size_t n = available - offset, pos = 0;
+		if (n > sizeof(window)) n = sizeof(window);
+		if (xrtNetBufPeek(input, offset, window, n) != n) break;
+		while (pos < n) {
+			size_t used = 0;
+			xbytesview data;
+			xhttp1errorinfo error;
+			xhttp1bodystatus status = xrtHttp1BodyRead(body,
+				(xbytesview){window + pos, n - pos}, false, &used, &data, &error);
+			if (status == XHTTP1_BODY_DONE) {
+				if (!output.Size) return true;
+				if (!xrtBufferAppendByte(&output, 0)) goto failed;
+				*size = output.Size - 1;
+				*text = (char*)xrtBufferTake(&output, NULL, NULL);
+				return *text != NULL;
+			}
+			if (status == XHTTP1_BODY_DATA) {
+				if (!used || !xrtBufferAppend(&output, data)) goto failed;
+			} else if (status != XHTTP1_BODY_MORE) goto failed;
+			pos += used;
+			if (status == XHTTP1_BODY_MORE) break;
+		}
+		if (!pos) break;
+		offset += pos;
+	}
+failed:
+	xrtBufferUnit(&output);
+	return false;
 }
 
-
-
-/* ReplyJSON 只借用 pObject，调用方仍负责 xrtValueRelease。 */
-static bool ReplyJSON(XS_HttpReq* pReq, uint16 iStatus, const xvalue* pObject)
+/* 空正文保持 NULL。定长正文一次复制到最终缓冲，仍由 XRT 推进读取状态，
+ * 确保异步接管时 XS 按实际消费的字节数移交连接。 */
+static bool ReqBodyRead(XS_HttpReq* req, char** text, size_t* size)
 {
-	str sJSON;
-	size_t iJSONSize = 0;
-	bool bResult;
-
-	if ( pObject == NULL ) {
+	*text = NULL;
+	*size = 0;
+	xhttp1body* body = req->body;
+	if (!body || body->Mode == XHTTP1_BODY_NONE || body->Mode == XHTTP1_BODY_TUNNEL) return true;
+	const xnetbuf* input = req->tls ? xrtTlsStreamBuffer(req->tls) : xrtNetStreamBuffer(req->tcp);
+	if (!input) return false;
+	if (body->Mode == XHTTP1_BODY_CHUNKED) return ReqBodyChunks(body, input, text, size);
+	if (body->Mode != XHTTP1_BODY_FIXED || body->Remaining > xrtNetBufSize(input)) return false;
+	size_t n = (size_t)body->Remaining, used = 0;
+	if (!n) return true;
+	if (n == (size_t)-1) return false;
+	char* value = xrtMalloc(n + 1);
+	xbytesview data;
+	xhttp1errorinfo error;
+	if (!value || xrtNetBufPeek(input, 0, value, n) != n ||
+		xrtHttp1BodyRead(body, (xbytesview){(cbytes)value, n}, false, &used, &data, &error) != XHTTP1_BODY_DATA ||
+		used != n || data.Size != n || !xrtHttp1BodyDone(body)) {
+		xrtFree(value);
 		return false;
 	}
-	sJSON = xrtJsonStringify(pObject, false, &iJSONSize);
-	if ( sJSON == NULL ) {
-		return false;
-	}
-	bResult = ReplyRaw(pReq, iStatus, "application/json; charset=utf-8",
-		sJSON, iJSONSize);
-	xrtFree(sJSON);
-	return bResult;
-}
-
-
-
-/* 常见的成功/失败结果。函数内部创建并释放 JSON 对象。 */
-static bool ReplyResult(XS_HttpReq* pReq, bool bOK, const char* sMessage)
-{
-	xvalue* pObject = xrtValueObject();
-	bool bResult;
-
-	if ( pObject == NULL ) {
-		return false;
-	}
-	xrtValueObjectSetNew(pObject, XRT_STR_LITERAL("result"), xrtValueBool(bOK));
-	xrtValueObjectSetNew(pObject, XRT_STR_LITERAL("msg"),
-		xrtValueString(xrtStrView((sMessage ? sMessage : ""))));
-	bResult = ReplyJSON(pReq, 200, pObject);
-	xrtValueRelease(pObject);
-	return bResult;
-}
-
-
-
-/* 把 body 解码器本次产出的数据追加到结果缓冲。
- * xrtHttp1BodyRead 同时支持 Content-Length 和 chunked framing。 */
-static bool ReqBodyFeed(
-	XS_HttpReq* pReq,
-	const unsigned char* pData,
-	size_t iSize,
-	char** psOutput,
-	size_t* pOutputSize,
-	size_t* pConsumed
-)
-{
-	xbytesview tInput;
-	xbytesview tData;
-	xhttp1errorinfo tError;
-	xhttp1bodystatus eBody;
-
-	tInput.Data = (unsigned char*)pData;
-	tInput.Size = iSize;
-	eBody = xrtHttp1BodyRead(pReq->body, tInput, false,
-		pConsumed, &tData, &tError);
-	if ( tData.Size != 0 ) {
-		char* sNew = (char*)xrtRealloc(*psOutput,
-			*pOutputSize + tData.Size + 1);
-
-		if ( sNew == NULL ) {
-			return false;
-		}
-		*psOutput = sNew;
-		memcpy(*psOutput + *pOutputSize, tData.Data, tData.Size);
-		*pOutputSize += tData.Size;
-	}
-	return eBody != XHTTP1_BODY_ERROR && eBody != XHTTP1_BODY_FIELDS;
-}
-
-
-
-/* 读取完整请求正文。
- *
- * 返回值是 NUL 结尾的独立字符串，调用方使用 xrtFree 释放；正文的真实
- * 字节数通过 pSize 返回，结尾 NUL 不计入长度。无正文或解码失败返回 NULL。 */
-static char* ReqBodyText(XS_HttpReq* pReq, size_t* pSize)
-{
-	const xnetbuf* pBuffer;
-	size_t iAvailable;
-	unsigned char arrChunk[4096];
-	char* sOutput = NULL;
-	size_t iUsed = 0;
-	size_t iOutputSize = 0;
-
-	if ( pSize != NULL ) *pSize = 0;
-	if ( pReq == NULL || pReq->body == NULL ) {
-		return NULL;
-	}
-	pBuffer = pReq->tls != NULL ? xrtTlsStreamBuffer(pReq->tls)
-	                                : xrtNetStreamBuffer(pReq->tcp);
-	iAvailable = pBuffer != NULL ? xrtNetBufSize(pBuffer) : 0;
-	if ( iAvailable == 0 ) {
-		return NULL;
-	}
-
-	while ( iUsed < iAvailable ) {
-		size_t iRead = iAvailable - iUsed > sizeof(arrChunk)
-			? sizeof(arrChunk) : iAvailable - iUsed;
-		size_t iConsumed = 0;
-
-		if ( xrtNetBufPeek(pBuffer, iUsed, arrChunk, iRead) != iRead ) {
-			xrtFree(sOutput);
-			return NULL;
-		}
-		if ( !ReqBodyFeed(pReq, arrChunk, iRead, &sOutput,
-			&iOutputSize, &iConsumed) ) {
-			xrtFree(sOutput);
-			return NULL;
-		}
-		iUsed += iConsumed;
-		if ( xrtHttp1BodyDone(pReq->body) ) break;
-		if ( iConsumed == 0 ) {
-			xrtFree(sOutput);
-			return NULL;
-		}
-	}
-
-	/* 定长正文取满时，解码器可能先发布 DATA，再在空输入上发布 DONE。 */
-	{
-		size_t iConsumed = 0;
-
-		if ( !ReqBodyFeed(pReq, NULL, 0, &sOutput,
-			&iOutputSize, &iConsumed) ) {
-			xrtFree(sOutput);
-			return NULL;
-		}
-	}
-	if ( !xrtHttp1BodyDone(pReq->body) || iOutputSize == 0 ) {
-		xrtFree(sOutput);
-		return NULL;
-	}
-	sOutput[iOutputSize] = '\0';
-	if ( pSize != NULL ) *pSize = iOutputSize;
-	return sOutput;
-}
-
-
-
-/* 读取并解析 JSON 正文。返回的 xvalue 由调用方释放。
- * pMissing 用于区分“没有正文”和“正文不是合法 JSON”。 */
-static xvalue* ReqBodyJSON(XS_HttpReq* pReq, bool* pMissing)
-{
-	size_t iSize = 0;
-	char* sBody = ReqBodyText(pReq, &iSize);
-	xvalue* pBody;
-
-	if ( sBody == NULL ) {
-		if ( pMissing != NULL ) *pMissing = true;
-		return NULL;
-	}
-	if ( pMissing != NULL ) *pMissing = false;
-	pBody = xrtJsonParse(xrtStrViewN(sBody, iSize));
-	xrtFree(sBody);
-	return pBody;
-}
-
-
-
-/* 取得 JSON 对象中的字符串字段，并复制成 NUL 结尾字符串。
- * 空字段和非字符串字段返回 NULL；返回值由调用方使用 xrtFree 释放。 */
-static char* ObjTextDup(xvalue* pObject, const char* sKey)
-{
-	xstrview tValue = {0};
-
-	if ( pObject == NULL || sKey == NULL ||
-	     !xrtValueGetString(xrtValueObjectGet(pObject, xrtStrView(sKey)), &tValue) ||
-	     tValue.Size == 0 ) {
-		return NULL;
-	}
-	return xrtStrDupN(tValue.Data, tValue.Size);
+	value[n] = 0;
+	*text = value;
+	*size = n;
+	return true;
 }

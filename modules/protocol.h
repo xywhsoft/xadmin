@@ -104,7 +104,10 @@ XS_RequestResult RequestProc(XS_HttpReq* raw)
 	snprintf(req.method, sizeof(req.method), "%.*s", (int)raw->head->Method.Size, raw->head->Method.Data);
 	stream = raw->tcp ? raw->tcp : xrtTlsStreamTransport(raw->tls);
 	if (xrtNetStreamRemote(stream, &addr)) xrtNetAddrText(&addr, req.remote, sizeof(req.remote));
-	req.body = ReqBodyText(raw, &req.body_size);
+	if (!ReqBodyRead(raw, &req.body, &req.body_size)) {
+		xrtFree(target);
+		return ReplyText(raw, 500, "request body read failed") ? XS_OK : XS_HTTP_ERROR;
+	}
 	xrtMutexLock(G_RequestLock);
 	if (G_InstallMode) {
 		/* 安装向导接管（v1 http.h 语义）：建库+业务段启动在锁内完成 */
