@@ -5,7 +5,7 @@ function renderFields() {
 		return;
 	}
 	box.innerHTML = contentState.fields.map(function(field, index) {
-		return '<div class="side-item ' + (contentState.selectedField === index ? 'active' : '') + '" data-index="' + index + '">'
+		return '<div draggable="true" class="side-item ' + (contentState.selectedField === index ? 'active' : '') + '" data-index="' + index + '">'
 			+ '<div class="side-item-title">' + esc(field.title || field.name) + '</div>'
 			+ '<div class="side-item-meta">' + esc(field.name) + ' | ' + esc(fieldStorageType(field)) + ' / ' + esc(fieldComponentType(field)) + '</div>'
 			+ '<div class="field-flags">'
@@ -15,6 +15,17 @@ function renderFields() {
 			+ '</div></div>';
 	}).join('');
 	Array.prototype.forEach.call(box.querySelectorAll('.side-item'), function(item) {
+		item.ondragstart = function(e) { e.dataTransfer.setData('application/x-content-field', item.dataset.index); };
+		item.ondragover = function(e) { e.preventDefault(); };
+		item.ondrop = function(e) {
+			e.preventDefault();
+			var index = e.dataTransfer.getData('application/x-content-field');
+			if (!index || !contentState.fields[Number(index)] || !flushSelectedField()) return;
+			var field = contentState.fields.splice(Number(index), 1)[0];
+			contentState.fields.splice(Number(item.dataset.index), 0, field);
+			selectField(Number(item.dataset.index));
+			markDraft();
+		};
 		item.onclick = function() { if (flushSelectedField()) selectField(Number(item.getAttribute('data-index'))); };
 	});
 	updateImpact();

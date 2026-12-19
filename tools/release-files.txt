@@ -657,6 +657,7 @@ wwwroot/content/js/editor-fields.js
 wwwroot/content/js/editor-generate.js
 wwwroot/content/js/editor-history.js
 wwwroot/content/js/editor-main.js
+wwwroot/content/js/editor-workspace.js
 wwwroot/content/js/editor-state.js
 wwwroot/content/js/taxonomy-workbench.js
 wwwroot/css/admin.css

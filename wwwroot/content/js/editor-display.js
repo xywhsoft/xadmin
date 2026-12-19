@@ -23,13 +23,15 @@ function setTab(tab) {
 	$('field_new').classList.toggle('hidden', tab !== 'fields');
 	$('side_title').innerText = tabTitles[tab] || tab;
 	if (tab === 'advanced' && $('advanced_spec').readOnly) resetSpec();
-	if (tab === 'generate') updateGeneratePanel();
+	if (tab === 'generate') { updateGeneratePanel(); migrationFields(); }
+	if (tab === 'pages') layoutPreview();
 	if (tab === 'history') loadModelHistory();
 }
 
 function readPageControls() {
 	contentState.pages = Object.assign({}, contentState.pages, {
 		theme: $('page_theme').value,
+		readerPoolSize: Number($('page_pool').value || 4),
 		siteModels: $('page_site_models').value.split(/[,，]/).map(function(s) { return s.trim(); }).filter(Boolean),
 		admin: $('page_admin').checked,
 		public: $('page_public').checked,
@@ -52,6 +54,7 @@ function readPageControls() {
 function writePageControls(pages) {
 	pages = pages || {};
 	contentState.pages = Object.assign({}, pages);
+	$('page_pool').value = pages.readerPoolSize || 4;
 	$('page_theme').value = pages.theme || 'default';
 	$('page_site_models').value = (pages.siteModels || []).join(', ');
 	$('page_admin').checked = pages.admin !== false;
@@ -112,7 +115,8 @@ function updateGeneratePanel() {
 	var caps = spec.capabilities.map(function(item) { return item.key; });
 	readPageControls();
 	readPolicyControls();
-	if (contentState.preview) return renderMigration(contentState.preview);
+	if (contentState.preview && JSON.stringify(contentState.preview.spec) === JSON.stringify(spec)) return renderMigration(contentState.preview);
+	$('generate_acceptance').replaceChildren();
 	$('generate_preflight').innerText = '生成前将检查 ' + contentState.fields.length + ' 个字段及已选择的页面、能力。';
 	$('generate_output').innerText = '目标插件：' + pluginXid + '，请运行预检查看本次计划。';
 	$('generate_resources').innerText = '使用标准插件目录：page, template, option, static, src, inc, lib, data。';
@@ -170,6 +174,7 @@ function loadModel() {
 	ContentApi.getModel(contentState.xid).then(function(ret) {
 		if (ret && ret.result && ret.data) {
 			fillForm(ret.data);
+			draftAvailable();
 			loadRevisions(ret.data.xid);
 			loadGenerations(ret.data.xid);
 		} else {

@@ -84,10 +84,13 @@ function editorSnapshot() {
 
 async function saveSnapshot(snapshot) {
 	var spec = snapshot.spec;
+	var draftToken = draftVersion;
 	var ret = await ContentApi.saveModel(spec, snapshot.revision);
 	if (!ret || !ret.result) { alert(ret && ret.message || '保存失败'); return null; }
 	var data = ret.data;
+	clearDraft();
 	contentState.xid = data.xid;
+	if (draftToken !== draftVersion) markDraft();
 	contentState.revision = data.revision;
 	$('content_title').innerText = spec.title;
 	$('content_meta').innerText = '修订 ' + data.revision + ' / 已应用 ' + data.appliedRevision;

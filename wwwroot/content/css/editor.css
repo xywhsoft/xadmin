@@ -52,3 +52,18 @@ body { margin: 0; background: #f2f2f2; color: #1f2937; }
 #tab_history pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:380px; overflow:auto; margin:12px 0; }
 #tab_history details { margin:16px 0; }
 #generate_database, #generate_output { white-space:pre-wrap; overflow-wrap:anywhere; }
+
+.draft-bar,.migration{padding:10px 14px;margin:0 0 12px;background:#fff;border:1px solid #dde5ee;color:#465c71;line-height:1.8}
+.draft-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.draft-bar span{flex:1}
+.draft-bar button,.migration button,.migration input,.migration select,.draft-bar select,#page_pool{padding:5px 9px;border:1px solid #b9c8d6;border-radius:4px;background:white}
+.migration button:not(:disabled),.draft-bar button{color:#086a62;cursor:pointer}
+.migration summary{font-weight:bold;cursor:pointer}
+.migration pre{white-space:pre-wrap;margin-top:6px}
+#layout_preview{max-height:320px;overflow:auto;margin:0 auto 15px;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));padding:14px;gap:10px;border-radius:6px;background:#f4f7fa;box-sizing:border-box}
+#layout_preview label{min-width:0;overflow-wrap:anywhere}
+#layout_preview input{box-sizing:border-box;width:100%;padding:6px;margin-top:4px;border:1px solid #d1dce3;background:white}
+#layout_preview table{grid-column:1/-1;border-collapse:collapse}
+#layout_preview td,#layout_preview th{padding:8px 14px;border:1px solid #bacad5;white-space:nowrap}
+#side_fields [draggable]{cursor:grab}
+@media(max-width:900px){.editor-layout{grid-template-columns:minmax(0,1fr)}.editor-head{display:block}.form-row{grid-template-columns:minmax(0,1fr)}}
