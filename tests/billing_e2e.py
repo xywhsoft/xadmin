@@ -88,7 +88,12 @@ def main():
         assert account()['cash_micros']==2230000 and account()['credit_micros']==0
         operation('reserve','request.4',500000)
         operation('finalize','request.4',outcome='pending')
-        sql(db,'UPDATE reservation SET expires_at=? WHERE request_id=?',(int(time.time())-1,'request.4'))
+        operation('reserve','request.5',300000)
+        operation('reserve','request.future',200000)
+        sql(db,"UPDATE reservation SET expires_at=? WHERE request_id IN ('request.4','request.5')",(int(time.time())-1,))
+        assert account()['cash_reserved_micros']==200000
+        assert sql(db,"SELECT state FROM reservation WHERE request_id IN ('request.4','request.5')")==[('released',)]*2
+        operation('finalize','request.future',outcome='released')
         assert account()['cash_reserved_micros']==0
         plan={'id':'member','title':'Test membership','duration_days':30,'period_days':30,'credit_micros':500000,'discount_bps':8000,'concurrency_limit':2,'model_ids':'*','enabled':True}
         mutate('/admin/billing/plan',plan)
@@ -110,6 +115,15 @@ def main():
         state,_,_=call('GET','/admin/billing/state',cookie=admin);admin_headers={'X-CSRF-Token':state['csrf_token'],'Origin':origin}
         mutate('/admin/billing/cancel',{'member_id':owner,'subscription_id':current});mutate('/admin/billing/cancel',{'member_id':owner,'subscription_id':current})
         assert account()['discount_bps']==10000 and account()['credit_micros']==500000
+        # Simulate the renewal coming due. Cancelled rows cannot grant credit.
+        now=int(time.time())
+        sql(db,'UPDATE subscription SET next_grant_at=? WHERE id=?',(now-1,current))
+        sql(db,"UPDATE subscription SET starts_at=?,next_grant_at=?,expires_at=? WHERE operation_id='subscribe.2'",
+            (now-1,now-1,now+3600))
+        for _ in range(2):
+            assert account()['credit_micros']==1000000, 'renewal must grant exactly once'
+        assert sql(db,'SELECT next_grant_at FROM subscription WHERE id=?',(current,))==[(now-1,)]
+        assert sql(db,"SELECT next_grant_at=expires_at FROM subscription WHERE operation_id='subscribe.2'")==[(1,)]
         manage('disable','billing')
         call('GET','/api/v1/balance',headers=bearer,status=503)
         assert sql(target/'data/db/main.db','SELECT balance FROM member WHERE id=?',(owner,))[0][0]==123

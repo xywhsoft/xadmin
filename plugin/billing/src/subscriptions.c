@@ -57,7 +57,9 @@ static int Billing_Subscribe(int64_t owner,const char* plan,const char* key,cons
 static bool Billing_Periods(void)
 {
     int64_t now=(int64_t)time(NULL);
-    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT id,member_id,plan_id,starts_at,expires_at,period_seconds,credit_amount FROM subscription WHERE next_grant_at<=? AND expires_at>? AND cancelled_at IS NULL LIMIT 100");
+    /* next_grant_at <= now < expires_at implies the partial index predicate. */
+    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT id,member_id,plan_id,starts_at,expires_at,period_seconds,credit_amount FROM subscription "
+        "WHERE next_grant_at<=? AND expires_at>? AND cancelled_at IS NULL AND next_grant_at<expires_at LIMIT 100");
     if(s){sqlite3_bind_int64(s,1,now);sqlite3_bind_int64(s,2,now);}xvalue* rows=XP_Rows(s);if(!rows)return false;bool ok=true;uint32 i;
     for(i=0;ok && i<ValueCount(rows);i++){
         xvalue* row=xrtValueArrayGet(rows,i);int64_t id=ValueInt(row,"id"),owner=ValueInt(row,"member_id"),starts=ValueInt(row,"starts_at"),period=ValueInt(row,"period_seconds"),amount=ValueInt(row,"credit_amount");
