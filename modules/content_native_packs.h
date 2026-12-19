@@ -62,6 +62,7 @@ typedef struct ContentNativePlan {
 	bool sharedRouteRules;
 	bool categoryProvider;
 	bool publicReadProvider;
+	bool requiresHostReader;
 	bool hasLegacy;
 	bool hasNativeOnly;
 } ContentNativePlan;
@@ -605,6 +606,10 @@ static bool ContentNative_EmitReadFields(ContentNativePlan* plan, const ContentN
 	xvalue* fields = ValueGet(ValueGet(pack->manifest, "native"), "readFields");
 	if (fields && xrtValueType(fields) != XVALUE_ARRAY)
 		return ContentNative_Error(error, pack->id, "readFields", "expected an array of projected fields");
+	/* SQL-only projections can opt into the private read pool. Joins must not
+	 * depend on application-defined functions on the primary connection. */
+	if (ValueCount(fields) && !ValueBool(ValueGet(pack->manifest, "native"), "parallelProjection"))
+		plan->requiresHostReader = true;
 	for (size_t i = 0; i < ValueCount(fields); i++) {
 		xvalue* field = xrtValueArrayGet(fields, i);
 		const char* name = ValueText(field, "name"), *expression = ValueText(field, "expression"), *type = ValueText(field, "type");
@@ -621,6 +626,7 @@ static bool ContentNative_EmitReadFields(ContentNativePlan* plan, const ContentN
 		size_t column = plan->readColumnCount;
 		if (!xrtStrBufAppendFormat(&plan->readColumns, " \",\" %s", expression)) return false;
 		if (record) {
+			plan->requiresHostReader = true;
 			const char* provider = ValueText(field, "read");
 			int64 width = ValueInt(field, "columns");
 			bool scoped = ValueBool(field, "scoped");

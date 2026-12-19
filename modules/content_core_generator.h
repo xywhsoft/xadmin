@@ -568,8 +568,8 @@ static char* ContentCore_BuildModel(xvalue* spec, const char* plugin, const char
 	int readerIndex = (categoryProvider ? 7 : 6) + filterCount;
 	int cursorIndex = readerIndex + (int)plan->listFilters.Count + 1;
 	if (ok) ok = xrtStrBufAppendFormat(&output, "#define CONTENT_PARALLEL_LIST %d\n#define CONTENT_PARALLEL_DETAIL %d\n#define CONTENT_ISOLATED_WRITES %d\n",
-		!plan->publicReadProvider && !plan->readColumnCount,
-		!plan->publicReadProvider && !plan->readColumnCount && !plan->slots[CONTENT_NATIVE_DETAIL_FIELDS].Size && !mappedKey,
+		!plan->publicReadProvider && !plan->requiresHostReader,
+		!plan->publicReadProvider && !plan->requiresHostReader && !plan->slots[CONTENT_NATIVE_DETAIL_FIELDS].Size && !mappedKey,
 		plan->packs.Count == 0);
 	if (ok) ok = xrtStrBufAppendFormat(&output, "#define CONTENT_CURSOR_FIRST_PARAMETER %d\n"
 		"#define CONTENT_CURSOR_SECOND_PARAMETER %d\n#define CONTENT_INDEXED_SORTS_SQL ", cursorIndex, cursorIndex + 1) &&

@@ -90,6 +90,8 @@ static bool Content_PrepareProjection(sqlite3* db, sqlite3_stmt** stmt, const ch
 	int actual = sqlite3_column_count(*stmt);
 	if (actual == columns) return true;
 	printf("[content] expected %d projection columns, prepared %d\n", columns, actual);
+	sqlite3_finalize(*stmt);
+	*stmt = NULL;
 	return false;
 }
 
@@ -135,12 +137,16 @@ static bool Content_PrepareQueries(sqlite3* db)
 			for (size_t asc = 0; asc < 2; asc++)
 				if (!Content_PrepareProjection(db, &G_Content.lists[scope][sort][asc], CONTENT_LISTS[scope][sort][asc], columns)) return false;
 	}
+	/* Independent API readers own their cursor cache. HTML requests can still
+	 * use cursors on the writer connection, prepared on first use below. */
+#if !CONTENT_PARALLEL_LIST
 	for (size_t scope = 0; scope <= CONTENT_HAS_CATEGORY; scope++)
 		for (size_t sort = 0; sort < CONTENT_CURSOR_SORT_COUNT; sort++)
 			for (size_t asc = 0; asc < 2; asc++)
 				for (size_t after = 0; after < 2; after++)
 					if (!Content_PrepareProjection(db, &G_Content.cursors[scope][sort][asc][after],
 						CONTENT_CURSORS[scope][sort][asc][after], CONTENT_LIST_COLUMN_COUNT)) return false;
+#endif
 	return true;
 }
 

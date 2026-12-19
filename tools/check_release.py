@@ -23,6 +23,7 @@ RELEASE_TESTS = {
     'smoke.py': ('--functional-only', '--skip-assets'),
     'install_wizard_e2e.py': (),
     'mainline_recovery_e2e.py': (),
+    'content_parallel_e2e.py': (),
     'content_model_e2e.py': (),
     'content_activation_e2e.py': (),
     'plugin_resource_e2e.py': (),

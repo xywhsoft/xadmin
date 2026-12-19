@@ -79,7 +79,7 @@ static void Content_PublicDetail(XS_ServerObject server, XS_HostObject host,
 #if CONTENT_PARALLEL_DETAIL
 	ContentStatements* reader = Content_BorrowReader();
 	bool ready = Content_ConnectReader(reader) && (reader->publicDetail ||
-		Core_Prepare(reader->db, &reader->publicDetail, CONTENT_DETAIL_SELECT CONTENT_PUBLIC_WHERE " AND content_item.id=?1"));
+		Content_PrepareProjection(reader->db, &reader->publicDetail, CONTENT_DETAIL_SELECT CONTENT_PUBLIC_WHERE " AND content_item.id=?1", CONTENT_DETAIL_COLUMN_COUNT));
 	if (ready) Content_Detail(req, resp, session, false, false, NULL, reader->publicDetail);
 	else Content_ReplyRead(resp, 500, Core_Result("content reader unavailable"), true);
 	Content_ReturnReader(reader);

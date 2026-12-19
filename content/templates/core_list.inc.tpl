@@ -59,9 +59,10 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 	sqlite3_stmt** rowSlot = cursorMode ? &runtime->cursors[category > 0][cursorSort][ascending][after] : &runtime->lists[queryScope][sort][ascending];
 	sqlite3_stmt** countSlot = !cursorMode || Core_QueryInteger(req, "count", 0) == 1 ? &runtime->counts[queryScope] : NULL;
 #if CONTENT_PARALLEL_LIST
-	if (runtime != &G_Content) {
+	if (runtime != &G_Content || (cursorMode && !*rowSlot)) {
 		const char* sql = cursorMode ? CONTENT_CURSORS[category > 0][cursorSort][ascending][after] : CONTENT_LISTS[queryScope][sort][ascending];
-		if (!Content_ConnectReader(runtime) || (!*rowSlot && !Core_Prepare(runtime->db, rowSlot, sql)) ||
+		if ((runtime != &G_Content && !Content_ConnectReader(runtime)) ||
+			(!*rowSlot && !Content_PrepareProjection(runtime->db, rowSlot, sql, CONTENT_LIST_COLUMN_COUNT)) ||
 			(countSlot && !*countSlot && !Core_Prepare(runtime->db, countSlot, CONTENT_COUNTS[queryScope]))) {
 			*statusCode = 500;
 			return Core_Result("content reader unavailable");

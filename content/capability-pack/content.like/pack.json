@@ -46,6 +46,7 @@
     "sources": ["native/like.c"],
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "LikeWorkbench", "domSuffix": "Likes"}],
     "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/like_indexes.sql"}],
+    "parallelProjection": true,
     "readFields": [{"name": "likeCount", "type": "integer", "expression": "LIKE_COUNT_SQL"}],
     "detail": {"body": "native/detail.html.tpl", "data": "Like_DetailData"},
     "adminPermission": "like.view",

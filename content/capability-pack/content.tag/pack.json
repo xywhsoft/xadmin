@@ -47,6 +47,7 @@
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "NativeTagWorkbench", "domSuffix": "Tags"}],
     "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/relations.sql"}],
     "integerConstants": [{"option": "maxDetailTags", "symbol": "TAG_DETAIL_LIMIT_SQL"}],
+    "parallelProjection": true,
     "readFields": [{"type": "object", "expression": "TAG_PROJECTION_SQL", "keys": ["tagIds", "tagNames", "tagNamesText"]}],
     "listFilters": [{"parameter": "tagId", "predicate": "TAG_FILTER_SQL"}],
     "index": {"body": "native/index.html.tpl", "data": "Tag_IndexData"},

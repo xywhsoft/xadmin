@@ -50,6 +50,7 @@
       {"version": 1, "file": "schema.sql"},
       {"version": 2, "file": "native/comment_data.sql"}
     ],
+    "parallelProjection": true,
     "readFields": [
       {"name": "commentCount", "type": "integer", "expression": "COMMENT_COUNT_SQL"},
       {"name": "visibleCommentCount", "type": "integer", "expression": "COMMENT_VISIBLE_COUNT_SQL"}

@@ -49,6 +49,7 @@
     "files": ["native/view_internal.h"],
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "ViewWorkbench", "domSuffix": "ViewStats"}],
     "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/view_indexes.sql"}],
+    "parallelProjection": true,
     "readFields": [
       {"name": "viewCount", "type": "integer", "expression": "VIEW_COUNT_SQL"},
       {"name": "uniqueViewCount", "type": "integer", "expression": "VIEW_UNIQUE_COUNT_SQL"}

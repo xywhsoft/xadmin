@@ -47,6 +47,7 @@
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "NativeTopicWorkbench", "domSuffix": "Topics"}],
     "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/relations.sql"}],
     "integerConstants": [{"option": "maxDetailTopics", "symbol": "TOPIC_DETAIL_LIMIT_SQL"}],
+    "parallelProjection": true,
     "readFields": [{"type": "object", "expression": "TOPIC_PROJECTION_SQL", "keys": ["topicIds", "topicTitles", "topicTitlesText"]}],
     "listFilters": [{"parameter": "topicId", "predicate": "TOPIC_FILTER_SQL"}],
     "index": {"body": "native/index.html.tpl", "data": "Topic_IndexData"},
