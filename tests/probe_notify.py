@@ -26,10 +26,15 @@ def check_worker():
     source = mail.read_text(encoding='utf-8')
     hold = target / 'temp/hold'
     hold.touch()
+    probe = target / 'temp/probe'
     # Keep the actual queue and SQLite connection. Replace both transport entry points.
     for name, code in [('Mail_RuntimeInit', 'memset(rt,0,sizeof(*rt)); return true;'),
                        ('Mail_SendOne', f"""
-        for (int i=0; i<400 && !strcmp(subject,"wait") && xrtFileExists("{hold.as_posix()}"); i++) xrtSleep(25);
+        bool test = !strcmp(toEmail, "probe@example.invalid");
+        if (test) xrtFileDelete("{probe.as_posix()}");
+        for (int i=0; i<400 && (test || !strcmp(subject,"wait")) && xrtFileExists("{hold.as_posix()}"); i++) xrtSleep(25);
+        if (test && xrtFileExists("{hold.as_posix()}")) return false;
+        if (test) {{ snprintf(error,errorCap,"smtp \\"quoted\\"\\r\\ndetail"); return false; }}
         if (!strcmp(subject, "manual")) return Mail_GetInt(cfg, "mail_rate_limit_per_minute", 0) == 17;
         if (Mail_GetInt(cfg, "mail_rate_limit_per_minute", 0) != 60) return false;
         if (!strcmp(subject, "retry")) {{ snprintf(error,errorCap,"test"); return false; }}
@@ -90,6 +95,24 @@ def check_worker():
         _, _, data = smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)
         assert json.loads(data)['result']
         wait_for("SELECT 1 FROM mail_task WHERE id=7 AND status='success'")
+        # A slow test send must let the same admin keep using the site.
+        hold.touch()
+        probe.touch()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            send = pool.submit(smoke.request, port, 'POST', '/admin/option/tool/test-smtp',
+                               {'to': 'probe@example.invalid'}, cookie)
+            try:
+                for _ in range(250):
+                    if not probe.exists() or send.done():
+                        break
+                    time.sleep(.02)
+                assert not probe.exists() and status()['enabled'] and not send.done()
+            finally:
+                hold.unlink()
+            code, _, data = send.result()
+            result = json.loads(data)
+            assert code == 200 and not result['result'] and 'smtp "quoted"\r\ndetail' in result['message']
+        print('PASS nonblocking SMTP test and quoted multiline errors')
         print('PASS automatic mail startup, live config reload, nonblocking delivery, retry, log rollback and counters')
 
 

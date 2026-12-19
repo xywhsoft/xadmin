@@ -174,35 +174,37 @@ void Request_Member_Mail_Delete(XS_ServerObject objServer, XS_HostObject objHost
 }
 
 // SMTP 连通测试
-void Request_Option_Tool_TestSmtp(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+static void Mail_TestSmtpWork(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char param[128] = {0};
-	const char* toEmail = NULL;
+	char toEmail[128] = {0};
 	str message = NULL;
-	bool ok;
 
 	(void)objServer; (void)objHost; (void)objSession;
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		return;
-	}
-	if (xsReqQueryValue(objReq, "to", param, sizeof(param)) > 0)
-		toEmail = param;
-	if (!toEmail || !toEmail[0]) {
+	if (xsReqQueryValue(objReq, "to", toEmail, sizeof(toEmail)) <= 0 || !toEmail[0]) {
 		xvalue* form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-		if (form && xrtValueType(form) == XVALUE_OBJECT) {
-			str email = ValueText(form, "to");
-			if (email && email[0]) {
-				snprintf(param, sizeof(param), "%s", email);
-				toEmail = param;
-			}
-		}
-		if (form) xrtValueRelease(form);
+		const char* email = form && xrtValueType(form) == XVALUE_OBJECT ? ValueText(form, "to") : NULL;
+		snprintf(toEmail, sizeof(toEmail), "%s", email ? email : "");
+		xrtValueRelease(form);
 	}
-	ok = Mail_TestSmtp(toEmail, &message);
-	xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": %s, \"message\": \"%s\"}",
-		ok ? "true" : "false", message ? message : "");
+	/* 收件地址位于本次请求的栈上，配置按快照保留，慢速 SMTP 不占用请求锁。 */
+	xvalue* cfg = Mail_GlobalOption();
+	if (cfg) xrtValueRetain(cfg);
+	xrtMutexUnlock(G_RequestLock);
+	bool ok = Mail_TestSmtp(cfg, toEmail, &message);
+	xrtMutexLock(G_RequestLock);
+	xrtValueRelease(cfg);
+	if (ok) Form_ReplySuccess(objResp, message, NULL);
+	else Form_ReplyError(objResp, message);
 	xrtFree(message);
+}
+
+void Request_Option_Tool_TestSmtp(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+{
+	(void)objServer; (void)objHost; (void)objSession;
+	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST)
+		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
+	else if (Http_DeferRoute(NULL, objReq, NULL, Mail_TestSmtpWork) != 0)
+		xsHttpReplyAuto(objResp, 503, HTTP_CT_JSON, "{\"result\":false,\"message\":\"暂时无法执行邮件测试，请稍后重试\"}", 0);
 }
 
 // ---- 视图页 ----

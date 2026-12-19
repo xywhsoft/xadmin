@@ -645,41 +645,27 @@ static bool Mail_DeleteTask(int64 taskId, str* outMessage)
 	return ok;
 }
 
-static bool Mail_TestSmtp(const char* toEmail, str* outMessage)
+static bool Mail_TestSmtp(const xvalue* cfg, const char* toEmail, str* outMessage)
 {
-	const xvalue* cfg = Mail_GlobalOption();
 	MailRuntime rt;
-	char subject[128];
-	char body[512];
-	bool ok = false;
+	char subject[128], body[512], error[192] = {0};
 
-	if (outMessage) *outMessage = NULL;
 	if (!toEmail || !toEmail[0]) toEmail = Mail_GetText(cfg, "mail_from_email", "");
 	if (!Mail_EmailValid(toEmail)) {
-		if (outMessage) *outMessage = xrtStrDup("测试收件邮箱格式无效");
+		*outMessage = xrtStrDup("测试收件邮箱格式无效");
 		return false;
 	}
 	if (!Mail_RuntimeInit(cfg, &rt)) {
-		if (outMessage) *outMessage = xrtStrDup(rt.error);
+		*outMessage = xrtStrDup(rt.error);
 		return false;
 	}
-	{
-		char* now = TimeText(XAdmin_UnixNowUs(), TIME_TEXT_DATETIME);
-		snprintf(subject, sizeof(subject), "[xadmin] SMTP 测试 %s", now ? now : "");
-		snprintf(body, sizeof(body), "这是一封来自 xadmin 的 SMTP 测试邮件。\r\n时间：%s\r\n主机：%s:%d",
-			now ? now : "", Mail_GetText(cfg, "smtp_host", ""), (int)rt.client.Net.Port);
-		xrtFree(now);
-	}
-	{
-		char error[192];
-		error[0] = '\0';
-		ok = Mail_SendOne(cfg, &rt.client, toEmail, subject, "", body, error, sizeof(error));
-		if (ok) {
-			if (outMessage) *outMessage = xrtFormat("测试邮件已发送到 %s", toEmail);
-		} else {
-			if (outMessage) *outMessage = xrtFormat("测试发信失败：%s", error);
-		}
-	}
+	char* now = TimeText(XAdmin_UnixNowUs(), TIME_TEXT_DATETIME);
+	snprintf(subject, sizeof(subject), "[xadmin] SMTP 测试 %s", now ? now : "");
+	snprintf(body, sizeof(body), "这是一封来自 xadmin 的 SMTP 测试邮件。\r\n时间：%s\r\n主机：%s:%d",
+		now ? now : "", Mail_GetText(cfg, "smtp_host", ""), (int)rt.client.Net.Port);
+	xrtFree(now);
+	bool ok = Mail_SendOne(cfg, &rt.client, toEmail, subject, "", body, error, sizeof(error));
+	*outMessage = ok ? xrtFormat("测试邮件已发送到 %s", toEmail) : xrtFormat("测试发信失败：%s", error);
 	Mail_RuntimeUnit(&rt);
 	return ok;
 }

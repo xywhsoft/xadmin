@@ -51,7 +51,7 @@ static int32 PluginAsync_Run(void* data)
     job->proc(job->raw.server,job->raw.host,&job->req,&job->req,job->session);
     if (job->req.streaming) XAdmin_StreamFinish(&job->req,false);
     if (!job->req.replied) xsHttpReplyAuto(&job->req,500,HTTP_CT_JSON,"{\"code\":500,\"message\":\"Async route produced no response\"}",0);
-    job->plugin->activeIo--;
+    if (job->plugin) job->plugin->activeIo--;
     xrtMutexUnlock(G_RequestLock);
     /* Close flushes accepted writes; do not abort a successful response. */
     if (job->raw.tls) xrtTlsStreamClose(job->raw.tls);
@@ -71,12 +71,12 @@ static int PluginAsync_Slot(void)
     }
     return slot;
 }
-static int XAdmin_DeferRoute(XAdminPluginHandle handle, XS_RequestObject req,
+/* Built-in handlers have no plugin owner. SDK callers must pass the handle check below. */
+static int Http_DeferRoute(PluginInstance* plugin, XS_RequestObject req,
     xvalue* session, XAdminAsyncRouteProc proc)
 {
-    PluginInstance* plugin = NULL; size_t i;
-    for (i = 0; i < G_PluginCount; i++) if (handle == &G_Plugins[i]) plugin = &G_Plugins[i];
-    if (!plugin || !plugin->started || G_PluginRegIdx >= 0 || !req || !req->raw ||
+    size_t i;
+    if (!req || !req->raw ||
         !req->raw->head || req->raw->head->FieldCount > 64 || req->body_size > 1048576 ||
         req->param_count > 8 || req->deferred || req->replied || !proc) return -1;
     int slot = PluginAsync_Slot();
@@ -116,10 +116,18 @@ static int XAdmin_DeferRoute(XAdminPluginHandle handle, XS_RequestObject req,
             PluginAsync_CopyView(req->param_value[i],&job->req.param_value[i]);
     }
     if (!ok) { PluginAsync_Free(job); return -1; }
-    plugin->activeIo++;
     G_PluginThreads[slot] = xrtThreadCreate(PluginAsync_Run,job,0);
-    if (!G_PluginThreads[slot]) { plugin->activeIo--; PluginAsync_Free(job); return -1; }
+    if (!G_PluginThreads[slot]) { PluginAsync_Free(job); return -1; }
+    if (plugin) plugin->activeIo++; /* PluginAsync_Run first acquires our request lock. */
     req->deferred = true; return 0;
+}
+static int XAdmin_DeferRoute(XAdminPluginHandle handle, XS_RequestObject req,
+    xvalue* session, XAdminAsyncRouteProc proc)
+{
+    PluginInstance* plugin = NULL; size_t i;
+    for (i = 0; i < G_PluginCount; i++) if (handle == &G_Plugins[i]) plugin = &G_Plugins[i];
+    if (!plugin || !plugin->started || G_PluginRegIdx >= 0) return -1;
+    return Http_DeferRoute(plugin, req, session, proc);
 }
 static void PluginAsync_Unit(void)
 {
