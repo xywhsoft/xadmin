@@ -106,125 +106,64 @@ void Request_Api_Attachment_Purchase(XS_ServerObject objServer, XS_HostObject ob
 	}
 }
 
+static void Attachment_FillMemberFile(xvalue* row, sqlite3_stmt* stmt)
+{
+	const char* xid = (const char*)sqlite3_column_text(stmt, 0);
+	ValueSetText(row, "xid", xid);
+	ValueSetText(row, "filename", (const char*)sqlite3_column_text(stmt, 1));
+	ValueSetText(row, "ext", (const char*)sqlite3_column_text(stmt, 2));
+	ValueSetInt(row, "size", sqlite3_column_int64(stmt, 3));
+	ValueSetText(row, "modelName", (const char*)sqlite3_column_text(stmt, 4));
+	ValueSetInt(row, "price", sqlite3_column_int64(stmt, 5));
+	ValueSetInt(row, "priceType", sqlite3_column_int(stmt, 6));
+	char url[128];
+	snprintf(url, sizeof(url), "/attachment?xid=%s", xid);
+	ValueSetText(row, "url", url);
+}
+
+static void Attachment_FillUpload(xvalue* row, sqlite3_stmt* stmt)
+{
+	Attachment_FillMemberFile(row, stmt);
+	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
+	ValueSetInt(row, "accessType", sqlite3_column_int(stmt, 8));
+	ValueSetInt(row, "salesCount", sqlite3_column_int64(stmt, 9));
+	ValueSetInt(row, "downloadCount", sqlite3_column_int64(stmt, 10));
+}
+
+static void Attachment_FillPurchase(xvalue* row, sqlite3_stmt* stmt)
+{
+	Attachment_FillMemberFile(row, stmt);
+	ValueSetOwnedText(row, "purchaseTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
+}
+
+static void Attachment_MemberPage(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, TableQuery* query)
+{
+	query->id = ValueInt(session, "id");
+	if (query->id <= 0) {
+		xsHttpReplyAuto(resp, 401, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Please login first\"}", 0);
+		return;
+	}
+	Table_Page(req, resp, query);
+}
+
 // 我的附件列表
 void Request_Api_Attachment_MyList(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char page[12] = {0}, limit[12] = {0};
-	int iPage, iLimit, iOffset;
-	sqlite3_stmt* stmt = NULL, * stmtCount = NULL;
-	xvalue* data;
-	int64 count = 0;
-
 	(void)objServer; (void)objHost;
-	if (!objSession || xrtValueType(objSession) != XVALUE_OBJECT) {
-		xsHttpReplyAuto(objResp, 401, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Please login first\"}", 0);
-		return;
-	}
-	xsReqQueryValue(objReq, "page", page, sizeof(page));
-	xsReqQueryValue(objReq, "limit", limit, sizeof(limit));
-	iPage = atoi(page); iLimit = atoi(limit);
-	if (iPage < 1) iPage = 1;
-	if (iLimit < 1) iLimit = 20;
-	if (iLimit > 100) iLimit = 100;
-	iOffset = (iPage - 1) * iLimit;
-
-	data = xrtValueArray();
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT xid, filename, ext, size, modelName, accessType, price, priceType, salesCount, downloadCount, createTime "
-		"FROM attachment WHERE uploaderId = ? AND uploaderType = 2 AND isDelete = 0 ORDER BY createTime DESC LIMIT ? OFFSET ?",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, ValueInt(objSession, "id"));
-		sqlite3_bind_int(stmt, 2, iLimit);
-		sqlite3_bind_int(stmt, 3, iOffset);
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			xvalue* row = xrtValueObject();
-			ValueSetText(row, "xid", (const char*)sqlite3_column_text(stmt, 0));
-			ValueSetText(row, "filename", (const char*)sqlite3_column_text(stmt, 1));
-			ValueSetText(row, "ext", (const char*)sqlite3_column_text(stmt, 2));
-			ValueSetInt(row, "size", sqlite3_column_int64(stmt, 3));
-			ValueSetText(row, "modelName", (const char*)sqlite3_column_text(stmt, 4));
-			ValueSetInt(row, "accessType", sqlite3_column_int(stmt, 5));
-			ValueSetInt(row, "price", sqlite3_column_int64(stmt, 6));
-			ValueSetInt(row, "priceType", sqlite3_column_int(stmt, 7));
-			ValueSetInt(row, "salesCount", sqlite3_column_int64(stmt, 8));
-			ValueSetInt(row, "downloadCount", sqlite3_column_int64(stmt, 9));
-			{
-				char url[128];
-				snprintf(url, sizeof(url), "/attachment?xid=%s", (const char*)sqlite3_column_text(stmt, 0));
-				ValueSetText(row, "url", url);
-			}
-			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 10), TIME_TEXT_DATETIME));
-			xrtValueArrayAppendNew(data, row);
-		}
-		sqlite3_finalize(stmt);
-	}
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT COUNT(*) FROM attachment WHERE uploaderId = ? AND uploaderType = 2 AND isDelete = 0",
-		-1, 0, &stmtCount, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmtCount, 1, ValueInt(objSession, "id"));
-		if (sqlite3_step(stmtCount) == SQLITE_ROW) count = sqlite3_column_int64(stmtCount, 0);
-		sqlite3_finalize(stmtCount);
-	}
-	NotifyReplyAdminTable(objResp, data, count);
+	TableQuery query = {
+		"xid, filename, ext, size, modelName, price, priceType, createTime, accessType, salesCount, downloadCount",
+		"attachment WHERE uploaderId = ? AND uploaderType = 2 AND isDelete = 0",
+		"createTime DESC, rowid", Attachment_FillUpload, 0, {NULL}};
+	Attachment_MemberPage(objReq, objResp, objSession, &query);
 }
 
 // 已购附件列表
 void Request_Api_Attachment_Purchased(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char page[12] = {0}, limit[12] = {0};
-	int iPage, iLimit, iOffset;
-	sqlite3_stmt* stmt = NULL, * stmtCount = NULL;
-	xvalue* data;
-	int64 count = 0;
-
 	(void)objServer; (void)objHost;
-	if (!objSession || xrtValueType(objSession) != XVALUE_OBJECT) {
-		xsHttpReplyAuto(objResp, 401, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Please login first\"}", 0);
-		return;
-	}
-	xsReqQueryValue(objReq, "page", page, sizeof(page));
-	xsReqQueryValue(objReq, "limit", limit, sizeof(limit));
-	iPage = atoi(page); iLimit = atoi(limit);
-	if (iPage < 1) iPage = 1;
-	if (iLimit < 1) iLimit = 20;
-	if (iLimit > 100) iLimit = 100;
-	iOffset = (iPage - 1) * iLimit;
-
-	data = xrtValueArray();
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT a.xid, a.filename, a.ext, a.size, a.modelName, o.price, o.priceType, o.createTime "
-		"FROM attachmentOrder o INNER JOIN attachment a ON o.attachmentXid = a.xid "
-		"WHERE o.memberId = ? AND a.isDelete = 0 ORDER BY o.id DESC LIMIT ? OFFSET ?",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, ValueInt(objSession, "id"));
-		sqlite3_bind_int(stmt, 2, iLimit);
-		sqlite3_bind_int(stmt, 3, iOffset);
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			xvalue* row = xrtValueObject();
-			ValueSetText(row, "xid", (const char*)sqlite3_column_text(stmt, 0));
-			ValueSetText(row, "filename", (const char*)sqlite3_column_text(stmt, 1));
-			ValueSetText(row, "ext", (const char*)sqlite3_column_text(stmt, 2));
-			ValueSetInt(row, "size", sqlite3_column_int64(stmt, 3));
-			ValueSetText(row, "modelName", (const char*)sqlite3_column_text(stmt, 4));
-			ValueSetInt(row, "price", sqlite3_column_int64(stmt, 5));
-			ValueSetInt(row, "priceType", sqlite3_column_int(stmt, 6));
-			{
-				char url[128];
-				snprintf(url, sizeof(url), "/attachment?xid=%s", (const char*)sqlite3_column_text(stmt, 0));
-				ValueSetText(row, "url", url);
-			}
-			ValueSetOwnedText(row, "purchaseTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
-			xrtValueArrayAppendNew(data, row);
-		}
-		sqlite3_finalize(stmt);
-	}
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT COUNT(*) FROM attachmentOrder o INNER JOIN attachment a ON o.attachmentXid = a.xid "
-		"WHERE o.memberId = ? AND a.isDelete = 0",
-		-1, 0, &stmtCount, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmtCount, 1, ValueInt(objSession, "id"));
-		if (sqlite3_step(stmtCount) == SQLITE_ROW) count = sqlite3_column_int64(stmtCount, 0);
-		sqlite3_finalize(stmtCount);
-	}
-	NotifyReplyAdminTable(objResp, data, count);
+	TableQuery query = {
+		"a.xid, a.filename, a.ext, a.size, a.modelName, o.price, o.priceType, o.createTime",
+		"attachmentOrder o INNER JOIN attachment a ON o.attachmentXid = a.xid WHERE o.memberId = ? AND a.isDelete = 0",
+		"o.id DESC", Attachment_FillPurchase, 0, {NULL}};
+	Attachment_MemberPage(objReq, objResp, objSession, &query);
 }

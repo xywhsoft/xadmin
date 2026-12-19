@@ -160,6 +160,18 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
     attachment_file.write_bytes(b'attachment failure regression')
     execute("INSERT INTO attachment(xid,filename,ext,mime,path,size) VALUES(?,?,?,?,?,?)",
             ('write-regression', 'write-regression.txt', 'txt', 'text/plain', 'write-regression.txt', attachment_file.stat().st_size))
+    def attachments(query):
+        return call('GET', '/admin/attachment/list?' + query)[1]
+
+    execute('UPDATE attachment SET modelName=? WHERE xid=?', ("Sam's files", 'write-regression'))
+    filters = 'modelName=Sam%27s+files&ext=txt&accessType=0&filename=%25regress%25'
+    page = attachments(filters)
+    assert page['count'] == 1 and [r['xid'] for r in page['data']] == ['write-regression']
+    assert attachments('filename=%25write-regression%25')['count'] == 1
+    assert attachments('filename=%25no-such-file%25')['count'] == 0
+    assert attachments(filters.replace('accessType=0', 'accessType=1'))['count'] == 0
+    page = attachments(filters + '&page=21474838&limit=100')
+    assert page['count'] == 1 and not page['data']
     save = {'xid': 'write-regression', 'remark': 'updated', 'allowHotlink': True, 'accessType': 0, 'price': 0}
     for ignore in (False, True):
         with fail('attachment', ignore=ignore):
@@ -172,6 +184,7 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
     call('POST', '/admin/attachment/delete?xid=missing-attachment', success=False)
     call('POST', '/admin/attachment/delete?xid=write-regression')
     assert not attachment_file.exists()
+    assert not attachments(filters)['count']
     call('POST', '/admin/attachment/save', save, success=False)
     call('POST', '/admin/attachment/delete?xid=write-regression', success=False)
     assert query("SELECT isDelete,remark FROM attachment WHERE xid='write-regression'") == [(1, 'updated')]

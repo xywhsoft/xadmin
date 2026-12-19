@@ -154,106 +154,45 @@ void Request_Attachment_Upload(XS_ServerObject objServer, XS_HostObject objHost,
 	Attachment_HandleUpload(objReq, objResp, objSession, 1);
 }
 
+static void Attachment_FillRow(xvalue* row, sqlite3_stmt* stmt)
+{
+	ValueSetText(row, "xid", (const char*)sqlite3_column_text(stmt, 0));
+	ValueSetText(row, "filename", (const char*)sqlite3_column_text(stmt, 1));
+	ValueSetText(row, "ext", (const char*)sqlite3_column_text(stmt, 2));
+	ValueSetText(row, "mime", (const char*)sqlite3_column_text(stmt, 3));
+	ValueSetInt(row, "size", sqlite3_column_int64(stmt, 4));
+	ValueSetText(row, "modelName", (const char*)sqlite3_column_text(stmt, 5));
+	ValueSetInt(row, "recordId", sqlite3_column_int64(stmt, 6));
+	ValueSetInt(row, "uploaderId", sqlite3_column_int64(stmt, 7));
+	ValueSetInt(row, "uploaderType", sqlite3_column_int(stmt, 8));
+	ValueSetBool(row, "allowHotlink", sqlite3_column_int(stmt, 9));
+	ValueSetInt(row, "accessType", sqlite3_column_int(stmt, 10));
+	ValueSetInt(row, "accessLevel", sqlite3_column_int(stmt, 11));
+	ValueSetInt(row, "price", sqlite3_column_int64(stmt, 12));
+	ValueSetInt(row, "priceType", sqlite3_column_int(stmt, 13));
+	ValueSetInt(row, "salesCount", sqlite3_column_int64(stmt, 14));
+	ValueSetInt(row, "downloadCount", sqlite3_column_int64(stmt, 15));
+	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 16), TIME_TEXT_DATETIME));
+}
+
 // 后台附件列表
 void Request_Attachment_List(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char page[12] = {0}, limit[12] = {0};
-	char modelName[64] = {0}, ext[16] = {0}, accessType[8] = {0};
-	int iPage, iLimit, iOffset;
-	xbuffer* sql;
-	sqlite3_stmt* stmt = NULL;
-	xvalue* data;
-	xvalue* tbl;
-
+	char model[64], ext[16], access[8], filename[1024], source[192];
 	(void)objServer; (void)objHost; (void)objSession;
-	xsReqQueryValue(objReq, "page", page, sizeof(page));
-	xsReqQueryValue(objReq, "limit", limit, sizeof(limit));
-	iPage = atoi(page); iLimit = atoi(limit);
-	if (iPage < 1) iPage = 1;
-	if (iLimit < 1) iLimit = 20;
-	if (iLimit > 100) iLimit = 100;
-	iOffset = (iPage - 1) * iLimit;
-	xsReqQueryValue(objReq, "modelName", modelName, sizeof(modelName));
+	xsReqQueryValue(objReq, "modelName", model, sizeof(model));
 	xsReqQueryValue(objReq, "ext", ext, sizeof(ext));
-	xsReqQueryValue(objReq, "accessType", accessType, sizeof(accessType));
-
-	sql = xrtBufferCreate();
-	xrtBufferAppend(sql, (xbytesview){(cbytes)"SELECT xid, filename, ext, mime, size, modelName, recordId, uploaderId, uploaderType, allowHotlink, accessType, accessLevel, price, priceType, salesCount, downloadCount, createTime FROM attachment WHERE isDelete = 0", strlen("SELECT xid, filename, ext, mime, size, modelName, recordId, uploaderId, uploaderType, allowHotlink, accessType, accessLevel, price, priceType, salesCount, downloadCount, createTime FROM attachment WHERE isDelete = 0")});
-	if (modelName[0]) {
-		xrtBufferAppend(sql, (xbytesview){(cbytes)" AND modelName = '", strlen(" AND modelName = '")});
-		xrtBufferAppend(sql, (xbytesview){(cbytes)modelName, strlen(modelName)});
-		xrtBufferAppend(sql, (xbytesview){(cbytes)"'", 1});
-	}
-	if (ext[0]) {
-		xrtBufferAppend(sql, (xbytesview){(cbytes)" AND ext = '", strlen(" AND ext = '")});
-		xrtBufferAppend(sql, (xbytesview){(cbytes)ext, strlen(ext)});
-		xrtBufferAppend(sql, (xbytesview){(cbytes)"'", 1});
-	}
-	if (accessType[0]) {
-		xrtBufferAppend(sql, (xbytesview){(cbytes)" AND accessType = ", strlen(" AND accessType = ")});
-		xrtBufferAppend(sql, (xbytesview){(cbytes)accessType, strlen(accessType)});
-	}
-	xrtBufferAppend(sql, (xbytesview){(cbytes)" ORDER BY createTime DESC LIMIT ? OFFSET ?", strlen(" ORDER BY createTime DESC LIMIT ? OFFSET ?")});
-
-	data = xrtValueArray();
-	if (sqlite3_prepare_v3(G_DB, (const char*)xrtBufferView(sql).Data, xrtBufferView(sql).Size,
-		0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int(stmt, 1, iLimit);
-		sqlite3_bind_int(stmt, 2, iOffset);
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			xvalue* row = xrtValueObject();
-			ValueSetText(row, "xid", (const char*)sqlite3_column_text(stmt, 0));
-			ValueSetText(row, "filename", (const char*)sqlite3_column_text(stmt, 1));
-			ValueSetText(row, "ext", (const char*)sqlite3_column_text(stmt, 2));
-			ValueSetText(row, "mime", (const char*)sqlite3_column_text(stmt, 3));
-			ValueSetInt(row, "size", sqlite3_column_int64(stmt, 4));
-			ValueSetText(row, "modelName", (const char*)sqlite3_column_text(stmt, 5));
-			ValueSetInt(row, "recordId", sqlite3_column_int64(stmt, 6));
-			ValueSetInt(row, "uploaderId", sqlite3_column_int64(stmt, 7));
-			ValueSetInt(row, "uploaderType", sqlite3_column_int(stmt, 8));
-			ValueSetBool(row, "allowHotlink", sqlite3_column_int(stmt, 9));
-			ValueSetInt(row, "accessType", sqlite3_column_int(stmt, 10));
-			ValueSetInt(row, "accessLevel", sqlite3_column_int(stmt, 11));
-			ValueSetInt(row, "price", sqlite3_column_int64(stmt, 12));
-			ValueSetInt(row, "priceType", sqlite3_column_int(stmt, 13));
-			ValueSetInt(row, "salesCount", sqlite3_column_int64(stmt, 14));
-			ValueSetInt(row, "downloadCount", sqlite3_column_int64(stmt, 15));
-			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 16), TIME_TEXT_DATETIME));
-			xrtValueArrayAppendNew(data, row);
-		}
-		sqlite3_finalize(stmt);
-	}
-	xrtBufferDestroy(sql);
-
-	/* 总数 */
-	{
-		sqlite3_stmt* stmtCount = NULL;
-		int64 count = 0;
-		xbuffer* sql2 = xrtBufferCreate();
-		xrtBufferAppend(sql2, (xbytesview){(cbytes)"SELECT COUNT(*) FROM attachment WHERE isDelete = 0", strlen("SELECT COUNT(*) FROM attachment WHERE isDelete = 0")});
-		if (modelName[0]) {
-			xrtBufferAppend(sql2, (xbytesview){(cbytes)" AND modelName = '", strlen(" AND modelName = '")});
-			xrtBufferAppend(sql2, (xbytesview){(cbytes)modelName, strlen(modelName)});
-			xrtBufferAppend(sql2, (xbytesview){(cbytes)"'", 1});
-		}
-		if (ext[0]) {
-			xrtBufferAppend(sql2, (xbytesview){(cbytes)" AND ext = '", strlen(" AND ext = '")});
-			xrtBufferAppend(sql2, (xbytesview){(cbytes)ext, strlen(ext)});
-			xrtBufferAppend(sql2, (xbytesview){(cbytes)"'", 1});
-		}
-		if (accessType[0]) {
-			xrtBufferAppend(sql2, (xbytesview){(cbytes)" AND accessType = ", strlen(" AND accessType = ")});
-			xrtBufferAppend(sql2, (xbytesview){(cbytes)accessType, strlen(accessType)});
-		}
-		if (sqlite3_prepare_v3(G_DB, (const char*)xrtBufferView(sql2).Data, xrtBufferView(sql2).Size,
-			0, &stmtCount, NULL) == SQLITE_OK) {
-			if (sqlite3_step(stmtCount) == SQLITE_ROW) count = sqlite3_column_int64(stmtCount, 0);
-			sqlite3_finalize(stmtCount);
-		}
-		xrtBufferDestroy(sql2);
-
-		NotifyReplyAdminTable(objResp, data, count);
-	}
+	xsReqQueryValue(objReq, "accessType", access, sizeof(access));
+	xsReqQueryValue(objReq, "filename", filename, sizeof(filename));
+	if (!strcmp(filename, "%%")) filename[0] = 0;
+	snprintf(source, sizeof(source), "attachment WHERE isDelete = 0%s%s%s%s",
+		*model ? " AND modelName = ?" : "", *ext ? " AND ext = ?" : "",
+		*access ? " AND accessType = ?" : "", *filename ? " AND filename LIKE ?" : "");
+	TableQuery query = {
+		"xid, filename, ext, mime, size, modelName, recordId, uploaderId, uploaderType, allowHotlink, "
+		"accessType, accessLevel, price, priceType, salesCount, downloadCount, createTime",
+		source, "createTime DESC, rowid", Attachment_FillRow, 0, {model, ext, access, filename}};
+	Table_Page(objReq, objResp, &query);
 }
 
 // 后台附件详情
@@ -296,7 +235,7 @@ void Request_Attachment_Get(XS_ServerObject objServer, XS_HostObject objHost, XS
 	ValueSetOwnedText(tblData, "createTime", TimeText(sqlite3_column_int64(stmt_attachment_get, 18), TIME_TEXT_DATETIME));
 	sqlite3_reset(stmt_attachment_get);
 
-	NotifyReplyAdminTable(objResp, tblData, 0);
+	Table_Reply(objResp, tblData, 0);
 }
 
 // 后台附件保存

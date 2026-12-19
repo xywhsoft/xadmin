@@ -24,22 +24,6 @@ static xvalue* NotifyParseIDArray(xvalue* form)
 	return ids;
 }
 
-static void NotifyReplyAdminTable(XS_ResponseObject objResp, xvalue* data, int64 count)
-{
-	xvalue* tbl = xrtValueObject();
-	size_t size = 0;
-	char* json;
-
-	ValueSetBool(tbl, "result", true);
-	ValueSetInt(tbl, "code", 0);
-	ValueSetInt(tbl, "count", count);
-	ValueSetOwn(tbl, "data", data);
-	json = xrtJsonStringify(tbl, false, &size);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, 0);
-	xrtFree(json);
-	xrtValueRelease(tbl);
-}
-
 // 站内信管理列表页
 void Request_View_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
@@ -79,7 +63,7 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 			search = param;
 
 		data = Notify_AdminList(page, limit, search, &count);
-		NotifyReplyAdminTable(objResp, data, count);
+		Table_Reply(objResp, data, count);
 		return;
 	}
 

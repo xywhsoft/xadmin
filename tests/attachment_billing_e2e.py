@@ -119,6 +119,19 @@ def main():
         income = sql(main_db, "SELECT sellerIncome FROM attachmentOrder WHERE attachmentXid='legacy'")[0][0]
         assert legacy() == [(buyer, 900), (seller, 200 + income)]
         assert sql(main_db, "SELECT salesCount FROM attachment WHERE xid='legacy'") == [(1,)]
+        seller_token = call('POST', '/api/v1/login', {'identifier': 'attachment_seller', 'password': PASSWORD})[0]['data']
+        seller_auth = {'Authorization': 'Bearer ' + seller_token['access_token']}
+        for path, owner, other, field in [('my', seller_auth, bearer, 'createTime'),
+                                          ('purchased', bearer, seller_auth, 'purchaseTime')]:
+            url = '/api/v1/attachment/' + path
+            page = call('GET', url, headers=owner)[0]
+            assert page['count'] == 1 and len(page['data']) == 1
+            row = page['data'][0]
+            assert row['xid'] == 'legacy' and row['price'] == 100 and field in row
+            assert row['url'] == '/attachment?xid=legacy'
+            assert call('GET', url, headers=other)[0]['count'] == 0
+            empty = call('GET', url + '?page=21474838&limit=100', headers=owner)[0]
+            assert empty['count'] == 1 and not empty['data']
         print('PASS legacy debit, seller payout, order and sales roll back together; duplicate purchase')
 
         manage('enable', 'billing')

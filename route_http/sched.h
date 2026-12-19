@@ -101,61 +101,6 @@ static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "cronExpr", Sched_SQLiteTextOrEmpty(stmt, 23));
 }
 
-/* 列和来源均为固定 SQL，前两个参数位留给可选筛选条件。 */
-static sqlite3_stmt* Sched_PageQuery(const char* columns, const char* source, int64 taskId, const char* filter)
-{
-	char sql[512];
-	sqlite3_stmt* stmt = NULL;
-	int n = snprintf(sql, sizeof(sql), "SELECT %s FROM %s%s", columns ? columns : "COUNT(*)", source,
-		columns ? " ORDER BY id DESC LIMIT ?3 OFFSET ?4" : "");
-	if (n < 0 || n >= (int)sizeof(sql) || sqlite3_prepare_v3(G_DB, sql, -1, 0, &stmt, NULL) != SQLITE_OK) return NULL;
-	if (taskId > 0) sqlite3_bind_int64(stmt, 1, taskId);
-	if (*filter) sqlite3_bind_text(stmt, taskId > 0 ? 2 : 1, filter, -1, SQLITE_STATIC);
-	return stmt;
-}
-
-static void Sched_Page(XS_RequestObject req, XS_ResponseObject resp, const char* columns, const char* source,
-	int64 taskId, const char* filter, void (*fill)(xvalue*, sqlite3_stmt*))
-{
-	char pageText[24] = {0}, limitText[24] = {0};
-	xsReqQueryValue(req, "page", pageText, sizeof(pageText));
-	xsReqQueryValue(req, "limit", limitText, sizeof(limitText));
-	int64 page = Util_ParseI64(pageText), limit = Util_ParseI64(limitText);
-	if (page < 1) page = 1;
-	if (limit < 1) limit = 20;
-	if (limit > 100) limit = 100;
-
-	/* 保留计数语句的读快照，先判断页码范围再乘，避免偏移溢出。 */
-	xvalue* data = xrtValueArray();
-	sqlite3_stmt* total = Sched_PageQuery(NULL, source, taskId, filter);
-	sqlite3_stmt* stmt = NULL;
-	if (!data || !total || sqlite3_step(total) != SQLITE_ROW) goto failed;
-	int64 count = sqlite3_column_int64(total, 0);
-	if (count && page - 1 <= (count - 1) / limit) {
-		stmt = Sched_PageQuery(columns, source, taskId, filter);
-		if (!stmt) goto failed;
-		sqlite3_bind_int64(stmt, 3, limit);
-		sqlite3_bind_int64(stmt, 4, (page - 1) * limit);
-		int rc;
-		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-			xvalue* row = xrtValueObject();
-			if (!row) goto failed;
-			fill(row, stmt);
-			if (!ValueArrayOwn(data, row)) goto failed;
-		}
-		if (rc != SQLITE_DONE) goto failed;
-		sqlite3_finalize(stmt);
-	}
-	sqlite3_finalize(total);
-	NotifyReplyAdminTable(resp, data, count);
-	return;
-failed:
-	sqlite3_finalize(stmt);
-	sqlite3_finalize(total);
-	xrtValueRelease(data);
-	Sched_ReplyMessage(resp, false, xrtStrDup("计划任务分页查询失败"));
-}
-
 // 任务列表
 void Request_Sched_Tasks(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
@@ -166,12 +111,13 @@ void Request_Sched_Tasks(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		return;
 	}
 	xsReqQueryValue(objReq, "search", search, sizeof(search));
-	Sched_Page(objReq, objResp,
+	TableQuery query = {
 		"id, name, enabled, scheduleType, execType, shellType, overlapPolicy, misfirePolicy, timeoutSec, "
 		"nextRunAt, lastRunAt, lastFinishAt, runningCount, pendingRun, retryCount, retryState, lastStatus, "
 		"lastMessage, lastExitCode, onceAt, startAt, intervalValue, intervalUnit, cronExpr, systemKey",
 		*search ? "sched_task WHERE isDelete = 0 AND name LIKE ?" : "sched_task WHERE isDelete = 0",
-		0, search, Sched_FillTaskRow);
+		"id DESC", Sched_FillTaskRow, 0, {search}};
+	Table_Page(objReq, objResp, &query);
 }
 
 // 任务详情
@@ -511,9 +457,10 @@ void Request_Sched_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		source = *status ? "sched_run_log WHERE taskId = ? AND status = ?" : "sched_run_log WHERE taskId = ?";
 	else
 		source = *status ? "sched_run_log WHERE status = ?" : "sched_run_log";
-	Sched_Page(objReq, objResp,
+	TableQuery query = {
 		"id, taskId, taskName, triggerSource, startTime, finishTime, durationMs, status, exitCode, message",
-		source, taskId, status, Sched_FillLogRow);
+		source, "id DESC", Sched_FillLogRow, taskId, {status}};
+	Table_Page(objReq, objResp, &query);
 }
 
 // 日志清空

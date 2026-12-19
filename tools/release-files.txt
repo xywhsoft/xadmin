@@ -568,6 +568,7 @@ route_http/option_tool.h
 route_http/plugin.h
 route_http/sched.h
 route_http/standalone_page.h
+route_http/table.h
 route_http/tool_reload.h
 route_http/trace.h
 site/404.html

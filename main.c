@@ -89,6 +89,7 @@ static enum XAdminStartupPhase G_StartupPhase;
 #include "route_http/api.h"
 #include "src/api/v1/identity_admin.c"
 #include "src/api/v1/security_questions.c"
+#include "route_http/table.h"
 #include "route_http/notify.h"
 #include "route_http/attachment.h"
 #include "route_http/attachment_api.h"

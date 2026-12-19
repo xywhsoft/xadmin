@@ -328,6 +328,13 @@ void Attachment_Init(void)
 	xrtDirCreateAll(AttachmentPath);
 	Attachment_LoadHotlinkWhitelist();
 
+	/* 按时间浏览有效附件。上传者索引同时用于上传前的配额检查。 */
+	if (sqlite3_exec(G_DB,
+		"CREATE INDEX IF NOT EXISTS idx_attachment_recent ON attachment(createTime DESC, accessType) WHERE isDelete=0;"
+		"CREATE INDEX IF NOT EXISTS idx_attachment_uploader ON attachment(uploaderId, uploaderType, isDelete, createTime DESC);"
+		"CREATE INDEX IF NOT EXISTS idx_attachment_order_member ON attachmentOrder(memberId);",
+		NULL, NULL, NULL) != SQLITE_OK) printf("[attachment] could not prepare list indexes\n");
+
 	sqlite3_prepare_v3(G_DB,
 		"INSERT INTO attachment (xid, filename, ext, mime, size, path, modelName, recordId, "
 		"uploaderId, uploaderType, allowHotlink, accessType, accessLevel, price, priceType, createTime) "

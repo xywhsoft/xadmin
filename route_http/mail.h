@@ -24,7 +24,7 @@ void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 			taskId = Util_ParseI64(param);
 
 		data = Mail_AdminList(page, limit, search, taskId, &count);
-		NotifyReplyAdminTable(objResp, data, count);
+		Table_Reply(objResp, data, count);
 		return;
 	}
 
