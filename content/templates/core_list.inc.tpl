@@ -168,6 +168,7 @@ CONTENT_LIST_HANDLER(Content_AdminDrafts, CONTENT_LIST_DRAFTS)
 static void Content_IndexPage(XS_ServerObject server, XS_HostObject host, XS_RequestObject req,
 	XS_ResponseObject resp, xvalue* session)
 {
+#if CONTENT_DETAIL_PAGE_ENABLED
 	if (Core_QueryInteger(req, "id", 0) > 0) {
 		Content_DetailPage(server, host, req, resp, session);
 		return;
@@ -179,6 +180,7 @@ static void Content_IndexPage(XS_ServerObject server, XS_HostObject host, XS_Req
 		Content_RenderDetailKey(key, req, resp, session);
 		return;
 	}
+#endif
 #endif
 	(void)server; (void)host;
 	int status;

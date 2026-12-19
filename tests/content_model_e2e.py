@@ -43,6 +43,14 @@ def main():
         assert sql('SELECT current_revision FROM content_model') == [(1,)]
         assert call('content/save', dict(spec=changed, expectedRevision=1))['revision'] == 2
         assert call('content/generate', dict(xid=xid, expectedRevision=2))['revision'] == 2
+        switches = dict(spec, pages=dict(admin=False, public=False, detail=False, defaultSort='create_desc'))
+        call('content/save', switches)
+        call('content/generate', {'xid': xid})
+        assert '#define CONTENT_SORT 3' in (site / 'plugin' / xid / 'generated/model.inc').read_text('utf8')
+        call('plugin/enable', dict(name=xid))
+        for path in ('/plugin/' + xid, '/plugin/' + xid + '/detail?id=1', '/admin/view/plugin/' + xid):
+            assert request(port, 'GET', path, cookie=cookie)[0] == 404, path
+        assert request(port, 'GET', '/api/plugin/' + xid + '/list')[0] == 200
         sql("CREATE TRIGGER reject_cleanup BEFORE DELETE ON content_model_pack BEGIN SELECT RAISE(ABORT,'fixture'); END")
         call('content/delete', {'xid': xid}, False)
         assert sql('SELECT status FROM content_model') == [('active',)]

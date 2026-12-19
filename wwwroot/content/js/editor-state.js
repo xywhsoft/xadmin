@@ -77,11 +77,12 @@ function buildSpec() {
 		var packId = normalizeCapabilityKey(key);
 		if (used[packId]) return null;
 		used[packId] = true;
-		return {key:packId, enabled:true, config:contentState.capabilityConfig[packId] || contentState.capabilityConfig[key] || {}, mount:{}};
+		var old = (contentState.baseSpec && contentState.baseSpec.capabilities || []).find(function(c) { return normalizeCapabilityKey(c.key) === packId; });
+		return Object.assign({mount:{}}, old, {key:packId, enabled:true, config:contentState.capabilityConfig[packId] || contentState.capabilityConfig[key] || {}});
 	}).filter(function(item) {
 		return !!item;
 	});
-	return {
+	return Object.assign({}, contentState.baseSpec, {
 		xid: data.xid,
 		name: data.name || data.xid,
 		title: data.title,
@@ -96,7 +97,7 @@ function buildSpec() {
 		pages: contentState.pages,
 		policies: contentState.policies,
 		capabilities: capabilities
-	};
+	});
 }
 
 function updateImpact() {

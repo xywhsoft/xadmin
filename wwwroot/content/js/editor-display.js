@@ -21,7 +21,7 @@ function setTab(tab) {
 	$('side_default').classList.toggle('hidden', ['overview','fields','capabilities'].indexOf(tab) >= 0);
 	$('field_new').classList.toggle('hidden', tab !== 'fields');
 	$('side_title').innerText = tabTitles[tab] || tab;
-	if (tab === 'advanced') $('advanced_spec').value = JSON.stringify(buildSpec(), null, 2);
+	if (tab === 'advanced' && $('advanced_spec').readOnly) resetSpec();
 	if (tab === 'generate') updateGeneratePanel();
 }
 
@@ -48,7 +48,7 @@ function writePageControls(pages) {
 	$('page_detail').checked = pages.detail !== false;
 	$('page_list_columns').value = pages.listColumns || '';
 	$('page_detail_fields').value = pages.detailFields || '';
-	$('page_default_sort').value = pages.defaultSort || 'id_desc';
+	$('page_default_sort').value = ({create_desc:'create_time_desc',update_desc:'update_time_desc'})[pages.defaultSort] || pages.defaultSort || 'id_desc';
 	$('page_page_size').value = pages.pageSize || 20;
 	$('page_max_scan_rows').value = pages.maxScanRows || 5000;
 	$('page_display_groups').value = stringifyGroupLines(pages.displayGroups);
@@ -75,17 +75,18 @@ function stringifyGroupLines(groups) {
 }
 
 function readPolicyControls() {
-	contentState.policies = {
+	contentState.policies = Object.assign({}, contentState.policies, {
 		softDelete: $('policy_soft_delete').checked,
 		auditTime: $('policy_audit_time').checked,
 		statusFlow: $('policy_status_flow').checked,
 		createRole: $('policy_create_role').value,
 		manageRole: $('policy_manage_role').value
-	};
+	});
 }
 
 function writePolicyControls(policies) {
 	policies = policies || {};
+	contentState.policies = Object.assign({}, policies);
 	$('policy_soft_delete').checked = policies.softDelete !== false;
 	$('policy_audit_time').checked = policies.auditTime !== false;
 	$('policy_status_flow').checked = !!policies.statusFlow;
@@ -124,6 +125,7 @@ function fillForm(spec) {
 	if (spec.specJson) {
 		try {
 			var parsed = JSON.parse(spec.specJson);
+			contentState.baseSpec = cloneSpec(parsed);
 			form.elements.pluginTitle.value = parsed.pluginTitle || spec.pluginTitle || '';
 			form.elements.menuTitle.value = parsed.menuTitle || spec.menuTitle || '';
 			contentState.fields = parsed.fields || [];
@@ -141,7 +143,7 @@ function fillForm(spec) {
 	$('content_title').innerText = spec.title || '新建模型';
 	$('content_meta').innerText = '修订 ' + (spec.currentRevision || 0) + ' / 已应用 ' + (spec.appliedRevision || 0);
 	$('content_state').innerText = '目标插件：' + (spec.generatedPluginXid || spec.xid || '-');
-	renderFields();
+	selectField(0);
 	renderCapabilities();
 	if (layuiForm) layuiForm.render();
 }
@@ -162,3 +164,30 @@ function loadModel() {
 		}
 	});
 }
+
+function resetSpec() {
+	$('advanced_spec').value = JSON.stringify(buildSpec(), null, 2);
+	$('advanced_spec').readOnly = true;
+	$('spec_apply').disabled = true;
+	$('spec_unlock').disabled = false;
+}
+
+$('spec_reset').onclick = resetSpec;
+$('spec_unlock').onclick = function() {
+	$('advanced_spec').readOnly = false;
+	$('spec_apply').disabled = false;
+	$('spec_unlock').disabled = true;
+};
+$('spec_apply').onclick = async function() {
+	var spec;
+	try { spec = JSON.parse($('advanced_spec').value); }
+	catch (err) { alert('JSON 格式错误，' + err.message); return; }
+	var ret = await ContentApi.preflight(spec);
+	if (!ret.result || !ret.data || ret.data.status !== 'ok') {
+		alert(ret.data ? ret.data.items.filter(function(i) { return i.level === 'error'; }).map(function(i) { return i.message; }).join('\n') : ret.message);
+		return;
+	}
+	applyModelTemplate(spec, spec.title);
+	resetSpec();
+	$('content_state').innerText = '模型 JSON 已应用到表单，尚未保存';
+};

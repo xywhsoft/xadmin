@@ -74,7 +74,7 @@ function articleTemplateSpec() {
 }
 
 function cloneSpec(value) {
-	return JSON.parse(JSON.stringify(value));
+	return value == null ? {} : JSON.parse(JSON.stringify(value));
 }
 
 function setModelFormValue(form, name, value) {
@@ -94,6 +94,7 @@ function applyModelTemplate(spec, title) {
 	setModelFormValue(form, 'description', spec.description);
 	setModelFormValue(form, 'note', spec.note);
 
+	contentState.baseSpec = cloneSpec(spec);
 	contentState.fields = cloneSpec(spec.fields);
 	contentState.enabledCapabilities = {};
 	contentState.capabilityConfig = {};
@@ -108,7 +109,7 @@ function applyModelTemplate(spec, title) {
 	updateImpact();
 
 	$('content_title').innerText = spec.title;
-	$('content_meta').innerText = '修订 0 / 已应用 0';
+	$('content_meta').innerText = contentState.xid === spec.xid ? '基于修订 ' + contentState.revision + ' 修改' : '新模型，尚未保存';
 	$('content_state').innerText = '已载入' + title + '方案';
 	if (layuiForm) layuiForm.render();
 	if (window.layer && layer.msg) layer.msg('已载入' + title + '方案');

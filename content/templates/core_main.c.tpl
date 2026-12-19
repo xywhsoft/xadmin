@@ -88,8 +88,12 @@ static const XAdminRouteDecl CONTENT_ROUTES[] = {
 	CONTENT_ROUTE(CONTENT_PUBLIC_API "/contracts", Content_PublicContracts),
 	CONTENT_ROUTE(CONTENT_PUBLIC_API "/list", Content_PublicList),
 	CONTENT_ROUTE(CONTENT_PUBLIC_API "/detail", Content_PublicDetail),
+#if CONTENT_INDEX_PAGE
 	CONTENT_ROUTE("/plugin/" CONTENT_XID, Content_IndexPage),
+#endif
+#if CONTENT_DETAIL_PAGE_ENABLED
 	CONTENT_ROUTE("/plugin/" CONTENT_XID "/detail", Content_DetailPage),
+#endif
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/list", Content_AdminList),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/drafts", Content_AdminDrafts),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/contracts", Content_Contracts),
@@ -102,17 +106,21 @@ static const XAdminRouteDecl CONTENT_ROUTES[] = {
 #if CONTENT_PACK_COMPLETED_TASKS
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/task/list", Content_TaskList),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/task/detail", Content_TaskDetail),
+#if CONTENT_ADMIN_PAGES
 	CONTENT_RESTRICTED(CONTENT_ADMIN_VIEW "/tasks", Content_TasksPage),
+#endif
 #endif
 #if CONTENT_PACK_TASK_MUTATIONS
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/task/create", Content_TaskCreate),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/task/cancel", Content_TaskCancel),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/task/retry", Content_TaskRetry),
 #endif
+#if CONTENT_ADMIN_PAGES
 	CONTENT_RESTRICTED(CONTENT_ADMIN_VIEW, Content_Admin),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_VIEW "/articles", Content_Admin),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_VIEW "/drafts", Content_Drafts),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_VIEW "/editor", Content_Editor),
+#endif
 {{CORE_ROUTES}}
 };
 {{CORE_PACK_NAMED_ROUTES}}
@@ -168,6 +176,7 @@ static bool Content_Register(XAdminPluginHandle handle)
 #if CONTENT_PACK_NAMED_ROUTES
 	if (!Content_RegisterNamedRoutes(handle)) return false;
 #endif
+#if CONTENT_ADMIN_PAGES
 	XAdminMenuDecl root = {0};
 	root.key = CONTENT_XID ".root";
 	root.title = CONTENT_MENU_TITLE;
@@ -199,6 +208,7 @@ static bool Content_Register(XAdminPluginHandle handle)
 	menu.href = CONTENT_ADMIN_VIEW "/tasks";
 	menu.sort = 40;
 	if (XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0) return false;
+#endif
 #endif
 	return true;
 }

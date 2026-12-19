@@ -319,8 +319,8 @@
 									<select id="page_default_sort">
 										<option value="id_desc">ID 倒序</option>
 										<option value="id_asc">ID 正序</option>
-										<option value="update_desc">更新倒序</option>
-										<option value="create_desc">创建倒序</option>
+										<option value="update_time_desc">更新倒序</option>
+										<option value="create_time_desc">创建倒序</option>
 									</select>
 								</div>
 							</div>
@@ -378,7 +378,12 @@
 						<div class="status-box generate-wide"><div class="status-title">验收路径</div><div class="status-text" id="generate_acceptance">预检后展示已启用能力包的最小 API 和页面验收路径。</div></div>
 					</div>
 				</div>
-				<div id="tab_advanced" class="hidden"><div class="panel-title">高级</div><textarea id="advanced_spec" class="layui-textarea" style="min-height:260px;"></textarea></div>
+				<div id="tab_advanced" class="hidden"><div class="panel-title">模型 JSON</div>
+					<p>解锁后编辑，应用后同步到表单。保存修订后才会写入数据库。</p>
+					<button type="button" id="spec_unlock" class="layui-btn layui-btn-sm">解锁编辑</button>
+					<button type="button" id="spec_apply" class="layui-btn layui-btn-sm" disabled>校验并应用</button>
+					<button type="button" id="spec_reset" class="layui-btn layui-btn-primary layui-btn-sm">放弃 JSON 修改</button>
+					<textarea id="advanced_spec" readonly class="layui-textarea" style="min-height:260px;"></textarea></div>
 			</div>
 
 			<div class="panel">

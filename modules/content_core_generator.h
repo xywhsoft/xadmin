@@ -198,6 +198,8 @@ static int ContentCore_DefaultSort(const char* spec, bool* ascending)
 	static const char* keys[] = {"id", "title", "status", "create_time", "update_time"};
 	*ascending = false;
 	if (!spec || !*spec) return 4;
+	if (!strcmp(spec, "create_desc")) return 3;
+	if (!strcmp(spec, "update_desc")) return 4;
 	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
 		size_t length = strlen(keys[i]);
 		if (!strncmp(spec, keys[i], length) && (!strcmp(spec + length, "_asc") || !strcmp(spec + length, "_desc"))) {
@@ -548,6 +550,11 @@ static char* ContentCore_BuildModel(xvalue* spec, const char* plugin, const char
 		audit, soft, requireTitle, publish, hasStatus, (pageSize > 0 && pageSize <= 200) ? (int)pageSize : 20,
 		pageSize > 0 && pageSize <= 200, sort, publicSort, ascending, fieldCount, sortCount, filterCount != 0, categoryProvider,
 		Content_TextOr(sorts.Data, ""), Content_TextOr(sortsPublic.Data, ""), Content_TextOr(sortFields.Data, ""));
+	if (ok) ok = xrtStrBufAppendFormat(&output,
+		"#define CONTENT_ADMIN_PAGES %d\n#define CONTENT_INDEX_PAGE %d\n#define CONTENT_DETAIL_PAGE_ENABLED %d\n",
+		!ValueHas(pages, "admin") || ValueBool(pages, "admin"),
+		!ValueHas(pages, "public") || ValueBool(pages, "public"),
+		!ValueHas(pages, "detail") || ValueBool(pages, "detail"));
 	if (ok && filterCount) ok = xrtStrBufAppendFormat(&output,
 		"static bool Content_BindFilters(sqlite3_stmt* stmt, XS_RequestObject req, bool publicOnly)\n{\n"
 		"\t(void)publicOnly;\n\treturn\n%s\t\ttrue;\n}\n", bindFilters.Data);

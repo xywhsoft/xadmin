@@ -72,6 +72,7 @@ function runPreflightForSpec(spec) {
 }
 
 function editorSnapshot() {
+	if (!$('advanced_spec').readOnly) { alert('请先应用或放弃 JSON 修改'); return null; }
 	var fields = commitFieldForm();
 	if (!fields.ok) { alert(fields.message); return null; }
 	var spec = buildSpec();
