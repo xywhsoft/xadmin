@@ -54,6 +54,9 @@
       ['requiredApprovals', '所需通过次数'], ['requireDistinctApprovers', '要求不同审核人']],
     [Object.assign({}, data, data.scheduledDue, data.approvalConfig)]);
     const plan = data.workflowPlan;
+    for (const option of $('action').elements.action.options) {
+      option.disabled = !plan.transitions.some(t => t.action === option.value);
+    }
     $('plan').replaceChildren();
     if (plan.reviewStages?.length) {
       table($('plan'), [['stage', '审核顺序'], ['reviewer', '管理员 ID']],

@@ -51,6 +51,7 @@
     "routes": [
       {"scope": "public", "path": "/media/list", "handler": "Media_List"},
       {"scope": "public", "path": "/media/detail", "handler": "Media_Detail"},
+      {"scope": "admin", "path": "/media/health", "handler": "Media_Health", "permission": "media.view"},
       {"scope": "admin", "path": "/media/list", "handler": "Media_AdminList"},
       {"scope": "admin", "path": "/media/ref/list", "handler": "Media_RefList"},
       {"scope": "admin", "path": "/media/save", "handler": "Media_Save", "permission": "media.manage"},

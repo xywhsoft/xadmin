@@ -3,9 +3,9 @@
 #include "packs/content.audit-log/native/audit_log.h"
 #endif
 
-const char* const WorkflowActions[] = {"submit", "approve", "reject", "publish", "offline", "schedule", "scheduled-publish"};
+const char* const WorkflowActions[] = {"submit", "approve", "reject", "publish", "offline", "schedule", "transfer", "remind", "scheduled-publish"};
 const char* const WorkflowPermissions[] = {"workflow.submit", "workflow.review", "workflow.review", "workflow.publish",
-	"workflow.publish", "workflow.publish", "workflow.publish"};
+	"workflow.publish", "workflow.publish", "workflow.publish", "workflow.publish", "workflow.publish"};
 
 static const char* Workflow_Approve(WorkflowChange* change)
 {
@@ -32,7 +32,8 @@ static const char* Workflow_Approve(WorkflowChange* change)
  * cannot silently satisfy a different reviewer sequence. */
 static const char* Workflow_Ordered(WorkflowChange* change)
 {
-	if (!Workflow.options.stageCount) return NULL;
+	bool dispatch = change->action == WORKFLOW_TRANSFER || change->action == WORKFLOW_REMIND;
+	if (!Workflow.options.stageCount) return dispatch ? "ordered review required" : NULL;
 	switch (change->action) {
 	case WORKFLOW_SUBMIT:
 		if (!change->fromDraft && change->fromStatus == 1) return "already in review";
@@ -42,6 +43,8 @@ static const char* Workflow_Ordered(WorkflowChange* change)
 		return NULL;
 	case WORKFLOW_OFFLINE:
 		return NULL;
+	case WORKFLOW_TRANSFER:
+	case WORKFLOW_REMIND:
 	case WORKFLOW_APPROVE:
 	case WORKFLOW_REJECT:
 		break;
@@ -51,19 +54,41 @@ static const char* Workflow_Ordered(WorkflowChange* change)
 	if (change->fromDraft || change->fromStatus != 1) return "submit the draft first";
 	sqlite3_stmt* stmt = Workflow.sql[WORKFLOW_CHAIN];
 	int stage = -1;
+	int64 assigned = 0, previous[10] = {0};
 	int rc = SQLITE_ERROR;
 	if (Pack_BindInt(stmt, 1, change->id)) {
 		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 			const char* action = (const char*)sqlite3_column_text(stmt, 0);
+			if (stage >= 0 && action && (!strcmp(action, "transfer") || !strcmp(action, "remind"))) {
+				assigned = sqlite3_column_int64(stmt, 2);
+				continue;
+			}
 			if (stage + 1 >= Workflow.options.stageCount || !action || strcmp(action, stage < 0 ? "submit" : "approve") ||
-				(stage >= 0 && sqlite3_column_int64(stmt, 1) != Workflow.options.stages[stage]) ||
+				(stage >= 0 && sqlite3_column_int64(stmt, 1) != assigned) ||
 				sqlite3_column_int64(stmt, 2) != Workflow.options.stages[stage + 1]) break;
-			stage++;
+			if (stage >= 0) previous[stage] = assigned;
+			assigned = Workflow.options.stages[++stage];
 		}
 	}
 	Pack_Reset(stmt);
 	if (rc != SQLITE_DONE || stage < 0) return "review plan changed, return to draft and resubmit";
-	if (change->operatorId != Workflow.options.stages[stage] || !Content_ReviewerAvailable(change->operatorId)) return "only the assigned reviewer can act at this stage";
+	if (dispatch) {
+		if (change->action == WORKFLOW_REMIND) change->assigneeId = assigned;
+		else {
+			if (!change->reason || !*change->reason || change->assigneeId == assigned)
+				return "transfer requires a different reviewer and a reason";
+			for (int i = 0; i < Workflow.options.stageCount; i++) {
+				if ((i < stage && previous[i] == change->assigneeId) ||
+					(i > stage && Workflow.options.stages[i] == change->assigneeId))
+					return "reviewer already participates in this round";
+			}
+		}
+		if (!Content_ReviewerAvailable(change->assigneeId)) return "reviewer unavailable";
+		change->approvalPending = true;
+		change->approvalCount = stage;
+		return NULL;
+	}
+	if (change->operatorId != assigned || !Content_ReviewerAvailable(change->operatorId)) return "only the assigned reviewer can act at this stage";
 	change->assigneeId = change->action == WORKFLOW_APPROVE && stage + 1 < Workflow.options.stageCount ?
 		Workflow.options.stages[stage + 1] : 0;
 	if (change->assigneeId && !Content_ReviewerAvailable(change->assigneeId)) return "next reviewer unavailable";
@@ -80,6 +105,10 @@ static const char* Workflow_Transition(WorkflowChange* change)
 	change->toStatus = 0;
 	change->toDraft = false;
 	switch (change->action) {
+	case WORKFLOW_TRANSFER:
+	case WORKFLOW_REMIND:
+		change->toStatus = 1;
+		break;
 	case WORKFLOW_SUBMIT:
 		if (online) return "published content cannot be submitted again";
 		change->toStatus = review ? 1 : publicStatus;
@@ -160,6 +189,8 @@ const char* Workflow_Apply(ContentMutationBatch* batch, WorkflowChange* change)
 
 	const char* error = Workflow_Transition(change);
 	if (error) return error;
+	if (change->action == WORKFLOW_TRANSFER || change->action == WORKFLOW_REMIND)
+		return Workflow_Record(change) ? NULL : "could not record workflow assignment";
 	bool scheduled = change->action == WORKFLOW_SCHEDULE;
 	bool setField = scheduled && Workflow.scheduledState.statement;
 	ContentMutation mutation = {.kind = CONTENT_SAVE_ITEM, .origin = CONTENT_MUTATION_WORKFLOW, .id = change->id,

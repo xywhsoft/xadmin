@@ -113,6 +113,8 @@ def main():
         review = save('review only needle', category=category, status=1)
         other = save('needle context another category', category=other_category)
         api('POST', admin + '/access/rule/save', {'contentId': private, 'accessMode': 'private', 'status': 1})
+        suggestions = api('GET', public + f'/search/suggest?q=needle&categoryId={category}', who=None)['data']
+        assert {r['id'] for r in suggestions} == {a, b} and all(set(r) == {'id', 'title'} for r in suggestions), suggestions
         actual = query('NEEDLE', categoryId=category, limit=1)
         assert actual['count'] == 2 and actual['pageSize'] == 1 and actual['categoryFilter'] and ids(actual) == [a], actual
         assert ids(query('needle', categoryId=category, limit=1, page=2)) == [b]

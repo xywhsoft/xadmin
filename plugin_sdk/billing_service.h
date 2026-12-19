@@ -91,5 +91,6 @@ typedef struct XBillingPurchaseService {
     int (*buy)(int64_t member,const char* asset,const char* operation,int64_t amount,XBillingPurchase* out);
     /* Optional tail. Visitor borrows asset text for one call under the host lock. */
     int (*scan)(int64_t member,const char* prefix,int (*visit)(void*,const char*),void* context);
+    xvalue* (*history)(int64_t member,const char* prefix,int offset,int limit); /* owned */
 } XBillingPurchaseService;
 #endif

@@ -135,3 +135,42 @@ void Media_Batch(XS_ServerObject server, XS_HostObject host, XS_RequestObject re
 	xrtValueRelease(body);
 	Pack_Reply(resp, 200, reply, !failure, failure ? failure : "batch finished");
 }
+
+/* Inspect references without deleting assets. An unreferenced public file may
+ * still be used by an external site or by an older HTML body. */
+void Media_Health(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)session;
+	if (!Pack_Method(req, resp, XHTTP_METHOD_GET)) return;
+	sqlite3_stmt* s = NULL;
+	xvalue* out = ValueObject(), *items = ValueArray();
+	bool ok = out && items && sqlite3_prepare_v2(Media.db,
+		"WITH active AS (SELECT * FROM content_media WHERE delete_time=0), "
+		"unused AS (SELECT m.id,m.title,m.size FROM active m WHERE NOT EXISTS (SELECT 1 FROM content_media_ref r "
+		"JOIN content_item c ON c.id=r.content_id AND c.delete_time=0 WHERE r.media_id=m.id)), "
+		"copies AS (SELECT count(*)-1 n FROM active WHERE attachment_xid<>'' OR url<>'' "
+		"GROUP BY CASE WHEN attachment_xid<>'' THEN 'a:'||attachment_xid ELSE 'u:'||url END HAVING count(*)>1) "
+		"SELECT (SELECT count(*) FROM active),(SELECT count(*) FROM unused),(SELECT coalesce(sum(size),0) FROM unused),"
+		"(SELECT coalesce(sum(n),0) FROM copies),(SELECT count(*) FROM content_media_ref r WHERE NOT EXISTS "
+		"(SELECT 1 FROM content_media m WHERE m.id=r.media_id AND m.delete_time=0)),u.id,u.title,u.size "
+		"FROM (SELECT 1) LEFT JOIN unused u ON 1 ORDER BY u.id DESC LIMIT 50", -1, &s, NULL) == SQLITE_OK;
+	int rc = SQLITE_ERROR;
+	bool first = true;
+	while (ok && (rc = sqlite3_step(s)) == SQLITE_ROW) {
+		if (first) {
+			const char* keys[] = {"total","unreferenced","unreferencedBytes","duplicateSources","brokenMediaRefs"};
+			for (int i = 0; ok && i < 5; i++) ok = ValueSetInt(out, keys[i], sqlite3_column_int64(s, i));
+			first = false;
+		}
+		if (sqlite3_column_type(s, 5) == SQLITE_NULL) continue;
+		xvalue* item = ValueObject();
+		ok = ok && item && ValueSetInt(item, "id", sqlite3_column_int64(s, 5)) &&
+			ValueSetText(item, "title", (const char*)sqlite3_column_text(s, 6)) &&
+			ValueSetInt(item, "size", sqlite3_column_int64(s, 7)) && ValueArrayRef(items, item);
+		xrtValueRelease(item);
+	}
+	sqlite3_finalize(s);
+	ok = ok && !first && rc == SQLITE_DONE && ValueSetRef(out, "data", items);
+	xrtValueRelease(items);
+	Pack_Reply(resp, ok ? 200 : 500, out, ok, ok ? NULL : "media health query failed");
+}

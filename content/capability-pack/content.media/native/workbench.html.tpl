@@ -1,5 +1,6 @@
 <section data-media-workbench data-xid="{{PLUGIN_XID}}">
   <h2>媒体资源</h2>
+  <button type="button" data-health>检查媒体引用与重复来源</button>
   <p role="status"></p>
   <form data-asset>
     <input type="hidden" name="id">

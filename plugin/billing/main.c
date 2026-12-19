@@ -34,7 +34,7 @@ static xvalue* Billing_Changes(const char* service,int64_t after,int limit)
 }
 static XBillingService G_Service={sizeof(XBillingService),1,Billing_ServiceAccount,Billing_Entitlement,Billing_Reserve,Billing_Finalize,Billing_Lookup,Billing_AdjustCash,Billing_Refund,Billing_Transactions,Billing_ServiceMaintain,Billing_Changes};
 static XBillingCashService G_CashService={sizeof(XBillingCashService),1,Billing_CashPay,Billing_CashLookup};
-static XBillingPurchaseService G_PurchaseService={sizeof(XBillingPurchaseService),1,Billing_Owned,Billing_Buy,Billing_ScanAssets};
+static XBillingPurchaseService G_PurchaseService={sizeof(XBillingPurchaseService),1,Billing_Owned,Billing_Buy,Billing_ScanAssets,Billing_AssetHistory};
 static int Billing_Start(XAdminPluginHandle handle)
 {
     G_Handle=handle;if(!G_Host || !G_Host->main_db || !G_Host->plugin_private_db_path)return -1;

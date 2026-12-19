@@ -429,7 +429,7 @@ static void Access_LoadOwned(AccessReader* reader)
 	if (XAdmin_AcquireService(NULL, XADMIN_BILLING_PURCHASE_SERVICE, 1, &lease, &table)) return;
 	const XBillingPurchaseService* service = table;
 	reader->fallback = true;
-	if (service && service->size >= sizeof(*service) && service->version == 1 && service->scan) {
+	if (service && service->size >= offsetof(XBillingPurchaseService, history) && service->version == 1 && service->scan) {
 		char prefix[48];
 		snprintf(prefix, sizeof(prefix), "read.%s.", AccessStore);
 		reader->owned = xrtValueIntMap();
@@ -485,4 +485,30 @@ void Access_Purchase(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 	bool ok = result && ValueSetText(result, "requestId", receipt.request_id) && ValueSetInt(result, "chargedMicros", receipt.charged) &&
 		ValueSetBool(result, "allowed", true);
 	Access_Reply(resp, ok ? 200 : 500, result, ok ? NULL : "retry with the same operationId");
+}
+
+void Access_Orders(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host;
+	if (!Access_Method(req, resp, XHTTP_METHOD_GET)) return;
+	int64 member = ValueInt(session, "id");
+	if (member <= 0) return Access_Reply(resp, 401, NULL, "member login required");
+	char input[20] = {0}, prefix[48];
+	int64_t page = 1;
+	int n = xsReqQueryValue(req, "page", input, sizeof(input));
+	if (n > 0 && (n >= sizeof(input) || !XP_Positive(input, &page) || page > 1000000))
+		return Access_Reply(resp, 400, NULL, "invalid page");
+	XAdminServiceLease lease = NULL;
+	const void* table = NULL;
+	if (XAdmin_AcquireService(NULL, XADMIN_BILLING_PURCHASE_SERVICE, 1, &lease, &table))
+		return Access_Reply(resp, 503, NULL, "billing unavailable");
+	const XBillingPurchaseService* service = table;
+	snprintf(prefix, sizeof(prefix), "read.%s.", AccessStore);
+	xvalue* rows = service && service->size >= sizeof(*service) && service->version == 1 && service->history ?
+		service->history(member, prefix, (int)(page - 1) * 20, 20) : NULL;
+	XAdmin_ReleaseService(lease);
+	xvalue* reply = ValueObject();
+	bool ok = rows && reply && ValueSetRef(reply, "data", rows) && ValueSetInt(reply, "page", page);
+	xrtValueRelease(rows);
+	Access_Reply(resp, ok ? 200 : 503, reply, ok ? NULL : "order history unavailable");
 }

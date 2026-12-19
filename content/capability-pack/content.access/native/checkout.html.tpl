@@ -15,9 +15,40 @@ button:disabled{opacity:.55}nav{margin-top:2rem}
 <button id="purchase" type="button" hidden>确认购买</button>
 <a id="read" hidden>阅读内容</a>
 <nav><a href="/account" target="_blank" rel="noopener">登录会员</a> · <a href="/account/billing">查看余额和账单</a></nav>
+<details id="orders"><summary>我的购阅记录</summary>
+<div id="receipts" aria-live="polite"></div><button type="button" id="more" hidden>加载更多</button></details>
 </main>
 <script>
 (async () => {
+  let orderPage = 0;
+  const orders = document.getElementById('orders'), rows = document.getElementById('receipts'), more = document.getElementById('more');
+  async function loadOrders() {
+    more.disabled = true;
+    try {
+      const result = await (await fetch('orders?page=' + (orderPage + 1), {cache:'no-store'})).json();
+      if (!result.result) throw Error();
+      if (!orderPage) rows.replaceChildren();
+      for (const item of result.data) {
+        const p = document.createElement('p');
+        p.textContent = new Date(item.purchasedAt * 1000).toLocaleString() + ' · 内容 ' + item.asset +
+          ' · ¥' + (item.chargedMicros / 1000000).toFixed(2) + (item.state === 'refunded' ? ' 已退款' : ' 已支付') +
+          ' · 订单 ' + item.requestId;
+        if (item.state === 'settled') {
+          const link = document.createElement('a');
+          link.textContent = ' 阅读';
+          link.href = '/plugin/{{PLUGIN_XID}}/detail?id=' + encodeURIComponent(item.asset);
+          p.append(link);
+        }
+        rows.append(p);
+      }
+      if (!orderPage && !result.data.length) rows.textContent = '暂无订单';
+      more.hidden = result.data.length < 20;
+      orderPage++;
+    } catch { rows.textContent = '请登录后重新查询'; orderPage = 0; }
+    finally { more.disabled = false; }
+  }
+  orders.ontoggle = () => { if (orders.open) { orderPage = 0; loadOrders(); } };
+  more.onclick = loadOrders;
   const contentId = Number(new URLSearchParams(location.search).get('contentId'));
   const message = document.getElementById('message'), buy = document.getElementById('purchase');
   const read = document.getElementById('read');
@@ -28,6 +59,7 @@ button:disabled{opacity:.55}nav{margin-top:2rem}
     message.textContent = '已获得阅读权限';
     read.href = '/plugin/{{PLUGIN_XID}}/detail?id=' + contentId;
     read.hidden = false;
+    if (orders.open) { orderPage = 0; loadOrders(); }
   }
   let price;
   try {

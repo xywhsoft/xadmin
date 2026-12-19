@@ -163,6 +163,7 @@ content/capability-pack/content.search/effects.json
 content/capability-pack/content.search/instance.xform.json
 content/capability-pack/content.search/native/postings.sql
 content/capability-pack/content.search/native/search.h
+content/capability-pack/content.search/native/suggest.html.tpl
 content/capability-pack/content.search/native/search_admin.c
 content/capability-pack/content.search/native/search_index.c
 content/capability-pack/content.search/native/search_internal.h

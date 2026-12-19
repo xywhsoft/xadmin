@@ -138,3 +138,18 @@ static int Billing_ScanAssets(int64_t member,const char* prefix,int (*visit)(voi
     sqlite3_finalize(s);
     return rc==SQLITE_DONE?XBILL_OK:XBILL_UNAVAILABLE;
 }
+
+static xvalue* Billing_AssetHistory(int64_t member,const char* prefix,int offset,int limit)
+{
+    if(member<=0 || !XP_Id(prefix,96) || offset<0 || limit<1 || limit>100)return NULL;
+    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT request_id AS requestId,substr(model,length(?2)+1) AS asset,"
+        "charged AS chargedMicros,state,created_at AS purchasedAt FROM reservation WHERE member_id=?1 "
+        "AND service='asset.purchase' AND model>=?2 AND model<?2||char(1114111) "
+        "ORDER BY created_at DESC,rowid DESC LIMIT ?3 OFFSET ?4");
+    if(!s)return NULL;
+    sqlite3_bind_int64(s,1,member);
+    XP_Bind(s,2,prefix);
+    sqlite3_bind_int(s,3,limit);
+    sqlite3_bind_int(s,4,offset);
+    return XP_Rows(s);
+}

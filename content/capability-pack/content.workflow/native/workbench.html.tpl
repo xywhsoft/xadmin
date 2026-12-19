@@ -15,6 +15,7 @@
         <label>内容 ID <input name="id" type="number" min="1" required></label>
         <label>动作 <select name="action">
           <option value="submit">提交</option><option value="approve">通过</option><option value="reject">驳回</option>
+          <option value="transfer">转交（需原因）</option><option value="remind">催办</option>
           <option value="publish">发布</option><option value="offline">下线</option><option value="schedule">定时发布</option>
         </select></label>
         <label>指派对象 ID <input name="assigneeId" type="number" min="1"></label>

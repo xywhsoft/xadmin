@@ -263,6 +263,16 @@ def main():
         action(ordered, 'approve', ok=False)
         api('POST', admin + '/save', {'id': ordered, 'data': {'headline': 'Changed', 'status': 2}}, ok=False)
         assert state(ordered) == (1, 0)
+        assert action(ordered, 'remind')['assigneeId'] == ids[1]
+        action(ordered, 'transfer', assigneeId=ids[0], reason='duplicate', ok=False)
+        action(ordered, 'transfer', assigneeId=999999, reason='missing', ok=False)
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
+            substitute = db.execute("INSERT INTO user(user,salt,pwd,role,authLevel,createTime,updateTime,isDelete) "
+                "SELECT user||'_sub',salt,pwd,role,authLevel,createTime,updateTime,0 FROM user WHERE id=?", (ids[1],)).lastrowid
+        moved = action(ordered, 'transfer', assigneeId=substitute, reason='leave')
+        assert moved['approvalCount'] == 1 and moved['approvalPending'] and state(ordered) == (1, 0)
+        action(ordered, 'approve', who=reviewer, ok=False)
+        assert action(ordered, 'transfer', assigneeId=ids[1], reason='back')['assigneeId'] == ids[1]
         assert action(ordered, 'approve', who=reviewer)['status'] == 2
         assert state(ordered) == (2, 0)
 

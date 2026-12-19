@@ -81,7 +81,7 @@ typedef struct SearchRequest {
 	xvalue* results;
 	int64 category, offset, count;
 	int limit;
-	bool admin;
+	bool admin, suggest;
 } SearchRequest;
 
 static bool Search_Bind(const SearchPrepared* prepared, const SearchRequest* request)
@@ -100,6 +100,14 @@ static bool Search_Bind(const SearchPrepared* prepared, const SearchRequest* req
 
 static bool Search_AppendResult(sqlite3_stmt* stmt, const SearchRequest* request, int extra)
 {
+	if (request->suggest) {
+		xvalue* suggestion = ValueObject();
+		bool ok = suggestion && ValueSetInt(suggestion, "id", sqlite3_column_int64(stmt, 0)) &&
+			ValueSetText(suggestion, "title", (const char*)sqlite3_column_text(stmt, 1)) &&
+			ValueArrayRef(request->results, suggestion);
+		xrtValueRelease(suggestion);
+		return ok;
+	}
 	xvalue* item = request->admin ? Content_ReadAdminItem(stmt) : Content_ReadPublicItem(stmt);
 	if (!item) return false;
 	const char* fields[4];
@@ -162,7 +170,7 @@ static bool Search_QueryReply(xvalue* result, const SearchRequest* request, int 
 		ValueSetBool(result, "categoryFilter", request->category > 0) && ValueSetBool(result, "cjkLooseLike", request->terms->cjk);
 }
 
-static void Search_Query(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, bool admin)
+static void Search_Query(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, bool admin, bool suggest)
 {
 	if (!Pack_Method(req, resp, XHTTP_METHOD_GET)) return;
 	char input[SEARCH_QUERY_CAPACITY + 1];
@@ -172,10 +180,12 @@ static void Search_Query(XS_RequestObject req, XS_ResponseObject resp, xvalue* s
 		Pack_Reply(resp, 200, NULL, false, "search query is too long or invalid");
 		return;
 	}
+	if (suggest && !terms.termCount) { Pack_Reply(resp, 400, NULL, false, "query required"); return; }
 	if (!terms.termCount) { Content_ReplyStandardList(req, resp, session, admin); return; }
 	int page = Pack_Limit(Pack_Query(req, "page", 1), 1, INT32_MAX);
 	int limit = Pack_Limit(Pack_Query(req, "limit", 20), 20, Search.maxResults);
 	if (limit > Search.maxResults) limit = Search.maxResults;
+	if (suggest) { page = 1; if (limit > 8) limit = 8; }
 	int64 category = 0;
 #ifdef XADMIN_CAP_CONTENT_CATEGORY
 	category = Pack_Query(req, "categoryId", 0);
@@ -186,8 +196,13 @@ static void Search_Query(XS_RequestObject req, XS_ResponseObject resp, xvalue* s
 	xvalue* reply = ValueObject(), *results = ValueArray();
 	SearchRequest request = {.terms = &terms, .pair = &Search.reads[admin][terms.primaryGram >= 0],
 		.req = req, .session = session, .results = results, .category = category, .offset = ((int64)page - 1) * limit,
-		.limit = limit, .admin = admin};
-	bool ok = reply && results && (tooShort || Search_Execute(&request)) && Search_QueryReply(reply, &request, page, tooShort);
+		.limit = limit, .admin = admin, .suggest = suggest};
+	bool ok = reply && results;
+	if (suggest) {
+		SearchPrepared* list = &request.pair->list;
+		ok = ok && (tooShort || (Search_Bind(list, &request) &&
+			Content_RunPublicQuery(&list->query, req, session, Search_ReadResults, &request))) && ValueSetRef(reply, "data", results);
+	} else ok = ok && (tooShort || Search_Execute(&request)) && Search_QueryReply(reply, &request, page, tooShort);
 	xrtValueRelease(results);
 	if (!ok) { xrtValueRelease(reply); reply = NULL; }
 	Pack_Reply(resp, ok ? 200 : 500, reply, ok, ok ? NULL : "content search failed");
@@ -196,11 +211,17 @@ static void Search_Query(XS_RequestObject req, XS_ResponseObject resp, xvalue* s
 void Search_PublicQuery(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host;
-	Search_Query(req, resp, session, false);
+	Search_Query(req, resp, session, false, false);
 }
 
 void Search_AdminQuery(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host;
-	Search_Query(req, resp, session, true);
+	Search_Query(req, resp, session, true, false);
+}
+
+void Search_Suggest(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host;
+	Search_Query(req, resp, session, false, true);
 }

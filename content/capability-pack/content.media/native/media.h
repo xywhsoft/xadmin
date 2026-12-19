@@ -11,6 +11,7 @@ const char* Media_PrepareWrite(sqlite3* db, ContentMutation* change);
 const char* Media_AfterWrite(sqlite3* db, const ContentMutation* change);
 bool Media_ReadProjection(xvalue* item, sqlite3_stmt* row, int offset, bool admin);
 
+void Media_Health(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Media_List(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Media_Detail(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Media_AdminList(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);

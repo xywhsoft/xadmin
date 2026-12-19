@@ -33,7 +33,9 @@
     "start": "Search_Start",
     "stop": "Search_Stop",
     "afterWrite": "Search_AfterWrite",
+    "index": {"body": "native/suggest.html.tpl"},
     "routes": [
+      {"scope": "public", "path": "/search/suggest", "handler": "Search_Suggest"},
       {"scope": "public", "path": "/search/query", "handler": "Search_PublicQuery"},
       {"scope": "admin", "path": "/search/query", "handler": "Search_AdminQuery"},
       {"scope": "admin", "path": "/search/rebuild", "handler": "Search_Rebuild"},

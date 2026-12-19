@@ -115,6 +115,8 @@ const url = 'http://127.0.0.1:' + port;
         await page.goto(url + '/api/plugin/' + xid + '/access/checkout?contentId=' + paidId);
         await page.click('#purchase');
         await page.waitForSelector('#read:visible').catch(async e => {console.error(await page.innerText('#message')); throw e;});
+        await page.click('#orders summary');
+        await page.waitForFunction(() => document.querySelector('#receipts').innerText.includes('已支付'));
         await page.click('#read');
         assert.match(await page.innerText('h1'), /Paid article/);
         await page.goto(url + '/plugin/site.blog');

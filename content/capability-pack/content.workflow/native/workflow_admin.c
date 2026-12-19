@@ -145,10 +145,10 @@ static bool Workflow_BuildPlan(xvalue* stats)
 		{"draft", "author", 0, true}, {"review", "assignee", 1, false}, {"approved", "publisher", -1, false},
 		{"scheduled", "publisher", 0, true}, {"offline", "publisher", 0, false}
 	};
-	const char* from[] = {"draft", "review", "review", "review", "approved", "draft|review", "scheduled"};
+	const char* from[] = {"draft", "review", "review", "review", "approved", "draft|review", "review", "review", "scheduled"};
 	const char* to[] = {Content_PublicStatus() > 1 ? "review" : "approved",
 		Workflow.options.approvals > 1 && Content_PublicStatus() > 1 ? "review|approved" : "approved",
-		"draft", "approved", "offline", "scheduled", "approved"};
+		"draft", "approved", "offline", "scheduled", "review", "review", "approved"};
 	xvalue* plan = ValueObject(), *nodeList = ValueArray(), *transitions = ValueArray();
 	bool ok = plan && nodeList && transitions;
 	for (size_t i = 0; ok && i < sizeof(nodes) / sizeof(*nodes); i++) {
@@ -159,6 +159,7 @@ static bool Workflow_BuildPlan(xvalue* stats)
 		xrtValueRelease(row);
 	}
 	for (size_t i = 0; ok && i < WORKFLOW_ACTION_COUNT; i++) {
+		if (!Workflow.options.stageCount && (i == WORKFLOW_TRANSFER || i == WORKFLOW_REMIND)) continue;
 		if (Workflow.options.stageCount && (i == WORKFLOW_PUBLISH || i == WORKFLOW_SCHEDULE || i == WORKFLOW_SCHEDULED)) continue;
 		xvalue* row = ValueObject();
 		ok = row && ValueSetText(row, "action", WorkflowActions[i]) && ValueSetText(row, "fromNode", from[i]) &&

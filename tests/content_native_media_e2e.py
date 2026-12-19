@@ -103,6 +103,8 @@ def main():
         api('POST', '/admin/plugin/reload', {'name': xid})
         assert refs == rows('SELECT id,media_id,ref_type,create_time FROM content_media_ref WHERE content_id=? ORDER BY id', (story,))
         assert api('GET', admin + '/media/list?limit=500', who=viewer)['limit'] == 50
+        health = api('GET', admin + '/media/health', who=viewer)
+        assert health['total'] >= 3 and cover not in [row['id'] for row in health['data']]
         assert request(port, 'POST', admin + '/media/delete', {'id': cover}, viewer)[0] == 403
         view = f'/admin/view/plugin/{xid}/pack/content_media'
         assert b'data-media-workbench' in request(port, 'GET', view, cookie=viewer)[2]

@@ -47,6 +47,7 @@ void Access_InitReader(AccessReader* reader, XS_RequestObject request, xvalue* s
 void Access_Batch(AccessReader* reader, bool begin);
 bool Access_Describe(xvalue* item, AccessReader* reader);
 
+void Access_Orders(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Access_Checkout(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Access_Purchase(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Access_Check(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);

@@ -43,6 +43,7 @@
     "start": "Access_Start",
     "stop": "Access_Stop",
     "routes": [
+      {"scope": "public", "path": "/access/orders", "handler": "Access_Orders"},
       {"scope": "public", "path": "/access/checkout", "handler": "Access_Checkout"},
       {"scope": "public", "path": "/access/purchase", "handler": "Access_Purchase"},
       {"scope": "public", "path": "/access/check", "handler": "Access_Check"},

@@ -147,6 +147,12 @@
         table({id: 'ID', message: '结果'}, report.data), raw);
       await load();
     }));
+    input('health').onclick = () => run(async () => {
+      const v = await request('health');
+      results.replaceChildren(text('p', '媒体 ' + v.total + '，重复来源 ' + v.duplicateSources + '，失效媒体引用 ' + v.brokenMediaRefs),
+        text('p', '未被有效内容引用 ' + v.unreferenced + ' 个，共 ' + v.unreferencedBytes + ' 字节。仅列最近 50 个，请核对外部使用情况。'),
+        table({id:'ID', title:'名称', size:'字节'}, v.data));
+    });
     run(load);
   }
 

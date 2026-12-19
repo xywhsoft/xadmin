@@ -63,6 +63,9 @@ def main():
                 call(path, order, None, bearer, 409)
                 call(public + f'/access/checkout?contentId={item}', None, None, bearer, 409)
                 assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 1000000
+        history = public + '/access/orders'
+        call(history, None, None, None, 401)
+        assert call(history, None, None, bearer)['data'] == []
         receipt = call(path, order, None, bearer)
         assert receipt['chargedMicros'] == 750000
         assert call(path, order, None, bearer) == receipt
@@ -80,6 +83,10 @@ def main():
         assert call(path, dict(order, operationId='repurchase'), None, bearer)['requestId'] != receipt['requestId']
         call(path, concurrent, None, bearer, 409)
         check(True)
+        orders = call(history, None, None, bearer)['data']
+        assert [r['state'] for r in orders] == ['settled', 'refunded'], orders
+        assert all(r['asset'] == str(item) and r['chargedMicros'] == 750000 for r in orders)
+        assert call(history + '?page=2', None, None, bearer)['data'] == []
     print('PASS paid access, pricing, receipts, retry, refund, repurchase')
 
 

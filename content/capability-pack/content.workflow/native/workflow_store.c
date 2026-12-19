@@ -8,7 +8,7 @@ WorkflowStore Workflow;
 
 static const char* const WorkflowWriteSql[] = {
 	[WORKFLOW_CHAIN] = "SELECT action,operator_id,assignee_id FROM content_workflow_log WHERE content_id=?1 AND id>="
-		WORKFLOW_ROUND " ORDER BY id LIMIT 11",
+		WORKFLOW_ROUND " ORDER BY id",
 	[WORKFLOW_ITEM] = "SELECT status,is_draft,category_id FROM content_item WHERE id=?1 AND delete_time=0",
 	[WORKFLOW_LOG_ADD] = "INSERT INTO content_workflow_log(content_id,action,from_status,to_status,from_draft,to_draft,"
 		"reason,operator_id,assignee_id,create_time) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
