@@ -1,20 +1,42 @@
-
-
-
+static DBList authUsers, authRoles, authGroups, authPermissions, authUris;
 
 static bool Auth_CompileSQL(void)
 {
+	int iRet;
+	if (sqlite3_exec(G_DB,
+		"CREATE INDEX IF NOT EXISTS idx_user_role ON user(role,isDelete);"
+		"CREATE INDEX IF NOT EXISTS idx_auth_group ON auth(groupID,isDelete);"
+		"CREATE INDEX IF NOT EXISTS idx_auth_sort ON auth(sort);"
+		"CREATE INDEX IF NOT EXISTS idx_uris_sort ON uris(sort);"
+		"CREATE INDEX IF NOT EXISTS idx_uris_plugin ON uris(plugin_xid);",
+		NULL, NULL, NULL) != SQLITE_OK)
+		printf("[auth] list indexes: %s\n", sqlite3_errmsg(G_DB));
+
+	if (!DB_PrepareList(&authUsers,
+		"u.id,u.user,u.role,u.authLevel,u.createTime,u.updateTime,(SELECT name FROM role WHERE id=u.role)",
+		"user u WHERE u.isDelete=0", " AND u.user LIKE ?1", "u.id")) return false;
+	if (!DB_PrepareList(&authRoles,
+		"r.id,r.name,r.desc,r.authList,r.authLevel,r.createTime,r.updateTime,"
+		"CASE WHEN json_valid(r.authList) THEN json_array_length(r.authList) ELSE 0 END,"
+		"(SELECT count(*) FROM user u WHERE u.role=r.id AND u.isDelete=0)",
+		"role r WHERE r.isDelete=0", " AND (r.name LIKE ?1 OR r.desc LIKE ?1)", "r.id")) return false;
+	if (!DB_PrepareList(&authGroups,
+		"g.id,g.name,g.desc,g.sort,g.createTime,g.updateTime,"
+		"(SELECT count(*) FROM auth a WHERE a.groupID=g.id AND a.isDelete=0)",
+		"authGroup g WHERE g.isDelete=0", " AND (g.name LIKE ?1 OR g.desc LIKE ?1)", "g.sort,g.id")) return false;
+	if (!DB_PrepareList(&authPermissions,
+		"a.id,a.groupID,a.name,a.desc,a.sort,a.createTime,a.updateTime,g.name",
+		"auth a JOIN authGroup g ON g.id=a.groupID WHERE a.isDelete=0",
+		" AND (a.name LIKE ?1 OR a.desc LIKE ?1)", "a.sort,a.id")) return false;
+	if (!DB_PrepareList(&authUris,
+		"u.id,u.authID,u.uri,u.desc,u.isBackend,u.needAuth,u.needLog,u.keepActive,u.sort,u.createTime,u.updateTime,"
+		"(SELECT name FROM auth WHERE id=u.authID),(SELECT name FROM memberAuth WHERE id=u.authID),"
+		"u.isPersistent,u.namespace,u.plugin_xid,u.plugin_generation,u.routeActive",
+		"uris u WHERE CASE ?1 WHEN '__all__' THEN 1 WHEN '__core__' THEN (u.plugin_xid IS NULL OR u.plugin_xid='') "
+		"ELSE u.plugin_xid=?1 END",
+		" AND (u.uri LIKE ?2 OR u.desc LIKE ?2 OR u.namespace LIKE ?2 OR u.plugin_xid LIKE ?2)", "u.sort,u.id")) return false;
+
 	// 棰勭紪璇?SQL 璇彞 - uris 琛?
-	int iRet = sqlite3_prepare_v3(G_DB, "SELECT uris.id, uris.authID, uris.uri, uris.desc, uris.isBackend, uris.needAuth, uris.needLog, uris.keepActive, uris.sort, uris.createTime, uris.updateTime, auth.name AS authName, memberAuth.name AS memberAuthName, uris.isPersistent, uris.namespace, uris.plugin_xid, uris.plugin_generation, uris.routeActive FROM uris LEFT JOIN auth ON uris.authID = auth.id LEFT JOIN memberAuth ON uris.authID = memberAuth.id WHERE (CASE WHEN ?1='__all__' THEN 1 WHEN ?1='__core__' THEN (uris.plugin_xid IS NULL OR uris.plugin_xid='') ELSE uris.plugin_xid=?1 END)=1 ORDER BY uris.sort ASC, uris.id ASC LIMIT ?2  OFFSET ?3;", -1, SQL_PREPARE_DEFAULT, &stmt_uris_all, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_uris_all] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT uris.id, uris.authID, uris.uri, uris.desc, uris.isBackend, uris.needAuth, uris.needLog, uris.keepActive, uris.sort, uris.createTime, uris.updateTime, auth.name AS authName, memberAuth.name AS memberAuthName, uris.isPersistent, uris.namespace, uris.plugin_xid, uris.plugin_generation, uris.routeActive FROM uris LEFT JOIN auth ON uris.authID = auth.id LEFT JOIN memberAuth ON uris.authID = memberAuth.id WHERE (CASE WHEN ?1='__all__' THEN 1 WHEN ?1='__core__' THEN (uris.plugin_xid IS NULL OR uris.plugin_xid='') ELSE uris.plugin_xid=?1 END)=1 AND ((uris.uri LIKE ?2) OR (uris.desc LIKE ?3) OR (uris.namespace LIKE ?4) OR (uris.plugin_xid LIKE ?5)) ORDER BY uris.sort ASC, uris.id ASC LIMIT ?6  OFFSET ?7;", -1, SQL_PREPARE_DEFAULT, &stmt_uris_sel, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_uris_sel] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
 	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO uris (authID, uri, desc, sort, maskBody, createTime, updateTime, isPersistent, namespace) VALUES (1, ?, \"\", 0, ?, ?, ?, 0, 'auto');", -1, SQL_PREPARE_DEFAULT, &stmt_uris_add, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_uris_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
@@ -37,16 +59,6 @@ static bool Auth_CompileSQL(void)
 	}
 	
 	// 棰勭紪璇?SQL 璇彞 - auth 琛?
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT auth.id, auth.groupID, auth.name, auth.desc, auth.sort, auth.createTime, auth.updateTime, authGroup.name AS groupName FROM auth JOIN authGroup ON auth.groupID = authGroup.id WHERE auth.isDelete = 0 ORDER BY auth.sort ASC, auth.id ASC LIMIT ?  OFFSET ?;", -1, SQL_PREPARE_DEFAULT, &stmt_auth_all, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_auth_all] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT auth.id, auth.groupID, auth.name, auth.desc, auth.sort, auth.createTime, auth.updateTime, authGroup.name AS groupName FROM auth JOIN authGroup ON auth.groupID = authGroup.id WHERE (auth.isDelete = 0) AND ((auth.name LIKE ?) OR (auth.desc LIKE ?)) ORDER BY auth.sort ASC, auth.id ASC LIMIT ?  OFFSET ?;", -1, SQL_PREPARE_DEFAULT, &stmt_auth_sel, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_auth_sel] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
 	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO auth (groupID, name, desc, sort, createTime, updateTime) VALUES (?, ?, ?, ?, ?, ?);", -1, SQL_PREPARE_DEFAULT, &stmt_auth_add, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
@@ -74,16 +86,6 @@ static bool Auth_CompileSQL(void)
 	}
 	
 	// 棰勭紪璇?SQL 璇彞 - authGroup 琛?
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT authGroup.*, COUNT(auth.id) AS authCount FROM authGroup LEFT JOIN auth ON auth.groupID = authGroup.id AND auth.isDelete = 0 WHERE authGroup.isDelete = 0 GROUP BY authGroup.id ORDER BY authGroup.sort ASC, authGroup.id ASC LIMIT ?  OFFSET ?;", -1, SQL_PREPARE_DEFAULT, &stmt_group_all, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_group_all] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT authGroup.*, COUNT(auth.id) AS authCount FROM authGroup LEFT JOIN auth ON auth.groupID = authGroup.id AND auth.isDelete = 0 WHERE (authGroup.isDelete = 0) AND ((authGroup.name LIKE ?) OR (authGroup.desc LIKE ?)) GROUP BY authGroup.id ORDER BY authGroup.sort ASC, authGroup.id ASC LIMIT ?  OFFSET ?;", -1, SQL_PREPARE_DEFAULT, &stmt_group_sel, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_group_sel] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
 	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO authGroup (name, desc, sort, createTime, updateTime) VALUES (?, ?, ?, ?, ?);", -1, SQL_PREPARE_DEFAULT, &stmt_group_add, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_group_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
@@ -111,16 +113,6 @@ static bool Auth_CompileSQL(void)
 	}
 	
 	// 棰勭紪璇?SQL 璇彞 - role 琛?
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT r.*, json_array_length(r.authList) AS authCount, (SELECT COUNT(*) FROM user WHERE role = r.id AND isDelete = 0) AS userCount FROM role r WHERE r.isDelete = 0 ORDER BY r.id ASC LIMIT ? OFFSET ?;", -1, SQL_PREPARE_DEFAULT, &stmt_role_all, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_role_all] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT r.*, json_array_length(r.authList) AS authCount, (SELECT COUNT(*) FROM user WHERE role = r.id AND isDelete = 0) AS userCount FROM role r WHERE (r.isDelete = 0) AND ((r.name LIKE ?) OR (r.desc LIKE ?)) ORDER BY r.id ASC LIMIT ? OFFSET ?;", -1, SQL_PREPARE_DEFAULT, &stmt_role_sel, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_role_sel] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT * FROM role WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_role_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_role_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
@@ -148,16 +140,6 @@ static bool Auth_CompileSQL(void)
 	}
 	
 	// 棰勭紪璇?SQL 璇彞 - user 琛?
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT u.id, u.user, u.role, u.authLevel, u.createTime, u.updateTime, role.name AS roleName FROM user u LEFT JOIN role ON u.role = role.id WHERE u.isDelete = 0 ORDER BY u.id ASC LIMIT ? OFFSET ?;", -1, SQL_PREPARE_DEFAULT, &stmt_user_all, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_user_all] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT u.id, u.user, u.role, u.authLevel, u.createTime, u.updateTime, role.name AS roleName FROM user u LEFT JOIN role ON u.role = role.id WHERE (u.isDelete = 0) AND (u.user LIKE ?) ORDER BY u.id ASC LIMIT ? OFFSET ?;", -1, SQL_PREPARE_DEFAULT, &stmt_user_sel, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_user_sel] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT u.*, role.name AS roleName FROM user u LEFT JOIN role ON u.role = role.id WHERE u.id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_user_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_user_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
@@ -211,18 +193,7 @@ static bool Auth_CompileSQL(void)
 		return false;
 	}
 	
-	// L1：列表计数独立语句（拆掉 COUNT(*) OVER() 宽表反模式）
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM uris WHERE (CASE WHEN ?1='__all__' THEN 1 WHEN ?1='__core__' THEN (plugin_xid IS NULL OR plugin_xid='') ELSE plugin_xid=?1 END)=1", -1, SQL_PREPARE_DEFAULT, &stmt_uris_count_all, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM uris WHERE (CASE WHEN ?1='__all__' THEN 1 WHEN ?1='__core__' THEN (plugin_xid IS NULL OR plugin_xid='') ELSE plugin_xid=?1 END)=1 AND (uri LIKE ?2 OR [desc] LIKE ?3 OR namespace LIKE ?4 OR plugin_xid LIKE ?5)", -1, SQL_PREPARE_DEFAULT, &stmt_uris_count_sel, NULL) != SQLITE_OK) return false;
 	if (sqlite3_prepare_v3(G_DB, "SELECT DISTINCT plugin_xid FROM uris WHERE plugin_xid IS NOT NULL AND plugin_xid != '' ORDER BY plugin_xid", -1, SQL_PREPARE_DEFAULT, &stmt_uris_plugins, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM auth WHERE isDelete = 0", -1, SQL_PREPARE_DEFAULT, &stmt_auth_count_all, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM auth WHERE isDelete = 0 AND (name LIKE ? OR [desc] LIKE ?)", -1, SQL_PREPARE_DEFAULT, &stmt_auth_count_sel, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM authGroup WHERE isDelete = 0", -1, SQL_PREPARE_DEFAULT, &stmt_group_count_all, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM authGroup WHERE isDelete = 0 AND (name LIKE ? OR [desc] LIKE ?)", -1, SQL_PREPARE_DEFAULT, &stmt_group_count_sel, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM role WHERE isDelete = 0", -1, SQL_PREPARE_DEFAULT, &stmt_role_count_all, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM role WHERE isDelete = 0 AND (name LIKE ? OR [desc] LIKE ?)", -1, SQL_PREPARE_DEFAULT, &stmt_role_count_sel, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM user WHERE isDelete = 0", -1, SQL_PREPARE_DEFAULT, &stmt_user_count_all, NULL) != SQLITE_OK) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM user WHERE isDelete = 0 AND (user LIKE ?)", -1, SQL_PREPARE_DEFAULT, &stmt_user_count_sel, NULL) != SQLITE_OK) return false;
 
 	return true;
 }
@@ -807,35 +778,30 @@ void Auth_SyncURIS()
 void Auth_Unit()
 {
 	printf("        Auth_Unit \n");
-	sqlite3_finalize(stmt_uris_all);
-	sqlite3_finalize(stmt_uris_sel);
+	DB_FreeList(&authUsers);
+	DB_FreeList(&authRoles);
+	DB_FreeList(&authGroups);
+	DB_FreeList(&authPermissions);
+	DB_FreeList(&authUris);
 	sqlite3_finalize(stmt_uris_add);
 	sqlite3_finalize(stmt_uris_del);
 	sqlite3_finalize(stmt_uris_put);
 	sqlite3_finalize(stmt_uris_get);
-	sqlite3_finalize(stmt_auth_all);
-	sqlite3_finalize(stmt_auth_sel);
 	sqlite3_finalize(stmt_auth_add);
 	sqlite3_finalize(stmt_auth_del);
 	sqlite3_finalize(stmt_auth_put);
 	sqlite3_finalize(stmt_auth_get);
 	sqlite3_finalize(stmt_auth_mov);
-	sqlite3_finalize(stmt_group_all);
-	sqlite3_finalize(stmt_group_sel);
 	sqlite3_finalize(stmt_group_add);
 	sqlite3_finalize(stmt_group_del);
 	sqlite3_finalize(stmt_group_put);
 	sqlite3_finalize(stmt_group_get);
 	sqlite3_finalize(stmt_group_mov);
-	sqlite3_finalize(stmt_role_all);
-	sqlite3_finalize(stmt_role_sel);
 	sqlite3_finalize(stmt_role_get);
 	sqlite3_finalize(stmt_role_add);
 	sqlite3_finalize(stmt_role_put);
 	sqlite3_finalize(stmt_role_del);
 	sqlite3_finalize(stmt_role_sum);
-	sqlite3_finalize(stmt_user_all);
-	sqlite3_finalize(stmt_user_sel);
 	sqlite3_finalize(stmt_user_get);
 	sqlite3_finalize(stmt_user_add);
 	sqlite3_finalize(stmt_user_put);
@@ -856,18 +822,7 @@ void Auth_Unit()
 	xrtValueRelease(G_CACHE_Auth);
 	xrtValueRelease(G_CACHE_Group);
 	xrtValueRelease(G_CACHE_Role);
-	/* L1：计数语句 */
-	sqlite3_finalize(stmt_uris_count_all);
-	sqlite3_finalize(stmt_uris_count_sel);
 	sqlite3_finalize(stmt_uris_plugins);
-	sqlite3_finalize(stmt_auth_count_all);
-	sqlite3_finalize(stmt_auth_count_sel);
-	sqlite3_finalize(stmt_group_count_all);
-	sqlite3_finalize(stmt_group_count_sel);
-	sqlite3_finalize(stmt_role_count_all);
-	sqlite3_finalize(stmt_role_count_sel);
-	sqlite3_finalize(stmt_user_count_all);
-	sqlite3_finalize(stmt_user_count_sel);
 
 }
 

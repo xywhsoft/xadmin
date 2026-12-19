@@ -1,19 +1,3 @@
-static void Table_Reply(XS_ResponseObject objResp, xvalue* data, int64 count)
-{
-	xvalue* tbl = xrtValueObject();
-	size_t size = 0;
-	char* json;
-
-	ValueSetBool(tbl, "result", true);
-	ValueSetInt(tbl, "code", 0);
-	ValueSetInt(tbl, "count", count);
-	ValueSetOwn(tbl, "data", data);
-	json = xrtJsonStringify(tbl, false, &size);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, size);
-	xrtFree(json);
-	xrtValueRelease(tbl);
-}
-
 /* 查询片段只使用程序中的固定 SQL。筛选值按非空顺序绑定，计数和取数共用条件。 */
 typedef struct TableQuery {
 	const char* columns;
@@ -23,15 +7,52 @@ typedef struct TableQuery {
 	int64 id;
 	const char* filters[4];
 	int defaultLimit;
+	DBPage* prepared;
+	const char* message;
+	bool (*extra)(xvalue*);
 } TableQuery;
+
+static void Table_Error(XS_ResponseObject resp)
+{
+	xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"分页查询失败\"}", 0);
+}
+
+static void Table_Send(XS_ResponseObject resp, xvalue* data, int64 count, const TableQuery* query)
+{
+	xvalue* tbl = xrtValueObject();
+	size_t size = 0;
+	if (!tbl) {
+		xrtValueRelease(data);
+		Table_Error(resp);
+		return;
+	}
+	bool ok = ValueSetBool(tbl, "result", true) && ValueSetInt(tbl, "code", 0) && ValueSetInt(tbl, "count", count);
+	if (query && query->message) ok = ok && ValueSetText(tbl, "message", query->message);
+	ok = ValueSetOwn(tbl, "data", data) && ok;
+	if (query && query->extra) ok = ok && query->extra(tbl);
+	char* json = ok ? xrtJsonStringify(tbl, false, &size) : NULL;
+	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
+	else Table_Error(resp);
+	xrtFree(json);
+	xrtValueRelease(tbl);
+}
+
+static void Table_Reply(XS_ResponseObject resp, xvalue* data, int64 count)
+{
+	Table_Send(resp, data, count, NULL);
+}
+
+static void Table_Close(const TableQuery* query, sqlite3_stmt* stmt)
+{
+	if (query->prepared) DB_ResetStatement(stmt);
+	else sqlite3_finalize(stmt);
+}
 
 static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 offset)
 {
-	char sql[512];
-	sqlite3_stmt* stmt = NULL;
-	int n = snprintf(sql, sizeof(sql), "SELECT %s FROM %s%s%s%s", limit ? query->columns : "COUNT(*)",
-		query->source, limit ? " ORDER BY " : "", limit ? query->order : "", limit ? " LIMIT ? OFFSET ?" : "");
-	if (n < 0 || n >= (int)sizeof(sql) || sqlite3_prepare_v3(G_DB, sql, -1, 0, &stmt, NULL) != SQLITE_OK) return NULL;
+	sqlite3_stmt* stmt = query->prepared ? (limit ? query->prepared->rows : query->prepared->total) :
+		DB_PageSQL(limit ? query->columns : "COUNT(*)", query->source, "", limit ? query->order : NULL, 0);
+	if (!stmt) return NULL;
 	int pos = 1;
 	if (query->id > 0 && sqlite3_bind_int64(stmt, pos++, query->id) != SQLITE_OK) goto failed;
 	for (size_t i = 0; i < sizeof(query->filters) / sizeof(query->filters[0]); ++i) {
@@ -42,7 +63,7 @@ static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 o
 		sqlite3_bind_int64(stmt, pos, offset) != SQLITE_OK)) goto failed;
 	return stmt;
 failed:
-	sqlite3_finalize(stmt);
+	Table_Close(query, stmt);
 	return NULL;
 }
 
@@ -80,14 +101,27 @@ static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const Table
 			if (!ValueArrayOwn(data, row)) goto failed;
 		}
 		if (rc != SQLITE_DONE) goto failed;
-		sqlite3_finalize(stmt);
+		Table_Close(query, stmt);
 	}
-	sqlite3_finalize(total);
-	Table_Reply(resp, data, count);
+	Table_Close(query, total);
+	Table_Send(resp, data, count, query);
 	return;
 failed:
-	sqlite3_finalize(stmt);
-	sqlite3_finalize(total);
+	Table_Close(query, stmt);
+	Table_Close(query, total);
 	xrtValueRelease(data);
-	xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"分页查询失败\"}", 0);
+	Table_Error(resp);
+}
+
+/* 预编译的后台列表。可选的范围参数排在搜索模式之前，LIKE 模式由前端传入。 */
+static void Table_List(XS_RequestObject req, XS_ResponseObject resp, DBList* list,
+	const char* message, void (*fill)(xvalue*, sqlite3_stmt*), const char* scope, bool (*extra)(xvalue*))
+{
+	char search[64] = {0};
+	xsReqQueryValue(req, "search", search, sizeof(search));
+	TableQuery query = {
+		NULL, NULL, NULL, fill, 0, {scope, search}, 10,
+		*search ? &list->matching : &list->all, message, extra
+	};
+	Table_Page(req, resp, &query);
 }

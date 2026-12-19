@@ -158,8 +158,8 @@ static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)
 	ok = true;
 done:
 	if (reader.lease) XAdmin_ReleaseService(reader.lease);
-	DB_ResetWrite(stmt);
-	DB_ResetWrite(total);
+	DB_ResetStatement(stmt);
+	DB_ResetStatement(total);
 	if (ok) Table_Reply(resp, data, count);
 	else {
 		xrtValueRelease(data);
@@ -256,7 +256,7 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		sqlite3_bind_int64(stmt_member_put, 7, id);
 		bool revoke=status==0||oldGroupId!=groupId||oldAuthLevel!=authLevel;
 		bool begun=DB_BeginWrite();bool written=begun&&DB_Write(stmt_member_put,true);
-		if(!begun)DB_ResetWrite(stmt_member_put);
+		if(!begun)DB_ResetStatement(stmt_member_put);
 		if(written&&revoke)written=XA_SecurityClose(id,"account_changed",NULL,NULL)&&XA_SessionRevokeAccount(id,NULL);
 		if(begun)written=DB_EndWrite(written);
 		xrtValueRelease(tblForm);
@@ -276,7 +276,7 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 			sqlite3_bind_int64(stmt_member_del, 1, now);
 			sqlite3_bind_int64(stmt_member_del, 2, id);
 			bool begun=DB_BeginWrite();bool written=begun&&DB_Write(stmt_member_del,true);
-			if(!begun)DB_ResetWrite(stmt_member_del);
+			if(!begun)DB_ResetStatement(stmt_member_del);
 			if(written)written=XA_SecurityClose(id,"credentials_changed",NULL,NULL)&&XA_SessionRevokeAccount(id,NULL);
 			if(begun)written=DB_EndWrite(written);
 			if (ReplyIfWriteFailed(objResp, written)) return;
@@ -314,7 +314,7 @@ void Request_Member_User_Repwd(XS_ServerObject objServer, XS_HostObject objHost,
 		sqlite3_bind_int64(stmt_member_pwd, 3, now);
 		sqlite3_bind_int64(stmt_member_pwd, 4, id);
 		bool begun=DB_BeginWrite();bool written=begun&&DB_Write(stmt_member_pwd,true);
-		if(!begun)DB_ResetWrite(stmt_member_pwd);
+		if(!begun)DB_ResetStatement(stmt_member_pwd);
 		if(written)written=XA_SecurityClose(id,"credentials_changed",NULL,NULL)&&XA_SessionRevokeAccount(id,NULL);
 		if(begun)written=DB_EndWrite(written);
 		xrtFree(sSalt); xrtFree(sPwdHash); xrtValueRelease(tblForm);

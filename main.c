@@ -84,8 +84,8 @@ enum XAdminStartupPhase {
 static enum XAdminStartupPhase G_StartupPhase;
 #include "route_http/index.h"
 #include "route_http/login.h"
-#include "route_http/auth.h"
 #include "route_http/table.h"
+#include "route_http/auth.h"
 #include "route_http/member.h"
 #include "route_http/api.h"
 #include "src/api/v1/identity_admin.c"

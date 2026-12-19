@@ -86,14 +86,19 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
         call('POST', path, payload)
         value = fields.get(key, fields.get('username'))
         row_id = query(f'SELECT id FROM "{table}" WHERE "{key}"=? AND isDelete=0', (value,))[0][0]
-        if table in ('member', 'memberGroup', 'memberAuthGroup', 'memberAuth'):
+        if table != 'menu':
             search = f'{path}?search={value}&limit=1'
             _, page = call('GET', search)
             assert page['count'] == 1 and page['data'][0]['id'] == row_id, page
             for number, limit in ((2, 1), (9223372036854775807, 100)):
                 _, empty = call('GET', f'{path}?search={value}&limit={limit}&page={number}')
                 assert empty['count'] == 1 and empty['data'] == [], empty
-            if table == 'memberGroup':
+            if table == 'role':
+                execute("UPDATE role SET authList='broken' WHERE id=?", (row_id,))
+                _, page = call('GET', search)
+                assert page['data'][0]['authCount'] == 0 and page['data'][0]['authList'] == 'broken'
+                execute("UPDATE role SET authList='[]' WHERE id=?", (row_id,))
+            elif table == 'memberGroup':
                 assert page['data'][0]['authCount'] == page['data'][0]['userCount'] == 0
             elif table == 'memberAuthGroup':
                 assert page['data'][0]['authCount'] == 0
@@ -267,6 +272,8 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
         if child_path:
             _, created = call('POST', child_path, {'name': 'write_child_' + parent, 'desc': '', 'sort': 0, field: parent_id})
             child_id = created['data']['id']
+            _, listing = call('GET', path + '?search=write_parent_' + parent)
+            assert listing['count'] == 1 and listing['data'][0]['authCount'] == 1, listing
         else:
             child_id = execute('INSERT INTO uris(authID,uri,desc,isBackend,needAuth,needLog,keepActive,sort,createTime,updateTime) '
                                'VALUES(?,?,?,?,1,0,0,0,0,0)',
@@ -279,6 +286,20 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
         call('DELETE', path + '?id=' + str(parent_id))
         assert query(f'SELECT "{field}" FROM "{child}" WHERE id=?', (child_id,)) == [(1,)]
     print('PASS permission reassignment/deletion rollback and retry')
+
+    # The count must include the same join and plugin filter as the page.
+    orphan = execute("INSERT INTO auth(groupID,name,isDelete) VALUES(-1,'write_orphan',0)")
+    _, listing = call('GET', '/admin/auth/auth?search=write_orphan')
+    assert listing['count'] == 0 and not listing['data']
+    execute('DELETE FROM auth WHERE id=?', (orphan,))
+    uri_id = execute("INSERT INTO uris(uri,plugin_xid,namespace) VALUES('/__write/plugin','write_demo','write_ns')")
+    path = '/admin/auth/uris?plugin=write_demo&search=write_ns'
+    _, listing = call('GET', path)
+    assert listing['count'] == 1 and listing['data'][0]['id'] == uri_id and 'write_demo' in listing['plugins']
+    _, empty = call('GET', path + '&limit=100&page=9223372036854775807')
+    assert empty['count'] == 1 and not empty['data'] and empty['plugins'] == listing['plugins']
+    assert call('GET', '/admin/auth/uris?plugin=__core__&search=write_ns')[1]['count'] == 0
+    execute('DELETE FROM uris WHERE id=?', (uri_id,))
 
     # URI edits must not mutate in-memory authorization on a failed SQL write.
     uri = query('SELECT id,authID,uri,desc,isBackend,needAuth,needLog,keepActive,sort FROM uris WHERE uri=?', ('/admin/auth/user',))[0]

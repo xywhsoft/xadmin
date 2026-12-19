@@ -138,9 +138,52 @@ static bool DB_EnsurePluginResourceIndex(void)
 	return sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_plugin_resource_lookup ON plugin_resource(xid, generation, status);", NULL, NULL, NULL) == SQLITE_OK;
 }
 
+/* 列表的计数与取数复用同一筛选条件。这里只接受程序内固定的 SQL 片段。 */
+typedef struct DBPage {
+	sqlite3_stmt* total;
+	sqlite3_stmt* rows;
+} DBPage;
+typedef struct DBList {
+	DBPage all;
+	DBPage matching;
+} DBList;
+
+static sqlite3_stmt* DB_PageSQL(const char* columns, const char* source, const char* filter, const char* order, unsigned flags)
+{
+	char sql[1024];
+	sqlite3_stmt* stmt = NULL;
+	int n = snprintf(sql, sizeof(sql), "SELECT %s FROM %s%s%s%s%s", columns, source, filter,
+		order ? " ORDER BY " : "", order ? order : "", order ? " LIMIT ? OFFSET ?" : "");
+	if (n < 0 || n >= (int)sizeof(sql) || sqlite3_prepare_v3(G_DB, sql, -1, flags, &stmt, NULL) != SQLITE_OK) return NULL;
+	return stmt;
+}
+
+static bool DB_PrepareList(DBList* list, const char* columns, const char* source, const char* search, const char* order)
+{
+	for (int i = 0; i < 2; ++i) {
+		DBPage* page = i ? &list->matching : &list->all;
+		const char* filter = i ? search : "";
+		page->total = DB_PageSQL("COUNT(*)", source, filter, NULL, SQL_PREPARE_DEFAULT);
+		page->rows = DB_PageSQL(columns, source, filter, order, SQL_PREPARE_DEFAULT);
+		if (!page->total || !page->rows) {
+			printf("[db] list query failed for %s: %s\n", source, sqlite3_errmsg(G_DB));
+			return false;
+		}
+	}
+	return true;
+}
+
+static void DB_FreeList(DBList* list)
+{
+	sqlite3_finalize(list->all.total);
+	sqlite3_finalize(list->all.rows);
+	sqlite3_finalize(list->matching.total);
+	sqlite3_finalize(list->matching.rows);
+}
+
 /* 调用方持有请求锁；在下一条 SQL 前读取影响行数，并释放借用的绑定值。
  * 按 ID 修改/删除及新增必须实际写入；批量清理和关联迁移允许零行。 */
-static void DB_ResetWrite(sqlite3_stmt* stmt)
+static void DB_ResetStatement(sqlite3_stmt* stmt)
 {
 	if (!stmt) return;
 	sqlite3_reset(stmt);
@@ -150,7 +193,7 @@ static bool DB_Write(sqlite3_stmt* stmt, bool require_row)
 {
 	int result = stmt ? sqlite3_step(stmt) : SQLITE_MISUSE;
 	bool written = result == SQLITE_DONE && (!require_row || sqlite3_changes(G_DB) > 0);
-	DB_ResetWrite(stmt);
+	DB_ResetStatement(stmt);
 	return written;
 }
 static bool DB_BeginWrite(void)
@@ -168,9 +211,9 @@ static bool DB_EndWrite(bool written)
 static bool DB_MoveAndDelete(sqlite3_stmt* move, sqlite3_stmt* remove)
 {
 	bool written;
-	if (!DB_BeginWrite()) { DB_ResetWrite(move); DB_ResetWrite(remove); return false; }
+	if (!DB_BeginWrite()) { DB_ResetStatement(move); DB_ResetStatement(remove); return false; }
 	written = DB_Write(move, false);
 	if (written) written = DB_Write(remove, true);
-	else DB_ResetWrite(remove);
+	else DB_ResetStatement(remove);
 	return DB_EndWrite(written);
 }

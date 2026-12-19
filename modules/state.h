@@ -16,16 +16,13 @@ xvalue* G_CACHE_MemberGroupAuthLevel = NULL;	// group id -> authLevel
 
 
 // 预编译的 SQL 语句 - uris
-sqlite3_stmt* stmt_uris_all = NULL;				// 分页获取所有 URI 数据
-sqlite3_stmt* stmt_uris_sel = NULL;				// 分页条件查询 URI 数据
+sqlite3_stmt* stmt_uris_plugins = NULL;			// 已注册 URI 的插件清单（筛选下拉框数据源）
 sqlite3_stmt* stmt_uris_add = NULL;				// 添加 URI 记录
 sqlite3_stmt* stmt_uris_del = NULL;				// 删除 URI 记录
 sqlite3_stmt* stmt_uris_put = NULL;				// 修改 URI 记录
 sqlite3_stmt* stmt_uris_get = NULL;				// 根据 ID 获取 URI 记录
 
 // 预编译的 SQL 语句 - auth
-sqlite3_stmt* stmt_auth_all = NULL;				// 分页获取所有权限组数据
-sqlite3_stmt* stmt_auth_sel = NULL;				// 分页条件查询权限组数据
 sqlite3_stmt* stmt_auth_add = NULL;				// 添加权限组记录
 sqlite3_stmt* stmt_auth_del = NULL;				// 删除权限组记录（软删除）
 sqlite3_stmt* stmt_auth_put = NULL;				// 修改权限组记录
@@ -33,8 +30,6 @@ sqlite3_stmt* stmt_auth_get = NULL;				// 根据 ID 获取权限组记录
 sqlite3_stmt* stmt_auth_mov = NULL;				// 移动权限组下的 URI 权限到默认分组
 
 // 预编译的 SQL 语句 - authGroup
-sqlite3_stmt* stmt_group_all = NULL;			// 分页获取所有权限分类数据
-sqlite3_stmt* stmt_group_sel = NULL;			// 分页条件查询权限分类数据
 sqlite3_stmt* stmt_group_add = NULL;			// 添加权限分类记录
 sqlite3_stmt* stmt_group_del = NULL;			// 删除权限分类记录（软删除）
 sqlite3_stmt* stmt_group_put = NULL;			// 修改权限分类记录
@@ -42,8 +37,6 @@ sqlite3_stmt* stmt_group_get = NULL;			// 根据 ID 获取权限分类记录
 sqlite3_stmt* stmt_group_mov = NULL;			// 移动权限分类下的权限组到默认分类
 
 // 预编译的 SQL 语句 - role
-sqlite3_stmt* stmt_role_all = NULL;				// 分页获取所有角色数据
-sqlite3_stmt* stmt_role_sel = NULL;				// 分页条件查询角色数据
 sqlite3_stmt* stmt_role_get = NULL;				// 根据 ID 获取角色记录
 sqlite3_stmt* stmt_role_add = NULL;				// 添加角色记录
 sqlite3_stmt* stmt_role_put = NULL;				// 修改角色记录
@@ -51,21 +44,6 @@ sqlite3_stmt* stmt_role_del = NULL;				// 删除角色记录（软删除）
 sqlite3_stmt* stmt_role_sum = NULL;				// 统计关联的用户数量
 
 // 预编译的 SQL 语句 - user
-sqlite3_stmt* stmt_user_all = NULL;				// 分页获取所有用户数据
-sqlite3_stmt* stmt_user_sel = NULL;
-// L1：auth 系列表计数独立语句
-sqlite3_stmt* stmt_uris_count_all = NULL;
-sqlite3_stmt* stmt_uris_count_sel = NULL;
-sqlite3_stmt* stmt_uris_plugins = NULL;			// 已注册 URI 的插件清单（筛选下拉框数据源）
-sqlite3_stmt* stmt_auth_count_all = NULL;
-sqlite3_stmt* stmt_auth_count_sel = NULL;
-sqlite3_stmt* stmt_group_count_all = NULL;
-sqlite3_stmt* stmt_group_count_sel = NULL;
-sqlite3_stmt* stmt_role_count_all = NULL;
-sqlite3_stmt* stmt_role_count_sel = NULL;
-sqlite3_stmt* stmt_user_count_all = NULL;
-sqlite3_stmt* stmt_user_count_sel = NULL;
-				// 分页条件查询用户数据
 sqlite3_stmt* stmt_user_get = NULL;				// 根据 ID 获取用户记录
 sqlite3_stmt* stmt_user_add = NULL;				// 添加用户记录
 sqlite3_stmt* stmt_user_put = NULL;				// 修改用户记录
