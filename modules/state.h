@@ -30,7 +30,6 @@ sqlite3_stmt* stmt_auth_add = NULL;				// 添加权限组记录
 sqlite3_stmt* stmt_auth_del = NULL;				// 删除权限组记录（软删除）
 sqlite3_stmt* stmt_auth_put = NULL;				// 修改权限组记录
 sqlite3_stmt* stmt_auth_get = NULL;				// 根据 ID 获取权限组记录
-sqlite3_stmt* stmt_auth_sum = NULL;				// 统计关联的 URI 权限数量
 sqlite3_stmt* stmt_auth_mov = NULL;				// 移动权限组下的 URI 权限到默认分组
 
 // 预编译的 SQL 语句 - authGroup
@@ -40,7 +39,6 @@ sqlite3_stmt* stmt_group_add = NULL;			// 添加权限分类记录
 sqlite3_stmt* stmt_group_del = NULL;			// 删除权限分类记录（软删除）
 sqlite3_stmt* stmt_group_put = NULL;			// 修改权限分类记录
 sqlite3_stmt* stmt_group_get = NULL;			// 根据 ID 获取权限分类记录
-sqlite3_stmt* stmt_group_sum = NULL;			// 统计关联的权限组数量
 sqlite3_stmt* stmt_group_mov = NULL;			// 移动权限分类下的权限组到默认分类
 
 // 预编译的 SQL 语句 - role
@@ -75,9 +73,6 @@ sqlite3_stmt* stmt_user_del = NULL;				// 删除用户记录（软删除）
 sqlite3_stmt* stmt_user_chk = NULL;				// 检查用户名是否已存在
 sqlite3_stmt* stmt_user_pwd = NULL;				// 修改用户密码
 
-// 预编译的 SQL 语句 - 登录相关
-sqlite3_stmt* stmt_login_get = NULL;			// 根据用户名和密码获取用户信息
-
 // 预编译的 SQL 语句 - 缓存相关
 sqlite3_stmt* stmt_cache_auth = NULL;			// 获取所有权限组数据（缓存用）
 sqlite3_stmt* stmt_cache_group = NULL;			// 获取所有权限分类数据（缓存用）
@@ -98,7 +93,6 @@ sqlite3_stmt* stmt_member_del = NULL;			// 删除前台用户记录（软删除�
 sqlite3_stmt* stmt_member_chk = NULL;			// 检查用户名是否已存在
 sqlite3_stmt* stmt_member_pwd = NULL;			// 修改用户密码
 sqlite3_stmt* stmt_member_balance = NULL;		// 修改用户余额
-sqlite3_stmt* stmt_member_profile = NULL;			// 会员自助资料更新（F1：不触碰状态与权限列）
 
 // 预编译的 SQL 语句 - memberGroup
 sqlite3_stmt* stmt_mgroup_get = NULL;			// 根据 ID 获取前台用户组记录
@@ -125,9 +119,6 @@ sqlite3_stmt* stmt_mauth_mov = NULL;			// 移动权限分组下的 URI 权限到
 // 预编译的 SQL 语句 - memberBalanceLog
 sqlite3_stmt* stmt_mbalance_all = NULL;		// 分页获取余额变动日志
 sqlite3_stmt* stmt_mbalance_add = NULL;		// 添加余额变动日志
-
-// 预编译的 SQL 语句 - 前台登录相关
-sqlite3_stmt* stmt_member_login = NULL;		// 根据用户名获取前台用户信息
 
 // 预编译的 SQL 语句 - 前台缓存相关
 sqlite3_stmt* stmt_cache_mauth = NULL;			// 获取所有前台权限分组数据（缓存用）

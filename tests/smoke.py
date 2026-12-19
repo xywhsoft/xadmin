@@ -782,6 +782,8 @@ def checks(port, target, protected=False, functional_only=False):
     status, headers, _ = request(port, 'POST', login_path, {'username': USER, 'password': client_hash(USER, PASSWORD)})
     cookie = headers['Set-Cookie'].split(';')[0]
     assert request(port, 'GET', '/admin', cookie=cookie)[0] == 200
+    log = target / 'server.log'
+    before_reload = log.stat().st_size
     status, _, body = request(port, 'POST', '/__test/reload')
     assert status == 202 and json.loads(body)['id'] > 0
     for _ in range(60):
@@ -794,7 +796,9 @@ def checks(port, target, protected=False, functional_only=False):
     assert request(port, 'GET', login_path)[0] == 200
     # xs finalizes the old generation after its final request releases its lease.
     for _ in range(30):
-        if 'Option_Unit' in (target / 'server.log').read_text(encoding='utf-8', errors='replace'):
+        cleanup = log.read_bytes()[before_reload:]
+        if b'Option_Unit' in cleanup and b'DB_Unit close=' in cleanup:
+            assert b'DB_Unit close=0' in cleanup, 'old generation retained SQLite resources'
             break
         time.sleep(0.1)
     else:

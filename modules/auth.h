@@ -67,11 +67,6 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM uris WHERE authID = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_auth_sum, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_auth_sum] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
 	iRet = sqlite3_prepare_v3(G_DB, "UPDATE uris SET authID = 1 WHERE authID = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_auth_mov, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_mov] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
@@ -107,11 +102,6 @@ static bool Auth_CompileSQL(void)
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT * FROM authGroup WHERE id=?;", -1, SQL_PREPARE_DEFAULT, &stmt_group_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_group_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM auth WHERE groupID = ? AND isDelete = 0;", -1, SQL_PREPARE_DEFAULT, &stmt_group_sum, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_group_sum] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
 	iRet = sqlite3_prepare_v3(G_DB, "UPDATE auth SET groupID = 1 WHERE (groupID = ?) AND (isDelete = 0);", -1, SQL_PREPARE_DEFAULT, &stmt_group_mov, NULL);
@@ -196,13 +186,6 @@ static bool Auth_CompileSQL(void)
 	iRet = sqlite3_prepare_v3(G_DB, "UPDATE user SET salt = ?, pwd = ?, updateTime = ? WHERE id = ? AND user = ? AND isDelete = 0;", -1, SQL_PREPARE_DEFAULT, &stmt_user_pwd, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_user_pwd] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-	
-	// 棰勭紪璇?SQL 璇彞 - 鐧诲綍鐩稿叧锛堟牴鎹敤鎴峰悕鏌ヨ鐢ㄦ埛淇℃伅鍜?salt锛?
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT * FROM user WHERE (user = ?) AND (isDelete = 0);", -1, SQL_PREPARE_DEFAULT, &stmt_login_get, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_login_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
 	
@@ -836,13 +819,13 @@ void Auth_Unit()
 	sqlite3_finalize(stmt_auth_del);
 	sqlite3_finalize(stmt_auth_put);
 	sqlite3_finalize(stmt_auth_get);
+	sqlite3_finalize(stmt_auth_mov);
 	sqlite3_finalize(stmt_group_all);
 	sqlite3_finalize(stmt_group_sel);
 	sqlite3_finalize(stmt_group_add);
 	sqlite3_finalize(stmt_group_del);
 	sqlite3_finalize(stmt_group_put);
 	sqlite3_finalize(stmt_group_get);
-	sqlite3_finalize(stmt_group_sum);
 	sqlite3_finalize(stmt_group_mov);
 	sqlite3_finalize(stmt_role_all);
 	sqlite3_finalize(stmt_role_sel);
@@ -859,7 +842,6 @@ void Auth_Unit()
 	sqlite3_finalize(stmt_user_del);
 	sqlite3_finalize(stmt_user_chk);
 	sqlite3_finalize(stmt_user_pwd);
-	sqlite3_finalize(stmt_login_get);
 	
 	// 閲婃斁缂撳瓨鐩稿叧鐨勯缂栬瘧璇彞
 	sqlite3_finalize(stmt_cache_auth);

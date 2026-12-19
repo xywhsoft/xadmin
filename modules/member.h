@@ -20,7 +20,7 @@ void Member_Init()
 	sqlite3* db = G_DB;
 	if (sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_member_group ON member(groupId,isDelete)", NULL, NULL, NULL) != SQLITE_OK)
 		printf("[member] idx_member_group: %s\n", sqlite3_errmsg(db));
-	
+
 	/* 搜索和全量查询共用返回列，计数复用同一筛选条件。 */
 #define MEMBER_LIST_COLUMNS \
 	"SELECT id,username,groupId,authLevel,balance,nickname,email,phone,status,createTime,phone_verified_at,email_verified_at," \
@@ -81,17 +81,6 @@ void Member_Init()
 		"UPDATE member SET balance = ?, updateTime = ? WHERE id = ?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_balance, NULL);
 
-	// member - 会员自助资料更新（F1：仅资料字段，杜绝 profile 接口覆盖 status/权限）
-	sqlite3_prepare_v3(db,
-		"UPDATE member SET nickname = COALESCE(?,nickname), avatar = COALESCE(?,avatar), updateTime = ? WHERE id = ? AND isDelete = 0",
-		-1, SQL_PREPARE_DEFAULT, &stmt_member_profile, NULL);
-	
-	// member 表 - 前台登录查询
-	sqlite3_prepare_v3(db,
-		"SELECT id, username, salt, pwd, groupId, authLevel, balance, nickname, status "
-		"FROM member WHERE username = ? AND isDelete = 0 AND status = 1",
-		-1, SQL_PREPARE_DEFAULT, &stmt_member_login, NULL);
-	
 	// memberGroup 表 - 根据 ID 获取前台用户组记录
 	sqlite3_prepare_v3(db,
 		"SELECT id, name, desc, authList, authLevel, createTime, updateTime "
@@ -219,8 +208,6 @@ void Member_Unit()
 	if (stmt_member_chk) sqlite3_finalize(stmt_member_chk);
 	if (stmt_member_pwd) sqlite3_finalize(stmt_member_pwd);
 	if (stmt_member_balance) sqlite3_finalize(stmt_member_balance);
-	if (stmt_member_profile) sqlite3_finalize(stmt_member_profile);
-	if (stmt_member_login) sqlite3_finalize(stmt_member_login);
 	
 	// 释放 memberGroup 表预编译语句
 	if (stmt_mgroup_get) sqlite3_finalize(stmt_mgroup_get);

@@ -12,8 +12,12 @@ static bool DB_Init(void)
 }
 static void DB_Unit(void)
 {
-	if (G_DB) sqlite3_close_v2(G_DB);
+	if (!G_DB) return;
+	/* close_v2 会把仍有语句的连接留待最后一条语句释放，先检查旧代是否清理完整。 */
+	int rc = sqlite3_close(G_DB);
+	if (rc != SQLITE_OK) sqlite3_close_v2(G_DB);
 	G_DB = NULL;
+	printf("        DB_Unit close=%d\n", rc);
 }
 
 /* 攻击评审 F2：v1 库的 uris 表没有 maskBody 列，首次启动幂等补列。
