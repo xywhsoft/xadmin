@@ -373,6 +373,12 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
 
     # Clearing an empty log set is legitimately successful (zero affected rows).
     execute("INSERT INTO logs(user,ip,uri,method,param,body,createTime) VALUES('smoke','','/__write/log','GET','','',1)")
+    log_url = '/admin/logs?search=%25write/log&limit=100'
+    _, page = call('GET', log_url)
+    assert page['count'] == 1 and page['data'][0]['uri'] == '/__write/log'
+    _, empty = call('GET', log_url + '&page=9223372036854775807')
+    assert empty['count'] == 1 and not empty['data'] and empty['retentionDays'] == page['retentionDays']
+    assert call('GET', '/admin/logs?search=nosuchlog')[1]['count'] == 0
     with fail('logs', 'DELETE'):
         call('POST', '/admin/logs/clear', success=False)
     assert query("SELECT count(*) FROM logs WHERE uri='/__write/log'") == [(1,)]
