@@ -8,6 +8,7 @@ static sqlite3_stmt* AccessRule;
 void Access_InitReader(AccessReader* reader, XS_RequestObject request, xvalue* session)
 {
 	memset(reader, 0, sizeof(*reader));
+	reader->memberId = ValueInt(session, "id");
 	reader->member = ValueInt(session, "memberID") > 0 || ValueInt(session, "memberId") > 0 || ValueInt(session, "id") > 0;
 	int64 level = ValueInt(session, "authLevel");
 	if (level <= 0) level = ValueInt(session, "__authLevel__");
@@ -42,7 +43,7 @@ static bool Access_InGroup(const AccessReader* reader, const char* groups)
 	return false;
 }
 
-static bool Access_Paid(const AccessReader* reader, int64 content, int64 target)
+static bool Access_Claim(const AccessReader* reader, int64 content, int64 target)
 {
 	if (reader->paidAll) return true;
 	if (xrtValueType(reader->paid) != XVALUE_ARRAY) return false;
@@ -62,7 +63,7 @@ static bool Access_Allowed(AccessReader* reader, int64 content, int64 target, co
 	if (!strcmp(mode, "login")) return reader->member;
 	if (!strcmp(mode, "level")) return reader->level >= level;
 	if (!strcmp(mode, "group")) return reader->member && Access_InGroup(reader, groups);
-	if (!strcmp(mode, "paid")) return Access_Paid(reader, content, target);
+	if (!strcmp(mode, "paid")) return Access_Claim(reader, content, target) || Access_Owns(reader->memberId, content);
 	if (!strcmp(mode, "password") && reader->password[0]) {
 		/* Count and rows share a snapshot. Adjacent rows often inherit the same rule. */
 		if (reader->lastPasswordTarget != target) {
@@ -104,7 +105,7 @@ void Access_ClosePolicy(void)
 	AccessRule = NULL;
 }
 
-static xvalue* Access_ReadInfo(int64 id, AccessReader* reader)
+xvalue* Access_ReadInfo(int64 id, AccessReader* reader)
 {
 	xvalue* data = ValueObject();
 	if (!reader) return data;
@@ -119,7 +120,7 @@ static xvalue* Access_ReadInfo(int64 id, AccessReader* reader)
 		ok = ValueSetBool(data, "allowed", allowed) && ValueSetText(data, "mode", mode ? mode : "public") &&
 			ValueSetInt(data, "requiredReadLevel", level) && ValueSetText(data, "memberGroupIds", groups ? groups : "") &&
 			ValueSetInt(data, "memberGroupId", reader->groupId) && ValueSetInt(data, "price", sqlite3_column_int64(AccessRule, 5)) &&
-			ValueSetBool(data, "payRequired", paid) && ValueSetBool(data, "orderValidated", paid && allowed) &&
+			ValueSetBool(data, "payRequired", paid) && ValueSetBool(data, "orderValidated", paid && allowed && !Access_Claim(reader, id, target)) &&
 			ValueSetInt(data, "ruleTargetId", target ? target : id) && ValueSetInt(data, "inheritedCategoryId", target < 0 ? -target : 0) &&
 			ValueSetBool(data, "inherited", target < 0) && ValueSetBool(data, "ruleMatched", target != 0) &&
 			ValueSetText(data, "ruleSource", target < 0 ? "category" : target > 0 ? "content" : "none");

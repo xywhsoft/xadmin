@@ -1,7 +1,7 @@
 {
   "permissions": ["access.view", "access.manage"],
   "adminPages": ["access"],
-  "publicApis": ["access.check"],
+  "publicApis": ["access.check", "access.purchase"],
   "adminApis": ["access.rule.list", "access.rule.save", "access.rule.delete", "access.rule.stats"],
   "tables": ["content_access_rule"],
   "events": ["content.beforeRead", "category.accessInherit"],
@@ -11,7 +11,7 @@
     "contentRulePriority": "content rule overrides category rule",
     "ruleSourceOutput": ["none", "content", "category"],
     "passwordHash": "xsha256i salted iterated hash with passwordHashIterations; xsha256/xrt64/plaintext compatible",
-    "paidMode": "returns payRequired and price; allows trusted session claim from paidSessionKey",
+    "paidMode": "price in CNY fen, cash purchase via xadmin.billing.purchase, active receipt or trusted session grant",
     "configKeys": ["passwordHashIterations", "maxPasswordInputBytes", "maxRequestBytes", "paidSessionKey", "allowQueryReadLevel", "maxReadLevel", "maxListRows"],
     "listLimit": "admin rule list clamps request limit by maxListRows",
     "adminRuleFilters": "admin rule list supports optional targetType/targetId/accessMode/status filters with bound SQL and maxListRows limit",

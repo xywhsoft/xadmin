@@ -5,6 +5,7 @@
 
 typedef struct AccessReader {
 	const xvalue* paid;
+	int64 memberId;
 	int64 level;
 	int64 groupId;
 	int64 lastPasswordTarget;
@@ -43,6 +44,8 @@ void Access_Stop(void);
 void Access_InitReader(AccessReader* reader, XS_RequestObject request, xvalue* session);
 bool Access_Describe(xvalue* item, AccessReader* reader);
 
+void Access_Checkout(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
+void Access_Purchase(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Access_Check(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Access_List(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
 void Access_Stats(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);

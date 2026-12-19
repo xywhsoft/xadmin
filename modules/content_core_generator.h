@@ -6,6 +6,18 @@ typedef struct ContentCoreFile {
 	char* data;
 } ContentCoreFile;
 
+static bool ContentCore_RequiresNative(xvalue* spec)
+{
+	xvalue* caps = ValueGet(spec, "capabilities");
+	for (size_t i = 0; i < ValueCount(caps); ++i) {
+		xvalue* cap = xrtValueArrayGet(caps, i);
+		const char* key = ValueText(cap, "key");
+		const char* stages = ValueText(ValueGet(cap, "config"), "reviewStages");
+		if (key && !strcmp(key, "content.workflow") && stages && *stages) return true;
+	}
+	return false;
+}
+
 static bool ContentCore_Eligible(xvalue* spec)
 {
 	xvalue* fields = ValueGet(spec, "fields");

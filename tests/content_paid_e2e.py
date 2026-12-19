@@ -1,0 +1,72 @@
+"""Cash-backed reading permissions, including refund and retry on an isolated site."""
+import json
+from mainline_recovery_e2e import server, spare_port
+from smoke import PASSWORD, USER, client_hash, fixture, request
+
+
+def main():
+    port = spare_port()
+    site = fixture(port)
+    origin = f'http://127.0.0.1:{port}'
+    (site / 'data/db/identity.json').write_text(json.dumps({'public_origin': origin}))
+    xid = 'qa.paid'
+    admin = '/admin/api/plugin/' + xid
+    public = '/api/plugin/' + xid
+    with server(site, port):
+        _, h, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
+        cookie = h['Set-Cookie'].split(';')[0]
+
+        def call(path, body=None, who=cookie, headers=None, status=200):
+            code, _, raw = request(port, 'GET' if body is None else 'POST', path, body, who, headers)
+            assert code == status, (path, code, raw[:600])
+            reply = json.loads(raw)
+            assert status != 200 or reply.get('result', True), (path, reply)
+            return reply
+
+        owner = call('/api/v1/register', {'username': 'paid_reader', 'password': PASSWORD}, None, status=201)['data']['id']
+        token = call('/api/v1/login', {'identifier': 'paid_reader', 'password': PASSWORD}, None)['data']['access_token']
+        bearer = {'Authorization': 'Bearer ' + token}
+        call('/admin/content/save', {'xid': xid, 'title': 'Paid reading', 'fields': [{'name': 'title', 'type': 'text'}],
+                                     'capabilities': [{'key': 'content.access'}, {'key': 'content.category'}]})
+        call('/admin/content/generate', {'xid': xid})
+        call('/admin/plugin/enable', {'name': xid})
+        cat = call(admin + '/category/save', {'title': 'Paid', 'slug': 'paid', 'status': 1})['id']
+        item = call(admin + '/save', {'categoryId': cat, 'data': {'title': 'Article'}})['id']
+        call(admin + '/access/rule/save', {'accessMode': 'paid', 'status': 1, 'targetType': 'category', 'targetId': cat, 'price': 75})
+        order = {'operationId': 'purchase.1', 'contentId': item, 'price': 75}
+        path = public + '/access/purchase'
+        code, _, html = request(port, 'GET', public + f'/access/checkout?contentId={item}')
+        assert code == 200 and b'operationId' in html and b'{{PLUGIN_XID}}' not in html
+
+        def check(allowed):
+            data = call(public + f'/access/check?contentId={item}', None, None, bearer)['data']
+            assert data['inherited'] and data['orderValidated'] == data['allowed'] == allowed, data
+            assert call(public + '/list', None, None, bearer)['count'] == int(allowed)
+            assert not call(public + '/list', None, None)['count']
+
+        check(False)
+        call(path, order, None, bearer, 503)
+        call('/admin/plugin/enable', {'name': 'billing'})
+        call(path, dict(order, price=1), None, bearer, 409)
+        call(path, order, None, bearer, 402)
+        csrf = {'X-CSRF-Token': call('/admin/billing/state')['data']['csrf_token'], 'Origin': origin}
+        call('/admin/billing/adjust', {'member_id': owner, 'amount_micros': 1000000, 'operation_id': 'topup.1',
+                                      'reason': 'Test'}, cookie, csrf)
+        receipt = call(path, order, None, bearer)
+        assert receipt['chargedMicros'] == 750000
+        assert call(path, order, None, bearer) == receipt
+        assert call(path, dict(order, operationId='another'), None, bearer) == receipt
+        check(True)
+        assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 250000
+        call('/admin/billing/refund', {'request_id': receipt['requestId'], 'operation_id': 'refund.1',
+                                       'reason': 'Test'}, cookie, csrf)
+        check(False)
+        call(path, order, None, bearer, 409)
+        assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 1000000
+        assert call(path, dict(order, operationId='repurchase'), None, bearer)['requestId'] != receipt['requestId']
+        check(True)
+    print('PASS paid access, pricing, receipts, retry, refund, repurchase')
+
+
+if __name__ == '__main__':
+    main()

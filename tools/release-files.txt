@@ -5,6 +5,7 @@ content/capability-pack/content.access/effects.json
 content/capability-pack/content.access/instance.xform.json
 content/capability-pack/content.access/native/access.h
 content/capability-pack/content.access/native/access.html.tpl
+content/capability-pack/content.access/native/checkout.html.tpl
 content/capability-pack/content.access/native/access_admin.c
 content/capability-pack/content.access/native/access_indexes.sql
 content/capability-pack/content.access/native/access_internal.h
@@ -376,6 +377,7 @@ docs/plugin-channels.md
 docs/sms-service.md
 docs/two-factor-auth.md
 docs/xs-current-api.md
+include/xadmin/content_review.h
 include/xadmin/content_schedule_time.h
 include/xadmin/content_time.h
 include/xadmin/http_client.h

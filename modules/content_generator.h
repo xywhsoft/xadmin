@@ -3071,6 +3071,10 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	capabilities = ValueGet(spec, "capabilities");
 	if (!ContentNative_Collect(&nativePlan, capabilities, &validateError)) goto invalid_native;
 	buildCore = !nativePlan.hasLegacy && ContentCore_Eligible(spec);
+	if (!buildCore && ContentCore_RequiresNative(spec)) {
+		validateError = xrtStrDup("ordered review requires native-core");
+		goto invalid_native;
+	}
 	if (buildCore && nativePlan.packs.Count) {
 		if (!ContentNative_AppendFields(&nativePlan, spec, &validateError) || !Content_SpecValidate(spec, &validateError))
 			goto invalid_native;

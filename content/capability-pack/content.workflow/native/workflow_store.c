@@ -1,4 +1,5 @@
 #include "workflow_internal.h"
+#include "xadmin/content_review.h"
 
 WorkflowStore Workflow;
 
@@ -6,6 +7,8 @@ WorkflowStore Workflow;
 	"AND action IN ('submit','reject','offline','schedule','publish','scheduled-publish') ORDER BY id DESC LIMIT 1),0)"
 
 static const char* const WorkflowWriteSql[] = {
+	[WORKFLOW_CHAIN] = "SELECT action,operator_id,assignee_id FROM content_workflow_log WHERE content_id=?1 AND id>="
+		WORKFLOW_ROUND " ORDER BY id LIMIT 11",
 	[WORKFLOW_ITEM] = "SELECT status,is_draft,category_id FROM content_item WHERE id=?1 AND delete_time=0",
 	[WORKFLOW_LOG_ADD] = "INSERT INTO content_workflow_log(content_id,action,from_status,to_status,from_draft,to_draft,"
 		"reason,operator_id,assignee_id,create_time) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -33,6 +36,14 @@ bool Workflow_Configure(const xvalue* config)
 		.pollSeconds = Pack_Limit(ValueInt(config, "schedulePollSeconds"), 0, 3600),
 		.distinctApprovers = ValueBool(config, "requireDistinctApprovers")
 	};
+	Workflow.options.stageCount = XAdmin_ReviewStages(ValueText(config, "reviewStages"), Workflow.options.stages);
+	if (Workflow.options.stageCount < 0) return false;
+	if (Workflow.options.stageCount) {
+		if (Content_PublicStatus() <= 1) return false;
+		Workflow.options.approvals = Workflow.options.stageCount;
+		Workflow.options.distinctApprovers = true;
+		Workflow.options.pollSeconds = 0;
+	}
 	if (Workflow.options.bodyLimit < 512) Workflow.options.bodyLimit = 512;
 	return true;
 }
@@ -130,6 +141,9 @@ void Workflow_Stop(void)
 
 const char* Workflow_AfterWrite(sqlite3* db, const ContentMutation* mutation)
 {
+	if (Workflow.options.stageCount && mutation->kind == CONTENT_SAVE_ITEM &&
+		mutation->origin != CONTENT_MUTATION_WORKFLOW && !mutation->draft && mutation->status >= 1)
+		return "save as draft and submit to the ordered reviewers";
 	sqlite3_stmt* wipe = Workflow.sql[WORKFLOW_SCHEDULE_REMOVE];
 	if (db != Workflow.db || (wipe && (mutation->kind == CONTENT_REMOVE_ITEM || !mutation->draft) &&
 		!Pack_Done(wipe, Pack_BindInt(wipe, 1, mutation->id)))) return "could not clear workflow schedule";

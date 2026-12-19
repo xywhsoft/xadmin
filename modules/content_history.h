@@ -98,6 +98,10 @@ static void Content_PreviewModel(xvalue* spec, xvalue* advisor)
 	bool ok = sources && migrations && ContentNative_Collect(&plan, ValueGet(spec, "capabilities"), &error);
 	bool native = !plan.hasLegacy && ContentCore_Eligible(spec);
 	ValueSetText(advisor, "engine", native ? "native-core" : "managed-compat");
+	if (ok && !native && ContentCore_RequiresNative(spec)) {
+		error = xrtStrDup("ordered review requires native-core");
+		ok = false;
+	}
 	if (ok && native && plan.packs.Count)
 		ok = ContentNative_AppendFields(&plan, spec, &error) && Content_SpecValidate(spec, &error) &&
 			ContentNative_Assemble(&plan, plugin, sources, &error);

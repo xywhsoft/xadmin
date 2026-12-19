@@ -44,6 +44,12 @@
           "step": 512
         },
         {
+          "name": "reviewStages",
+          "type": "text",
+          "label": "按顺序审核的管理员 ID（逗号分隔，启用状态流后覆盖审核次数）",
+          "value": ""
+        },
+        {
           "name": "requiredApprovals",
           "type": "number",
           "label": "发布所需审核通过次数",

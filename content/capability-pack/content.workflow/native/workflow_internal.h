@@ -11,7 +11,7 @@ typedef enum WorkflowAction {
 } WorkflowAction;
 
 typedef enum WorkflowQuery {
-	WORKFLOW_ITEM, WORKFLOW_LOG_ADD, WORKFLOW_NOTIFY_ADD, WORKFLOW_APPROVAL_COUNT, WORKFLOW_APPROVED_BY,
+	WORKFLOW_ITEM, WORKFLOW_LOG_ADD, WORKFLOW_NOTIFY_ADD, WORKFLOW_APPROVAL_COUNT, WORKFLOW_APPROVED_BY, WORKFLOW_CHAIN,
 	WORKFLOW_DUE, WORKFLOW_BLOCKED, WORKFLOW_SCHEDULE_ADD, WORKFLOW_SCHEDULE_REMOVE,
 	WORKFLOW_LOG_LIST, WORKFLOW_NOTIFICATION_LIST, WORKFLOW_TODO_LIST,
 	WORKFLOW_LOG_SUMMARY, WORKFLOW_LOG_ACTIONS, WORKFLOW_NOTIFICATION_SUMMARY,
@@ -21,6 +21,8 @@ typedef enum WorkflowQuery {
 typedef struct WorkflowOptions {
 	int runLimit, listLimit, reasonLimit, bodyLimit, approvals, pollSeconds;
 	bool distinctApprovers;
+	int stageCount;
+	int64 stages[10];
 } WorkflowOptions;
 
 typedef struct WorkflowStore {

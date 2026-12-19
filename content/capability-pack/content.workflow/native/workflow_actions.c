@@ -28,8 +28,49 @@ static const char* Workflow_Approve(WorkflowChange* change)
 	return ok ? NULL : "could not count workflow approvals";
 }
 
+/* Revalidate the whole current round after a reload. Historical approvals
+ * cannot silently satisfy a different reviewer sequence. */
+static const char* Workflow_Ordered(WorkflowChange* change)
+{
+	if (!Workflow.options.stageCount) return NULL;
+	switch (change->action) {
+	case WORKFLOW_SUBMIT:
+		if (!change->fromDraft && change->fromStatus == 1) return "already in review";
+		change->assigneeId = Workflow.options.stages[0];
+		return NULL;
+	case WORKFLOW_OFFLINE:
+		return NULL;
+	case WORKFLOW_APPROVE:
+	case WORKFLOW_REJECT:
+		break;
+	default:
+		return "ordered review requires approval before publication";
+	}
+	if (change->fromDraft || change->fromStatus != 1) return "submit the draft first";
+	sqlite3_stmt* stmt = Workflow.sql[WORKFLOW_CHAIN];
+	int stage = -1;
+	int rc = SQLITE_ERROR;
+	if (Pack_BindInt(stmt, 1, change->id)) {
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+			const char* action = (const char*)sqlite3_column_text(stmt, 0);
+			if (stage + 1 >= Workflow.options.stageCount || !action || strcmp(action, stage < 0 ? "submit" : "approve") ||
+				(stage >= 0 && sqlite3_column_int64(stmt, 1) != Workflow.options.stages[stage]) ||
+				sqlite3_column_int64(stmt, 2) != Workflow.options.stages[stage + 1]) break;
+			stage++;
+		}
+	}
+	Pack_Reset(stmt);
+	if (rc != SQLITE_DONE || stage < 0) return "review plan changed, return to draft and resubmit";
+	if (change->operatorId != Workflow.options.stages[stage]) return "only the assigned reviewer can act at this stage";
+	change->assigneeId = change->action == WORKFLOW_APPROVE && stage + 1 < Workflow.options.stageCount ?
+		Workflow.options.stages[stage + 1] : 0;
+	return NULL;
+}
+
 static const char* Workflow_Transition(WorkflowChange* change)
 {
+	const char* ordered = Workflow_Ordered(change);
+	if (ordered) return ordered;
 	int publicStatus = Content_PublicStatus();
 	bool online = !change->fromDraft && change->fromStatus >= publicStatus;
 	bool review = publicStatus > 1;

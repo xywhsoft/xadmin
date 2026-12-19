@@ -25,7 +25,8 @@
     "headers": ["native/access.h"],
     "sources": ["native/access_policy.c", "native/access_admin.c", "native/access_password.c"],
     "files": ["native/access_internal.h"],
-    "embed": [{"file": "native/access.html.tpl", "symbol": "AccessPage", "domSuffix": "Access"}],
+    "embed": [{"file": "native/access.html.tpl", "symbol": "AccessPage", "domSuffix": "Access"},
+              {"file": "native/checkout.html.tpl", "symbol": "AccessCheckout", "domSuffix": "Checkout"}],
     "migrations": [
       {"version": 1, "file": "schema.sql"},
       {"version": 2, "file": "native/access_indexes.sql"}
@@ -41,6 +42,8 @@
     "start": "Access_Start",
     "stop": "Access_Stop",
     "routes": [
+      {"scope": "public", "path": "/access/checkout", "handler": "Access_Checkout"},
+      {"scope": "public", "path": "/access/purchase", "handler": "Access_Purchase"},
       {"scope": "public", "path": "/access/check", "handler": "Access_Check"},
       {"scope": "admin", "path": "/access/rule/list", "handler": "Access_List"},
       {"scope": "admin", "path": "/access/rule/stats", "handler": "Access_Stats"},

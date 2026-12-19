@@ -159,13 +159,19 @@ static bool Workflow_BuildPlan(xvalue* stats)
 		xrtValueRelease(row);
 	}
 	for (size_t i = 0; ok && i < WORKFLOW_ACTION_COUNT; i++) {
+		if (Workflow.options.stageCount && (i == WORKFLOW_PUBLISH || i == WORKFLOW_SCHEDULE || i == WORKFLOW_SCHEDULED)) continue;
 		xvalue* row = ValueObject();
 		ok = row && ValueSetText(row, "action", WorkflowActions[i]) && ValueSetText(row, "fromNode", from[i]) &&
 			ValueSetText(row, "toNode", to[i]) && ValueSetText(row, "permission", WorkflowPermissions[i]) &&
 			ValueSetBool(row, "automatic", i == WORKFLOW_SCHEDULED) && ValueArrayRef(transitions, row);
 		xrtValueRelease(row);
 	}
-	ok = ok && ValueSetText(plan, "modelVersion", "workflow-v1-requiredApprovals-compatible") &&
+	xvalue* stages = ValueArray();
+	for (int i = 0; ok && i < Workflow.options.stageCount; i++)
+		ok = stages && ValueArrayOwn(stages, xrtValueInt(Workflow.options.stages[i]));
+	ok = ok && stages && ValueSetRef(plan, "reviewStages", stages);
+	xrtValueRelease(stages);
+	ok = ok && ValueSetText(plan, "modelVersion", Workflow.options.stageCount ? "workflow-v2-ordered" : "workflow-v1-requiredApprovals-compatible") &&
 		ValueSetInt(plan, "requiredApprovals", Workflow.options.approvals) &&
 		ValueSetBool(plan, "requireDistinctApprovers", Workflow.options.distinctApprovers) &&
 		ValueSetRef(plan, "nodes", nodeList) && ValueSetRef(plan, "transitions", transitions) && ValueSetRef(stats, "workflowPlan", plan);

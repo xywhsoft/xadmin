@@ -5,7 +5,7 @@
     {"name": "required_read_level", "title": "阅读等级", "storage": {"type": "integer"}, "showInList": false}
   ],
   "adminPages": ["access"],
-  "publicApis": ["access.check"],
+  "publicApis": ["access.check", "access.purchase"],
   "permissions": ["access.view", "access.manage"],
   "events": ["content.beforeRead", "category.accessInherit"],
   "runtime": {
@@ -13,7 +13,7 @@
     "categoryRuleTarget": "content_id = -category_id",
     "contentRulePriority": "content rule overrides category rule",
     "passwordHash": "xsha256 salted transitional hash, xrt64/plaintext compatible",
-    "paidMode": "returns payRequired and price; order validation is a later integration"
+    "paidMode": "price in CNY fen, cash purchase via xadmin.billing.purchase, active receipt or trusted session grant"
   },
   "tasks": []
 }

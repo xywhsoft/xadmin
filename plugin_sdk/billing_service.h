@@ -77,4 +77,17 @@ typedef struct XBillingCashService {
     int (*pay)(const char* operation_id,const XBillingCashPayment* payment);
     int (*lookup)(const char* operation_id,XBillingCashPayment* out);
 } XBillingCashService;
+/* Optional one-time cash purchase. A refund invalidates the active receipt.
+ * Operation IDs are immutable, including after a refund. */
+#define XADMIN_BILLING_PURCHASE_SERVICE "xadmin.billing.purchase"
+typedef struct XBillingPurchase {
+    uint32_t size;
+    int64_t charged;
+    char request_id[97];
+} XBillingPurchase;
+typedef struct XBillingPurchaseService {
+    uint32_t size, version;
+    int (*lookup)(int64_t member,const char* asset,XBillingPurchase* out);
+    int (*buy)(int64_t member,const char* asset,const char* operation,int64_t amount,XBillingPurchase* out);
+} XBillingPurchaseService;
 #endif

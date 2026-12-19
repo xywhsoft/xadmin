@@ -238,6 +238,32 @@ def main():
         assert history(item) == preserved and state(work) == (2, 0)
         assert [row['id'] for row in search('Pending')] == [work]
 
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+            ids = [db.execute('SELECT id FROM user WHERE user=?', (name,)).fetchone()[0]
+                   for name in (USER, USER + '_denied')]
+        config = model['capabilities'][-1]['config']
+        config['reviewStages'] = f'{ids[0]},{ids[0]}'
+        assert 'reviewStages' in api('POST', '/admin/content/save', model, ok=False)['message']
+        config['reviewStages'] = f'{ids[0]}, {ids[1]}'
+        generate('native-core')
+        api('POST', '/admin/plugin/reload', {'name': xid})
+        plan = api('GET', flow + '/stats')['data']['workflowPlan']
+        assert plan['reviewStages'] == ids
+        assert not any(t['action'] in ('publish', 'schedule') for t in plan['transitions'])
+        ordered = save('Ordered approval')
+        assert action(ordered, 'submit', reviewerId=9)['assigneeId'] == ids[0]
+        action(ordered, 'publish', ok=False)
+        action(ordered, 'schedule', publishAt=native_time() + 60000, ok=False)
+        action(ordered, 'approve', who=reviewer, ok=False)
+        action(ordered, 'reject', who=reviewer, ok=False)
+        first = action(ordered, 'approve')
+        assert first['assigneeId'] == ids[1] and first['approvalPending']
+        action(ordered, 'approve', ok=False)
+        api('POST', admin + '/save', {'id': ordered, 'data': {'headline': 'Changed', 'status': 2}}, ok=False)
+        assert state(ordered) == (1, 0)
+        assert action(ordered, 'approve', who=reviewer)['status'] == 2
+        assert state(ordered) == (2, 0)
+
         auto_xid = 'qa.workflow_queue'
         auto_db = site / 'data/db/plugin' / auto_xid / 'plugin.db'
         auto_admin = f'/admin/api/plugin/{auto_xid}'

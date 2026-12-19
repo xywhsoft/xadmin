@@ -21,6 +21,8 @@ typedef struct AccessOptions {
 
 extern AccessOptions Access;
 
+bool Access_Owns(int64 member, int64 content);
+xvalue* Access_ReadInfo(int64 id, AccessReader* reader);
 bool Access_OpenPolicy(sqlite3* db);
 void Access_ClosePolicy(void);
 char* Access_EncodePassword(int64 target, const char* input);

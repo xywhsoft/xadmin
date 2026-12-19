@@ -1,5 +1,6 @@
 #include "access_internal.h"
 #include "plugin_support.h"
+#include "billing_service.h"
 #include <string.h>
 
 #ifdef XADMIN_CAP_CONTENT_AUDIT_LOG
@@ -53,6 +54,7 @@ static const char* const RuleSql[RULE_STATEMENT_COUNT] = {
 
 AccessOptions Access;
 static sqlite3* AccessDb;
+static char AccessStore[33];
 static sqlite3_stmt* RuleStatements[RULE_STATEMENT_COUNT];
 extern const char AccessPage[];
 
@@ -77,6 +79,14 @@ bool Access_Configure(const xvalue* options)
 bool Access_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 {
 	AccessDb = db;
+	/* A recreated database must not inherit orders from an older site with the same xid. */
+	if (sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS content_access_store(id INTEGER PRIMARY KEY,store TEXT NOT NULL);"
+		"INSERT OR IGNORE INTO content_access_store VALUES(1,lower(hex(randomblob(16))));", NULL, NULL, NULL) != SQLITE_OK) return false;
+	sqlite3_stmt* store = XP_SQL(db, "SELECT store FROM content_access_store WHERE id=1");
+	bool valid = store && sqlite3_step(store) == SQLITE_ROW && sqlite3_column_bytes(store, 0) == 32;
+	if (valid) memcpy(AccessStore, sqlite3_column_text(store, 0), 33);
+	sqlite3_finalize(store);
+	if (!valid) return false;
 	if (!Access_OpenPolicy(db)) return false;
 	for (size_t i = 0; i < RULE_STATEMENT_COUNT; i++) {
 		RuleStatements[i] = XP_SQL(db, RuleSql[i]);
@@ -363,4 +373,72 @@ void Access_View(XS_ServerObject server, XS_HostObject host, XS_RequestObject re
 	(void)server; (void)host; (void)session;
 	if (Access_Method(req, resp, XHTTP_METHOD_GET))
 		xsHttpReplyAuto(resp, 200, "Content-Type: text/html; charset=utf-8\r\nCache-Control: private, no-store\r\n", AccessPage, strlen(AccessPage));
+}
+
+extern const char AccessCheckout[];
+void Access_Checkout(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)session;
+	if (Access_Method(req, resp, XHTTP_METHOD_GET))
+		xsHttpReplyAuto(resp, 200, "Content-Type: text/html; charset=utf-8\r\nCache-Control: private, no-store\r\nX-Frame-Options: DENY\r\n",
+			AccessCheckout, strlen(AccessCheckout));
+}
+
+static int Access_Order(int64 member, int64 id, const char* operation, int64 price, XBillingPurchase* receipt)
+{
+	if (member <= 0 || id <= 0) return 404;
+	XAdminServiceLease lease = NULL;
+	const void* table = NULL;
+	if (XAdmin_AcquireService(NULL, XADMIN_BILLING_PURCHASE_SERVICE, 1, &lease, &table)) return XBILL_UNAVAILABLE;
+	const XBillingPurchaseService* service = table;
+	char asset[96];
+	snprintf(asset, sizeof(asset), "read.%s.%lld", AccessStore, (long long)id);
+	int rc = XBILL_UNAVAILABLE;
+	if (service && service->size >= sizeof(*service) && service->version == 1)
+		rc = operation ? service->buy(member, asset, operation, price * 10000, receipt) : service->lookup(member, asset, receipt);
+	XAdmin_ReleaseService(lease);
+	return rc;
+}
+
+bool Access_Owns(int64 member, int64 id)
+{
+	XBillingPurchase receipt = {sizeof(receipt)};
+	return Access_Order(member, id, NULL, 0, &receipt) == XBILL_OK;
+}
+
+void Access_Purchase(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host;
+	if (xsReqMethodID(req) != XHTTP_METHOD_POST) return Access_Reply(resp, 405, NULL, "POST required");
+	AccessReader reader;
+	Access_InitReader(&reader, req, session);
+	if (reader.memberId <= 0) return Access_Reply(resp, 401, NULL, "member login required");
+	xvalue* body = XP_Body(req, Access.maxBody);
+	const char* key = XP_Text(body, "operationId", 64);
+	int64_t id, price;
+	if (!XP_Id(key, 64) || !XP_Int(body, "contentId", 1, INT64_MAX, &id) ||
+		!XP_Int(body, "price", 1, XBILL_MAX_AMOUNT / 10000, &price)) {
+		xrtValueRelease(body);
+		return Access_Reply(resp, 400, NULL, "contentId, operationId and price in fen required");
+	}
+	char operation[97];
+	snprintf(operation, sizeof(operation), "read.%lld.%s", (long long)reader.memberId, key);
+	xrtValueRelease(body);
+	sqlite3_stmt* item = XP_SQL(AccessDb, "SELECT 1 FROM content_item WHERE id=? AND delete_time=0 AND is_draft=0 AND status>=?");
+	if (item) { sqlite3_bind_int64(item, 1, id); sqlite3_bind_int(item, 2, Content_PublicStatus()); }
+	int rc = item ? sqlite3_step(item) : SQLITE_ERROR;
+	sqlite3_finalize(item);
+	if (rc != SQLITE_ROW) return Access_Reply(resp, rc == SQLITE_DONE ? 404 : 503, NULL, "content unavailable");
+	xvalue* rule = Access_ReadInfo(id, &reader);
+	bool match = rule && ValueBool(rule, "payRequired") && ValueInt(rule, "price") == price &&
+		(!ValueBool(rule, "allowed") || ValueBool(rule, "orderValidated"));
+	xrtValueRelease(rule);
+	if (!match) return Access_Reply(resp, 409, NULL, "check current price and access before purchase");
+	XBillingPurchase receipt = {sizeof(receipt)};
+	rc = Access_Order(reader.memberId, id, operation, price, &receipt);
+	if (rc) return Access_Reply(resp, rc, NULL, rc == 402 ? "insufficient cash" : rc == 409 ? "order conflict" : "billing unavailable");
+	xvalue* result = ValueObject();
+	bool ok = result && ValueSetText(result, "requestId", receipt.request_id) && ValueSetInt(result, "chargedMicros", receipt.charged) &&
+		ValueSetBool(result, "allowed", true);
+	Access_Reply(resp, ok ? 200 : 500, result, ok ? NULL : "retry with the same operationId");
 }

@@ -55,6 +55,10 @@
     [Object.assign({}, data, data.scheduledDue, data.approvalConfig)]);
     const plan = data.workflowPlan;
     $('plan').replaceChildren();
+    if (plan.reviewStages?.length) {
+      table($('plan'), [['stage', '审核顺序'], ['reviewer', '管理员 ID']],
+        plan.reviewStages.map((reviewer, i) => ({stage: i + 1, reviewer})));
+    }
     table($('plan'), [['key', '状态'], ['owner', '处理角色'], ['status', '状态值']], plan.nodes);
     table($('plan'), [['action', '动作'], ['fromNode', '起点'], ['toNode', '结果'], ['permission', '权限']], plan.transitions);
     table($('plan'), [['action', '动作'], ['count', '流转次数'], ['lastTimeText', '最后执行']], data.actionStats);

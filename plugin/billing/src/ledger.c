@@ -64,7 +64,7 @@ static bool Billing_Allocation(const char* request_id,int64_t bucket,int64_t amo
 static int Billing_Reserve(const XBillingReservation* r)
 {
     int64_t now=(int64_t)time(NULL);
-    if(!r || r->size!=sizeof(*r) || !XP_Id(r->request_id,96) || !XP_Id(r->service,64) ||
+    if(!r || r->size!=sizeof(*r) || !XP_Id(r->request_id,96) || !XP_Id(r->service,64) || !strcmp(r->service,"asset.purchase") ||
         !r->model || strlen(r->model)>128 || r->amount<0 || r->amount>XBILL_MAX_AMOUNT ||
         r->expires_at<now+600 || r->expires_at>now+86400)return XBILL_INVALID;
     if(!Billing_Maintain() || !Billing_Periods() || !Billing_Ensure(r->member_id) || !Billing_Begin())return XBILL_UNAVAILABLE;

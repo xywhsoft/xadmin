@@ -12,7 +12,7 @@
     <label>阅读等级 <input name="requiredReadLevel" type="number" min="0" value="0"></label>
     <label>会员组 ID <input name="memberGroupIds" placeholder="以逗号分隔"></label>
     <label>阅读密码 <input name="password" type="password" autocomplete="new-password"></label>
-    <label>价格 <input name="price" type="number" min="0" value="0"></label>
+    <label>价格（分） <input name="price" type="number" min="0" value="0"></label>
     <label>状态 <select name="status" lay-ignore><option value="1">启用</option><option value="0">停用</option></select></label>
     <button class="layui-btn" type="submit">保存规则</button>
     <button class="layui-btn layui-btn-primary" type="reset">新建规则</button>
@@ -61,6 +61,14 @@
     for (const rule of rules) {
       const target = `${rule.targetType === 'category' ? '栏目' : '内容'} ${rule.targetId} ${rule.contentTitle}`;
       const actions = row(table, [target, modeLabels[rule.accessMode], rule.status ? '启用' : '停用', rule.updateTimeText]).insertCell();
+      if (rule.accessMode === 'paid' && rule.targetType === 'content' && rule.status) {
+        const link = document.createElement('a');
+        link.href = '/api/plugin/{{PLUGIN_XID}}/access/checkout?contentId=' + rule.targetId;
+        link.textContent = '购买页 ';
+        link.target = '_blank';
+        link.rel = 'noopener';
+        actions.append(link);
+      }
       actions.append(button('编辑', () => {
         form.reset();
         for (const field of form.elements) {

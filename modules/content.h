@@ -1,4 +1,5 @@
 #include <float.h>
+#include "../include/xadmin/content_review.h"
 
 /* Host metadata uses Unix microseconds. The generated database owns the content. */
 
@@ -707,6 +708,17 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 			if (config && xrtValueType(config) != XVALUE_OBJECT) {
 				if (error) *error = xrtFormat("capabilities[%u].config: invalid config object", i);
 				return false;
+			}
+			if (!strcmp(key, "content.workflow") && ValueGet(config, "reviewStages")) {
+				const char* stages = ValueText(config, "reviewStages");
+				int64 ids[10];
+				int count = stages ? XAdmin_ReviewStages(stages, ids) : -1;
+				xvalue* policy = ValueGet(spec, "policies");
+				const char* flow = ValueText(policy, "statusFlow");
+				if (count < 0 || (count && !ValueBool(policy, "statusFlow") && (!flow || strcmp(flow, "draft-review-published")))) {
+					if (error) *error = xrtStrDup("reviewStages requires statusFlow and 1-10 distinct positive admin IDs separated by commas");
+					return false;
+				}
 			}
 		}
 	}

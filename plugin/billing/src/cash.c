@@ -44,3 +44,58 @@ static int Billing_CashPay(const char* key,const XBillingCashPayment* payment)
     }
     return Billing_End(ok)?0:XBILL_UNAVAILABLE;
 }
+
+/* Use the normal receipt and allocation tables so administrative refunds,
+ * change cursors and the account ledger all agree on ownership. */
+static int Billing_Owned(int64_t member,const char* asset,XBillingPurchase* out)
+{
+    if(member<=0 || !asset || !*asset || strlen(asset)>128 || !out || out->size!=sizeof(*out))return XBILL_INVALID;
+    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT request_id,charged FROM reservation WHERE member_id=? AND model=? AND service='asset.purchase' AND state='settled'");
+    if(s)sqlite3_bind_int64(s,1,member);
+    XP_Bind(s,2,asset);
+    int rc=s?sqlite3_step(s):SQLITE_ERROR;
+    if(rc==SQLITE_ROW){
+        snprintf(out->request_id,sizeof(out->request_id),"%s",sqlite3_column_text(s,0));
+        out->charged=sqlite3_column_int64(s,1);
+    }
+    sqlite3_finalize(s);
+    return rc==SQLITE_ROW?0:rc==SQLITE_DONE?404:XBILL_UNAVAILABLE;
+}
+
+static int Billing_Buy(int64_t member,const char* asset,const char* operation,int64_t amount,XBillingPurchase* out)
+{
+    if(!XP_Id(operation,96) || amount<=0 || amount>XBILL_MAX_AMOUNT)return XBILL_INVALID;
+    if(!Billing_Begin())return XBILL_UNAVAILABLE;
+    int found=Billing_Owned(member,asset,out);
+    if(found!=0 && found!=404){Billing_End(false);return found;}
+    XBillingResult old={sizeof(old)};
+    int prior=Billing_Lookup(operation,&old);
+    if(prior!=404){
+        bool replay=prior==0 && found==0 && !strcmp(operation,out->request_id) && out->charged==amount;
+        Billing_End(false);
+        return replay?0:prior==0?XBILL_CONFLICT:prior;
+    }
+    if(!found){Billing_End(false);return 0;}
+    if(!Billing_Ensure(member)){Billing_End(false);return XBILL_UNAVAILABLE;}
+    sqlite3_stmt* s=XP_SQL(G_DB,"UPDATE account SET cash=cash-? WHERE member_id=? AND cash-reserved>=?");
+    if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,member);sqlite3_bind_int64(s,3,amount);}
+    if(!XP_Done(s)){Billing_End(false);return XBILL_UNAVAILABLE;}
+    if(sqlite3_changes(G_DB)!=1){Billing_End(false);return XBILL_INSUFFICIENT;}
+    s=XP_SQL(G_DB,"INSERT INTO reservation(request_id,member_id,model,amount,charged,service,state,expires_at,created_at,finished_at)"
+        " VALUES(?1,?2,?3,?4,?4,'asset.purchase','settled',0,?5,?5)");
+    XP_Bind(s,1,operation);XP_Bind(s,3,asset);
+    if(s){sqlite3_bind_int64(s,2,member);sqlite3_bind_int64(s,4,amount);sqlite3_bind_int64(s,5,(int64_t)time(NULL));}
+    bool ok=XP_Done(s);
+    if(ok){
+        s=XP_SQL(G_DB,"INSERT INTO allocation(request_id,credit_id,amount,charged) VALUES(?1,0,?2,?2)");
+        XP_Bind(s,1,operation);if(s)sqlite3_bind_int64(s,2,amount);
+        ok=XP_Done(s);
+    }
+    char entry[120];snprintf(entry,sizeof(entry),"asset.buy.%s",operation);
+    ok=ok && Billing_Ledger(member,entry,"purchase",-amount,"cash",operation,asset,"service") && Billing_Changed(operation);
+    if(!Billing_End(ok))return XBILL_UNAVAILABLE;
+    out->charged=amount;
+    snprintf(out->request_id,sizeof(out->request_id),"%s",operation);
+    Billing_Notify(operation);
+    return 0;
+}
