@@ -68,6 +68,13 @@ static void ProbeEcho(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, 
 	(void)s; (void)h; (void)session;
 	xsHttpReplyAuto(resp, 200, HTTP_CT_TEXT, req->body, req->body_size);
 }
+static void ProbeParams(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	char text[8], theme[16];
+	int n = xsReqQueryValue(req, "v", text, sizeof(text));
+	int m = xsReqCookieValue(req, "theme", theme, sizeof(theme));
+	xsHttpReplyFormat(resp, 200, HTTP_CT_TEXT, "%d:%s|%d:%s", n, text, m, theme);
+}
 static void ProbeReplyFailure(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)s; (void)h; (void)req; (void)session;
@@ -95,6 +102,7 @@ void ServiceInit(XS_HostInfo* host)
 	AddStaticRouteHTTP("/__test/admin-session", XHTTP_METHOD_POST, ProbeAdminSession, false);
 	Public(AddStaticRouteHTTP("/__test/crash", XHTTP_METHOD_GET, ProbeCrash, false));
 	Public(AddStaticRouteHTTP("/__test/reload", XHTTP_METHOD_POST, ProbeReload, false));
+	Public(AddStaticRouteHTTP("/__test/params", XHTTP_METHOD_GET, ProbeParams, false));
 	Public(AddStaticRouteHTTP("/__test/echo", XHTTP_METHOD_POST, ProbeEcho, false));
 	Public(AddStaticRouteHTTP("/__test/reply-failure", XHTTP_METHOD_GET, ProbeReplyFailure, false));
 	G_Ready = RouteHTTP_Compile();

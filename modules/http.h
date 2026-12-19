@@ -8,6 +8,7 @@ typedef struct XAdminRequest {
 	XS_HttpReq* raw;
 	char* path;
 	char* query;
+	size_t query_size;
 	char* body;
 	size_t body_size;
 	char remote[128];
@@ -51,40 +52,55 @@ static int XAdmin_StreamFinish(XS_RequestObject req, bool success);
 #define xsReqMethod(req) ((req)->method)
 #define xsReqMethodID(req) ((req)->raw->head->MethodCode)
 
-static int XA_ReadParam(const char* text, char delimiter, const char* name, char* out, size_t capacity, bool decode)
+static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* out, size_t capacity, bool decode)
 {
-	const char* item = text;
 	if (!out || !capacity) return -1;
 	out[0] = 0;
-	while (item && *item) {
-		const char* end = strchr(item, delimiter);
-		const char* equal;
-		if (!end) end = item + strlen(item);
+	if (!text.Size) return -1;
+	const char* item = text.Data;
+	const char* limit = item + text.Size;
+	size_t keyLen = strlen(name);
+	while (item < limit) {
+		const char* end = memchr(item, delimiter, limit - item);
+		if (!end) end = limit;
 		while (item < end && (*item == ' ' || *item == '\t')) item++;
-		equal = memchr(item, '=', end - item);
-		if (equal && (size_t)(equal - item) == strlen(name) && !memcmp(item, name, equal - item)) {
-			size_t size = end - equal - 1;
-			char* value = xrtStrDupN(equal + 1, size);
+		const char* equal = memchr(item, '=', end - item);
+		if (equal && (size_t)(equal - item) == keyLen && !memcmp(item, name, keyLen)) {
+			const char* src = equal + 1;
+			size_t n = end - src;
+			/* 编码参数须先完整校验再截断，避免漏掉缓冲区以外的 %00。 */
+			bool encoded = decode && memchr(src, '%', n);
+			if (!encoded && n >= capacity) n = capacity - 1;
+			char* value = n < capacity ? out : xrtStrDupN(src, n);
 			if (!value) return -1;
+			if (value == out) memcpy(out, src, n);
 			if (decode) {
-				char* cursor;
-				for (cursor = value; *cursor; cursor++) if (*cursor == '+') *cursor = ' ';
-				if (!xrtPercentDecode(xrtStrViewN(value, size), value, size, &size) || memchr(value, 0, size)) {
-					xrtFree(value); return -1;
+				char* plus = memchr(value, '+', n);
+				while (plus) {
+					*plus++ = ' ';
+					plus = memchr(plus, '+', value + n - plus);
 				}
 			}
-			if (size >= capacity) size = capacity - 1;
-			memcpy(out, value, size); out[size] = 0;
-			xrtFree(value);
-			return (int)size;
+			if (encoded && (!xrtPercentDecode(xrtStrViewN(value, n), value, n, &n) || memchr(value, 0, n))) {
+				if (value != out) xrtFree(value);
+				out[0] = 0;
+				return -1;
+			}
+			if (value != out) {
+				if (n >= capacity) n = capacity - 1;
+				memcpy(out, value, n);
+				xrtFree(value);
+			}
+			out[n] = 0;
+			return (int)n;
 		}
-		item = *end ? end + 1 : end;
+		item = end < limit ? end + 1 : end;
 	}
 	return -1;
 }
 static int xsReqQueryValue(XS_RequestObject req, const char* name, char* out, size_t capacity)
 {
-	return XA_ReadParam(req->query, '&', name, out, capacity, true);
+	return XA_ReadParam(xrtStrViewN(req->query, req->query_size), '&', name, out, capacity, true);
 }
 static bool xsReqRouteValue(XS_RequestObject req, const char* name, xstrview* out)
 {
@@ -99,13 +115,12 @@ static bool xsReqRouteValue(XS_RequestObject req, const char* name, xstrview* ou
 static int xsReqCookieValue(XS_RequestObject req, const char* name, char* out, size_t capacity)
 {
 	size_t i;
-	if (capacity) out[0] = 0;
+	if (!out || !capacity) return -1;
+	out[0] = 0;
 	for (i = 0; i < req->raw->head->FieldCount; i++) {
 		const xhttpfield* field = &req->raw->head->Fields[i];
 		if (xrtStrCaseEqual(field->Name, XRT_STR_LITERAL("Cookie"))) {
-			char* text = xrtStrDupView(field->Value);
-			int found = XA_ReadParam(text, ';', name, out, capacity, false);
-			xrtFree(text);
+			int found = XA_ReadParam(field->Value, ';', name, out, capacity, false);
 			if (found >= 0) return found;
 		}
 	}

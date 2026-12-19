@@ -4,14 +4,16 @@
  */
 static void XAdmin_Dispatch(XAdminRequest* req, const RouteInfo* route, bool alias)
 {
-	char id[128] = {0}; xvalue* session; XAdminRouteProc proc = NULL; int i;
+	xvalue* session; XAdminRouteProc proc = NULL; int i;
 	PluginInstance* owner = route->PluginOwner;
 	if (owner && (!owner->started || owner->stopping || G_PluginChannelsStopping)) {
 		XA_Reply(req,503,"plugin is stopping",NULL,NULL); return;
 	}
-	xsReqCookieValue(req, route->bAdmin ? "XSID" : "MSID", id, sizeof(id));
-	if (route->bAdmin) session=Session_Acquire(true,id);
-	else {
+	if (route->bAdmin) {
+		char id[128];
+		xsReqCookieValue(req, "XSID", id, sizeof(id));
+		session = Session_Acquire(true, id);
+	} else {
 		bool invalid=false;session=XA_RequestSession(req,&invalid);
 		/* Invalid explicit Bearer never falls back to cookies or anonymous login. */
 		bool duplicate=false;const xhttpfield* authorization=XA_Header(req,"Authorization",&duplicate);
@@ -102,6 +104,7 @@ XS_RequestResult RequestProc(XS_HttpReq* raw)
 	query = strchr(target, '?');
 	if (query) *query++ = 0;
 	req.path = target; req.query = query ? query : "";
+	req.query_size = query ? raw->head->Target.Size - (size_t)(query - target) : 0;
 	snprintf(req.method, sizeof(req.method), "%.*s", (int)raw->head->Method.Size, raw->head->Method.Data);
 	stream = raw->tcp ? raw->tcp : xrtTlsStreamTransport(raw->tls);
 	if (xrtNetStreamRemote(stream, &addr)) xrtNetAddrText(&addr, req.remote, sizeof(req.remote));

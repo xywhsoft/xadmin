@@ -247,6 +247,12 @@ def checks(port, target, protected=False, functional_only=False):
         assert request(port, method, '/__test/crud')[0] == 200
     assert request(port, 'OPTIONS', '/__test/crud')[0] == 405
     print('PASS dynamic/static routing, repeated slots, CRUD and 405/Allow')
+    for query, expected in [('id=4', b'-1:'), ('v=', b'0:'), ('v=a%2Bb+c&v=other', b'5:a+b c'),
+                            ('v=123456789', b'7:1234567'), ('v=%26%3D%25', b'3:&=%'),
+                            ('v=123456789%00', b'-1:'), ('v=x%00', b'-1:')]:
+        status, _, body = request(port, 'GET', '/__test/params?' + query,
+                                  cookie='view=1;  theme=a+%20=b; theme=second')
+        assert status == 200 and body == expected + b'|7:a+%20=b', (query, status, body)
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
     try:
         chunks = [b'hello ', b'chunked ', b'body']

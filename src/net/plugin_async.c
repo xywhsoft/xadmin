@@ -88,7 +88,9 @@ static int XAdmin_DeferRoute(XAdminPluginHandle handle, XS_RequestObject req,
     job->head.Flags |= XHTTP1_CONNECTION_CLOSE;
     job->head.Method = job->head.Target = job->head.Reason = (xstrview){0};
     job->req.body_size = req->body_size;
-    job->req.path = xrtStrDup(req->path); job->req.query = xrtStrDup(req->query);
+    job->req.path = xrtStrDup(req->path);
+    job->req.query_size = req->query_size;
+    job->req.query = xrtStrDupN(req->query, req->query_size);
     job->req.body = xrtStrDupN(req->body ? req->body : "",req->body_size);
     memcpy(job->req.remote,req->remote,sizeof(job->req.remote));
     memcpy(job->req.method,req->method,sizeof(job->req.method));
