@@ -8,20 +8,18 @@ static void Sched_ExportCommon(XS_RequestObject objReq, XS_ResponseObject objRes
 	xvalue* data = xrtValueArray();
 	size_t size = 0;
 	char* json;
-	str header;
 
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT name, scheduleType, execType, shellType, codeText, customText, cronExpr, onceAt, "
-		"intervalValue, intervalUnit, startAt, timeoutSec, overlapPolicy, misfirePolicy, workDir, "
-		"parallelLimit, retryCount, retryDelaySec FROM sched_task WHERE isDelete = 0 AND systemKey IS NULL ORDER BY id ASC",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		xvalue* keep = NULL;
-		xvalue* form = NULL;
-		if (selected) {
-			form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-			/* keep 为 ValueGet 借用引用（不可直接 release），存活期由 form 持有 */
-			keep = form && xrtValueType(form) == XVALUE_OBJECT ? ValueGet(form, "ids") : NULL;
-		}
+#define SCHED_EXPORT_SQL \
+	"SELECT name, scheduleType, execType, shellType, codeText, customText, cronExpr, onceAt, " \
+	"intervalValue, intervalUnit, startAt, timeoutSec, overlapPolicy, misfirePolicy, workDir, " \
+	"parallelLimit, retryCount, retryDelaySec FROM sched_task WHERE isDelete = 0 AND systemKey IS NULL "
+	const char* sql = selected
+		? SCHED_EXPORT_SQL "AND id IN (SELECT value FROM json_each(?1,'$.ids') "
+			"WHERE type='integer' AND json_type(?1,'$.ids')='array') ORDER BY id"
+		: SCHED_EXPORT_SQL "ORDER BY id";
+#undef SCHED_EXPORT_SQL
+	if (sqlite3_prepare_v3(G_DB, sql, -1, 0, &stmt, NULL) == SQLITE_OK) {
+		if (selected) sqlite3_bind_text(stmt, 1, XAdmin_ReqBody(objReq), (int)XAdmin_ReqBodyLen(objReq), SQLITE_STATIC);
 		while (sqlite3_step(stmt) == SQLITE_ROW) {
 			xvalue* row = xrtValueObject();
 			ValueSetText(row, "name", Sched_SQLiteTextOrEmpty(stmt, 0));
@@ -45,13 +43,11 @@ static void Sched_ExportCommon(XS_RequestObject objReq, XS_ResponseObject objRes
 			xrtValueArrayAppendNew(data, row);
 		}
 		sqlite3_finalize(stmt);
-		xrtValueRelease(form); /* 借用的 keep 随容器一并释放（M7：原实现泄漏 form 且过度释放借用） */
 	}
 	json = xrtJsonStringify(data, false, &size);
 	xrtValueRelease(data);
-	header = xrtFormat("Content-Type: application/json; charset=utf-8\r\nContent-Disposition: attachment; filename=\"sched_tasks.json\"\r\n");
-	xsHttpReplyAuto(objResp, 200, header, json, 0);
-	xrtFree(header);
+	xsHttpReplyAuto(objResp, 200, "Content-Type: application/json; charset=utf-8\r\n"
+		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", json, size);
 	xrtFree(json);
 }
 

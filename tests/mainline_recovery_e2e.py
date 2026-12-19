@@ -123,7 +123,21 @@ def main():
         assert admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
         admin('POST', '/admin/sched/task/batch_enable', {'ids': [once], 'enabled': 0})
         assert not admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
+        other = admin('POST', '/admin/sched/task/save', dict(task, enabled=0, name='other'))['id']
+
+        def exported(body=None):
+            method, path = ('GET', 'export') if body is None else ('POST', 'export_selected')
+            code, _, raw = request(port, method, '/admin/sched/' + path, body, cookie)
+            assert code == 200
+            return [item['name'] for item in json.loads(raw)]
+
+        assert exported() == ['review-edited', 'other']
+        assert exported({'ids': [once, once]}) == ['review-edited']
+        for body in ({}, {'ids': []}, {'ids': once}, {'ids': [0, None, False]}):
+            assert not exported(body)
         admin('DELETE', f'/admin/sched/task/delete?id={once}')
+        assert exported({'ids': [other, once]}) == ['other']
+        admin('DELETE', f'/admin/sched/task/delete?id={other}')
 
         parallel = admin('POST', '/admin/sched/task/save', dict(
             task, name='review-parallel', scheduleType='interval', intervalValue=1, intervalUnit='second',
