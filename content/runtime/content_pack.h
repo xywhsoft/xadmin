@@ -103,6 +103,8 @@ bool Content_RegisterJob(const char* type, ContentJobProc run, ContentJobAuthori
 int64 Content_EnqueueJob(const char* type, const char* target, int64 targetId, const char* dedupe, const char* payload);
 
 int Content_PublicStatus(void);
+bool Content_HasDetailPage(void);
+bool Content_ReviewerAvailable(int64 id);
 const char* Content_SiteTitle(void);
 const char* Content_PluginDataPath(void);
 bool Content_HasCategory(void);

@@ -26,8 +26,9 @@ def main():
         owner = call('/api/v1/register', {'username': 'paid_reader', 'password': PASSWORD}, None, status=201)['data']['id']
         token = call('/api/v1/login', {'identifier': 'paid_reader', 'password': PASSWORD}, None)['data']['access_token']
         bearer = {'Authorization': 'Bearer ' + token}
-        call('/admin/content/save', {'xid': xid, 'title': 'Paid reading', 'fields': [{'name': 'title', 'type': 'text'}],
-                                     'capabilities': [{'key': 'content.access'}, {'key': 'content.category'}]})
+        model = {'xid': xid, 'title': 'Paid reading', 'fields': [{'name': 'title', 'type': 'text'}],
+                                     'capabilities': [{'key': 'content.access'}, {'key': 'content.category'}]}
+        call('/admin/content/save', model)
         call('/admin/content/generate', {'xid': xid})
         call('/admin/plugin/enable', {'name': xid})
         cat = call(admin + '/category/save', {'title': 'Paid', 'slug': 'paid', 'status': 1})['id']
@@ -52,6 +53,14 @@ def main():
         csrf = {'X-CSRF-Token': call('/admin/billing/state')['data']['csrf_token'], 'Origin': origin}
         call('/admin/billing/adjust', {'member_id': owner, 'amount_micros': 1000000, 'operation_id': 'topup.1',
                                       'reason': 'Test'}, cookie, csrf)
+        for enabled in (False, True):
+            call('/admin/content/save', dict(model, pages=dict(detail=enabled)))
+            call('/admin/content/generate', {'xid': xid})
+            call('/admin/plugin/reload', {'name': xid})
+            if not enabled:
+                call(path, order, None, bearer, 409)
+                call(public + f'/access/checkout?contentId={item}', None, None, bearer, 409)
+                assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 1000000
         receipt = call(path, order, None, bearer)
         assert receipt['chargedMicros'] == 750000
         assert call(path, order, None, bearer) == receipt

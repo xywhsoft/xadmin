@@ -36,6 +36,8 @@ static const char* Workflow_Ordered(WorkflowChange* change)
 	switch (change->action) {
 	case WORKFLOW_SUBMIT:
 		if (!change->fromDraft && change->fromStatus == 1) return "already in review";
+		for (int i = 0; i < Workflow.options.stageCount; i++)
+			if (!Content_ReviewerAvailable(Workflow.options.stages[i])) return "reviewer unavailable or missing workflow.review";
 		change->assigneeId = Workflow.options.stages[0];
 		return NULL;
 	case WORKFLOW_OFFLINE:
@@ -61,9 +63,10 @@ static const char* Workflow_Ordered(WorkflowChange* change)
 	}
 	Pack_Reset(stmt);
 	if (rc != SQLITE_DONE || stage < 0) return "review plan changed, return to draft and resubmit";
-	if (change->operatorId != Workflow.options.stages[stage]) return "only the assigned reviewer can act at this stage";
+	if (change->operatorId != Workflow.options.stages[stage] || !Content_ReviewerAvailable(change->operatorId)) return "only the assigned reviewer can act at this stage";
 	change->assigneeId = change->action == WORKFLOW_APPROVE && stage + 1 < Workflow.options.stageCount ?
 		Workflow.options.stages[stage + 1] : 0;
+	if (change->assigneeId && !Content_ReviewerAvailable(change->assigneeId)) return "next reviewer unavailable";
 	return NULL;
 }
 

@@ -379,6 +379,7 @@ extern const char AccessCheckout[];
 void Access_Checkout(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host; (void)session;
+	if (!Content_HasDetailPage()) return Access_Reply(resp, 409, NULL, "reading page disabled");
 	if (Access_Method(req, resp, XHTTP_METHOD_GET))
 		xsHttpReplyAuto(resp, 200, "Content-Type: text/html; charset=utf-8\r\nCache-Control: private, no-store\r\nX-Frame-Options: DENY\r\n",
 			AccessCheckout, strlen(AccessCheckout));
@@ -412,6 +413,7 @@ void Access_Purchase(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 	if (xsReqMethodID(req) != XHTTP_METHOD_POST) return Access_Reply(resp, 405, NULL, "POST required");
 	AccessReader reader;
 	Access_InitReader(&reader, req, session);
+	if (!Content_HasDetailPage()) return Access_Reply(resp, 409, NULL, "reading page disabled");
 	if (reader.memberId <= 0) return Access_Reply(resp, 401, NULL, "member login required");
 	xvalue* body = XP_Body(req, Access.maxBody);
 	const char* key = XP_Text(body, "operationId", 64);

@@ -172,7 +172,9 @@ try:
     check('R1 dual-write binds', 'Managed_BindFieldColumns(stmt, 8, tblData)' in gen_main, 'column binds missing')
 
     # ---- 删除 ----
-    st, _, body = smoke.request(PORT, 'POST', '/admin/content/delete', {'xid': 'demo.article'}, cookie=cookie)
+    latest = json.loads(smoke.request(PORT, 'GET', '/admin/content/type?xid=demo.article', cookie=cookie)[2])
+    st, _, body = smoke.request(PORT, 'POST', '/admin/content/delete', {'xid': 'demo.article',
+                               'expectedRevision': latest['data']['currentRevision']}, cookie=cookie)
     check('model deleted', json.loads(body).get('result') is True, body[:150])
     st, _, body = smoke.request(PORT, 'GET', '/admin/content/type?xid=demo.article', cookie=cookie)
     check('model gone after delete', json.loads(body).get('result') is False, body[:150])

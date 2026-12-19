@@ -748,6 +748,17 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 				const char* stages = ValueText(config, "reviewStages");
 				int64 ids[10];
 				int count = stages ? XAdmin_ReviewStages(stages, ids) : -1;
+				for (int stage = 0; stage < count; stage++) {
+					sqlite3_stmt* check = NULL;
+					bool active = sqlite3_prepare_v2(G_DB, "SELECT 1 FROM user u JOIN role r ON r.id=u.role "
+						"WHERE u.id=? AND u.isDelete=0 AND r.isDelete=0", -1, &check, NULL) == SQLITE_OK &&
+						sqlite3_bind_int64(check, 1, ids[stage]) == SQLITE_OK && sqlite3_step(check) == SQLITE_ROW;
+					sqlite3_finalize(check);
+					if (!active) {
+						if (error) *error = xrtFormat("reviewStages 第 %d 位审核人或角色不可用", stage + 1);
+						return false;
+					}
+				}
 				xvalue* policy = ValueGet(spec, "policies");
 				const char* flow = ValueText(policy, "statusFlow");
 				if (count < 0 || (count && !ValueBool(policy, "statusFlow") && (!flow || strcmp(flow, "draft-review-published")))) {
@@ -958,7 +969,7 @@ static xvalue* Content_GetModelByXid(const char* xid)
 	return model;
 }
 
-static bool Content_DeleteModelByXid(const char* xid, str* error)
+static bool Content_DeleteModelByXid(const char* xid, int64 expected, str* error)
 {
 	sqlite3_stmt* stmt = NULL;
 	int modelId = 0;
@@ -977,18 +988,19 @@ static bool Content_DeleteModelByXid(const char* xid, str* error)
 		if (error) *error = xrtStrDup("begin transaction failed");
 		return false;
 	}
-	if (sqlite3_prepare_v2(G_DB, "UPDATE content_model SET status='deleted', update_time=? WHERE id=? AND status <> 'deleted'", -1, &stmt, NULL) != SQLITE_OK) {
+	if (sqlite3_prepare_v2(G_DB, "UPDATE content_model SET status='deleted', update_time=? WHERE id=? AND current_revision=? AND status <> 'deleted'", -1, &stmt, NULL) != SQLITE_OK) {
 		ContentDB_Rollback();
 		if (error) *error = xrtStrDup("prepare delete failed");
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, now);
 	sqlite3_bind_int(stmt, 2, modelId);
+	sqlite3_bind_int64(stmt, 3, expected);
 	ok = (sqlite3_step(stmt) == SQLITE_DONE) && (sqlite3_changes(G_DB) > 0);
 	sqlite3_finalize(stmt);
 	if (!ok) {
 		ContentDB_Rollback();
-		if (error) *error = xrtStrDup("delete model failed");
+		if (error) *error = xrtStrDup("模型修订已变化或缺少修订号，请刷新后再删除");
 		return false;
 	}
 	ok = sqlite3_prepare_v2(G_DB, "DELETE FROM content_model_pack WHERE model_id=?", -1, &stmt, NULL) == SQLITE_OK;

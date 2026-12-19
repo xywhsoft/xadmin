@@ -22,8 +22,8 @@ var ContentApi = {
 	saveModel: function(spec, revision) {
 		return ContentApi.request('/admin/content/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({spec:spec, expectedRevision:revision})});
 	},
-	deleteModel: function(xid) {
-		return ContentApi.request('/admin/content/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({xid:xid})});
+	deleteModel: function(xid, revision) {
+		return ContentApi.request('/admin/content/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({xid:xid,expectedRevision:revision})});
 	},
 	getRevisions: function(xid) {
 		return ContentApi.request('/admin/content/revisions?xid=' + encodeURIComponent(xid));

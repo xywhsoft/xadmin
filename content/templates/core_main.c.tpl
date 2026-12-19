@@ -16,6 +16,23 @@
 
 static xatomic32 G_PageSize = XRT_ATOMIC32_INIT(CONTENT_PAGE_SIZE);
 static int G_ContentMenuParent;
+
+bool Content_HasDetailPage(void) { return CONTENT_DETAIL_PAGE_ENABLED; }
+
+#ifdef XADMIN_CAP_CONTENT_WORKFLOW
+bool Content_ReviewerAvailable(int64 id)
+{
+	sqlite3_stmt* s = NULL;
+	bool ok = id > 0 && G_ContentHost && G_ContentHost->main_db &&
+		sqlite3_prepare_v2(G_ContentHost->main_db, "SELECT 1 FROM user u JOIN role r ON u.role=r.id "
+			"JOIN json_each(r.authList) g JOIN auth a ON a.id=g.value WHERE u.id=? AND u.isDelete=0 "
+			"AND r.isDelete=0 AND a.isDelete=0 AND a.name IN ('" CONTENT_XID ".workflow.review','"
+			CONTENT_XID ".workflow.manage') LIMIT 1", -1, &s, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(s, 1, id) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW;
+	sqlite3_finalize(s);
+	return ok;
+}
+#endif
 {{CORE_PACK_STATE}}
 
 #include "detail.inc"

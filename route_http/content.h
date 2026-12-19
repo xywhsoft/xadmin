@@ -123,7 +123,7 @@ void Request_Content_Delete(XS_ServerObject objServer, XS_HostObject objHost, XS
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
 	body = Content_ReadBodyJson(objReq);
 	xid = ValueText(body, "xid");
-	ok = Content_DeleteModelByXid(xid, &error);
+	ok = Content_DeleteModelByXid(xid, ValueInt(body, "expectedRevision"), &error);
 	xrtValueRelease(body);
 	if (!ok) { PluginRoute_SendResult(objResp, false, error ? error : "删除失败"); xrtFree(error); return; }
 	xrtFree(error);

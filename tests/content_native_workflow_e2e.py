@@ -244,6 +244,8 @@ def main():
         config = model['capabilities'][-1]['config']
         config['reviewStages'] = f'{ids[0]},{ids[0]}'
         assert 'reviewStages' in api('POST', '/admin/content/save', model, ok=False)['message']
+        config['reviewStages'] = '99999999'
+        assert 'reviewStages' in api('POST', '/admin/content/save', model, ok=False)['message']
         config['reviewStages'] = f'{ids[0]}, {ids[1]}'
         generate('native-core')
         api('POST', '/admin/plugin/reload', {'name': xid})

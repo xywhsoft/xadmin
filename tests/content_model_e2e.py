@@ -75,11 +75,14 @@ def main():
         assert call('content/save', restore)['revision'] == 5
         restored = call('content/type?xid=' + xid)
         assert restored['title'] == 'Library' and restored['appliedRevision'] == 4
-        sql("CREATE TRIGGER reject_cleanup BEFORE DELETE ON content_model_pack BEGIN SELECT RAISE(ABORT,'fixture'); END")
         call('content/delete', {'xid': xid}, False)
+        call('content/delete', {'xid': xid, 'expectedRevision': 4}, False)
+        assert call('content/type?xid=' + xid)['currentRevision'] == 5
+        sql("CREATE TRIGGER reject_cleanup BEFORE DELETE ON content_model_pack BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        call('content/delete', {'xid': xid, 'expectedRevision': 5}, False)
         assert sql('SELECT status FROM content_model') == [('active',)]
         sql('DROP TRIGGER reject_cleanup')
-        call('content/delete', {'xid': xid})
+        call('content/delete', {'xid': xid, 'expectedRevision': 5})
         assert not sql('SELECT * FROM content_model_pack')
         assert call('content/revisions?deleted=1') == [dict(xid=xid,revision=5)]
         call('content/save', dict(xid=xid,undeleteRevision=1),False)
