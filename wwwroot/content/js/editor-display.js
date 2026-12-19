@@ -109,6 +109,7 @@ function updateGeneratePanel() {
 }
 
 function fillForm(spec) {
+	contentState.revision = spec.currentRevision || 0;
 	var form = document.querySelector('[lay-filter="content_model_form"]');
 	form.elements.xid.value = spec.xid || '';
 	form.elements.name.value = spec.name || '';

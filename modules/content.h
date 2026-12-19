@@ -1,10 +1,6 @@
 #include <float.h>
 
-/* 内容模型系统（v1 script/content 对齐，方案 A 原生方言）。
- * 阶段 1：DB 7 表 + spec 校验/指纹 + 模型 CRUD/修订 + advisor 体检 +
- * 能力包装载器 + 菜单装配。生成器与模板在 content_generator/generation
- * （阶段 2，generate 路由暂以明确错误占位）。
- * 时间列统一 Unix 微秒（xrtNow），与 v1 的秒不互换——内容表为 v3 新表。 */
+/* Host metadata uses Unix microseconds. The generated database owns the content. */
 
 /* ==================== DB 基础 ==================== */
 
@@ -599,6 +595,7 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 {
 	xvalue* fields; xvalue* capabilities; xvalue* pages; xvalue* policies;
 	str xid, generatedPluginXid;
+	bool hasLegacyRule = false, hasPrivate = false;
 	if (error) *error = NULL;
 	if (!spec || xrtValueType(spec) != XVALUE_OBJECT) {
 		if (error) *error = xrtStrDup("spec: invalid object");
@@ -640,11 +637,13 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 			}
 			bool legacyRule;
 			const char* issue = ContentCore_FieldIssue(field, &legacyRule);
+			hasLegacyRule |= legacyRule;
 			if (issue && !legacyRule) {
 				if (error) *error = xrtFormat("fields[%u]: %s", i, issue);
 				return false;
 			}
 			xvalue* visibility = ValueGet(field, "public");
+			hasPrivate |= visibility && !ValueBool(field, "public");
 			if (visibility && xrtValueType(visibility) != XVALUE_BOOL) {
 				if (error) *error = xrtFormat("fields[%u].public: expected a boolean", i);
 				return false;
@@ -663,6 +662,10 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 				}
 			}
 		}
+	}
+	if (hasPrivate && hasLegacyRule) {
+		if (error) *error = xrtStrDup("私有字段与兼容校验规则无法同时使用");
+		return false;
 	}
 	capabilities = ValueGet(spec, "capabilities");
 	if (capabilities) {
@@ -940,13 +943,28 @@ static bool Content_DeleteModelByXid(const char* xid, str* error)
 		if (error) *error = xrtStrDup("delete model failed");
 		return false;
 	}
-	if (sqlite3_prepare_v2(G_DB, "DELETE FROM content_model_pack WHERE model_id=?", -1, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int(stmt, 1, modelId);
-		sqlite3_step(stmt);
+	ok = sqlite3_prepare_v2(G_DB, "DELETE FROM content_model_pack WHERE model_id=?", -1, &stmt, NULL) == SQLITE_OK;
+	if (ok) {
+		ok = sqlite3_bind_int(stmt, 1, modelId) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
 		sqlite3_finalize(stmt);
 	}
-	ContentDB_Commit();
+	if (!ok || !ContentDB_Commit()) {
+		if (!sqlite3_get_autocommit(G_DB)) ContentDB_Rollback();
+		if (error) *error = xrtStrDup("could not commit model deletion");
+		return false;
+	}
 	return true;
+}
+
+/* All model routes run under the host request lock. Legacy clients omit the revision. */
+static bool Content_RevisionMatches(const char* xid, const xvalue* request)
+{
+	if (!ValueHas(request, "expectedRevision")) return true;
+	int64 expected = -1;
+	if (!xrtValueGetInt(ValueGet(request, "expectedRevision"), &expected) || expected < 0) return false;
+	int revision = 0;
+	Content_FindModelIdAndRevision(xid, NULL, &revision);
+	return expected == revision;
 }
 
 static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
@@ -995,6 +1013,7 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		return NULL;
 	}
 	specHash = Content_SpecHashText(specJson);
+	if (!specHash) { xrtFree(specJson); return NULL; }
 	Content_FindModelIdAndRevision(xid, &modelId, &currentRevision);
 	newRevision = currentRevision + 1;
 	if (modelId > 0) {
@@ -1011,6 +1030,7 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 			ValueSetInt(data, "fieldCount", fieldCount);
 			ValueSetInt(data, "updateTime", now);
 			ValueSetBool(data, "unchanged", true);
+			ValueSetText(data, "specHash", specHash);
 			xrtFree(oldSpecHash); xrtFree(specHash); xrtFree(specJson);
 			return data;
 		}
@@ -1091,7 +1111,12 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		if (error) *error = xrtStrDup("sync capabilities failed");
 		return NULL;
 	}
-	ContentDB_Commit();
+	if (!ContentDB_Commit()) {
+		if (!sqlite3_get_autocommit(G_DB)) ContentDB_Rollback();
+		xrtFree(specHash); xrtFree(specJson);
+		if (error) *error = xrtStrDup("保存修订提交失败，请稍后重试");
+		return NULL;
+	}
 	data = ValueObject();
 	ValueSetInt(data, "id", modelId);
 	ValueSetText(data, "xid", xid);
@@ -1227,6 +1252,18 @@ static xvalue* Content_BuildAdvisor(xvalue* spec)
 		fields = ValueGet(spec, "fields");
 		pages = ValueGet(spec, "pages");
 		capabilities = ValueGet(spec, "capabilities");
+	}
+	str issueText = NULL;
+	if (!Content_SpecValidate(spec, &issueText)) {
+		ValueArrayOwn(items, Content_CreateAdvisorItem("error", issueText ? issueText : "模型校验失败", NULL));
+		xrtFree(issueText);
+		errorCount++;
+	} else {
+		const char* target = ValueText(spec, "generatedPluginXid");
+		if (!Content_TargetAvailable(xid, target && *target ? target : xid)) {
+			ValueArrayOwn(items, Content_CreateAdvisorItem("error", "目标插件 ID 已被其他内容模型使用", "generatedPluginXid"));
+			errorCount++;
+		}
 	}
 	if (!Content_IsValidXid(xid)) {
 		ValueArrayOwn(items, Content_CreateAdvisorItem("error", "模型 XID 缺失或不合法", NULL));

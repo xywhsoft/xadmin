@@ -1,6 +1,3 @@
-/* 内容模型系统 HTTP 面（v1 route_http/content.h 对齐）。
- * generate 为阶段 2（生成器+模板）占位，其余模型 CRUD/修订/体检/能力包全量。 */
-
 static void Content_SendData(XS_ResponseObject objResp, bool result, const char* message, xvalue* data)
 {
 	xvalue* ret = ValueObject();
@@ -78,7 +75,19 @@ void Request_Content_Save(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		PluginRoute_SendResult(objResp, false, "请求体不是有效的 JSON 对象");
 		return;
 	}
-	data = Content_SaveModelSpec(spec, &error);
+	xvalue* input = ValueHas(spec, "expectedRevision") ? ValueGet(spec, "spec") : spec;
+	const char* xid = ValueText(input, "xid");
+	if (!Content_RevisionMatches(xid, spec)) {
+		xrtValueRelease(spec);
+		PluginRoute_SendResult(objResp, false, "模型修订已变化，请重新加载后再保存");
+		return;
+	}
+	data = Content_SaveModelSpec(input, &error);
+	if (data) {
+		xvalue* model = Content_GetModelByXid(xid);
+		if (model) ValueSetInt(data, "appliedRevision", ValueInt(model, "appliedRevision"));
+		xrtValueRelease(model);
+	}
 	xrtValueRelease(spec);
 	if (!data) { PluginRoute_SendResult(objResp, false, error ? error : "保存失败"); xrtFree(error); return; }
 	xrtFree(error);
@@ -155,6 +164,11 @@ void Request_Content_Generate(XS_ServerObject objServer, XS_HostObject objHost, 
 			sXid = ValueText(body, "xid");
 		}
 		if (!sXid) xsReqQueryValue(objReq, "xid", xid, sizeof(xid));
+		if (body && !Content_RevisionMatches(sXid ? sXid : xid, body)) {
+			xrtValueRelease(body);
+			PluginRoute_SendResult(objResp, false, "模型修订已变化，请重新预检");
+			return;
+		}
 		data = Content_GeneratePluginForModel(sXid ? sXid : xid, &error);
 		xrtValueRelease(body);
 		if (!data) {

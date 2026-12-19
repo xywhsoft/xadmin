@@ -58,8 +58,6 @@ function renderAdvisorItems(data, pluginXid) {
 }
 
 function runPreflightForSpec(spec) {
-	var fieldRet = commitFieldForm();
-	if (!fieldRet.ok) { alert('字段表单未生效：' + fieldRet.message); return {ok:false, message:fieldRet.message, data:null}; }
 	var pluginXid = spec.generatedPluginXid || spec.xid || '';
 	updateImpact();
 	return ContentApi.preflight(spec).then(function(ret) {
@@ -73,47 +71,57 @@ function runPreflightForSpec(spec) {
 	});
 }
 
-function saveModel() {
-	var fieldRet = commitFieldForm();
-	if (!fieldRet.ok) { alert('字段表单未生效：' + fieldRet.message); return; }
+function editorSnapshot() {
+	var fields = commitFieldForm();
+	if (!fields.ok) { alert(fields.message); return null; }
 	var spec = buildSpec();
-	if (!spec.xid) { alert('XID 不能为空'); return; }
-	if (!spec.title) { alert('标题不能为空'); return; }
-	ContentApi.saveModel(spec).then(function(ret) {
-		if (!ret || !ret.result) { alert(ret && ret.message ? ret.message : '保存失败'); return; }
-		contentState.xid = ret.data.xid;
-		$('content_title').innerText = spec.title;
-		$('content_meta').innerText = '修订 ' + ret.data.revision + ' / 已应用 0';
-		$('content_state').innerText = '已保存修订 ' + ret.data.revision;
-		history.replaceState(null, '', '/admin/view/content/editor?xid=' + encodeURIComponent(ret.data.xid));
-		loadRevisions(ret.data.xid);
-		loadGenerations(ret.data.xid);
-	});
+	if (!spec.xid || !spec.title) { alert('请填写模型标识和标题'); return null; }
+	return {spec: JSON.parse(JSON.stringify(spec)), revision: spec.xid === contentState.xid ? contentState.revision || 0 : 0};
+}
+
+async function saveSnapshot(snapshot) {
+	var spec = snapshot.spec;
+	var ret = await ContentApi.saveModel(spec, snapshot.revision);
+	if (!ret || !ret.result) { alert(ret && ret.message || '保存失败'); return null; }
+	var data = ret.data;
+	contentState.xid = data.xid;
+	contentState.revision = data.revision;
+	$('content_title').innerText = spec.title;
+	$('content_meta').innerText = '修订 ' + data.revision + ' / 已应用 ' + data.appliedRevision;
+	$('content_state').innerText = '已保存修订 ' + data.revision;
+	history.replaceState(null, '', '/admin/view/content/editor?xid=' + encodeURIComponent(data.xid));
+	loadRevisions(data.xid);
+	loadGenerations(data.xid);
+	return data;
+}
+
+function saveModel() {
+	var snapshot = editorSnapshot();
+	if (snapshot) return saveSnapshot(snapshot);
 }
 
 function preflight() {
-	var spec = buildSpec();
-	runPreflightForSpec(spec);
+	var snapshot = editorSnapshot();
+	if (snapshot) return runPreflightForSpec(snapshot.spec);
 }
 
-function generatePlugin() {
-	var spec = buildSpec();
-	if (!spec.xid) { alert('请先保存模型'); return; }
-	runPreflightForSpec(spec).then(function(preflightRet) {
-		var items = preflightRet && preflightRet.data && preflightRet.data.items ? preflightRet.data.items : [];
-		var warnings = items.filter(function(item) { return item && item.level === 'warning'; });
-		if (!preflightRet || !preflightRet.ok) {
-			alert(preflightRet && preflightRet.message ? preflightRet.message : '预检未通过，已停止生成');
-			return;
-		}
-		if (warnings.length && !confirm('预检包含 ' + warnings.length + ' 条风险提示，确认继续生成？')) {
-			$('content_state').innerText = '已取消生成';
-			return;
-		}
-		ContentApi.generate(spec.xid).then(function(ret) {
-			if (!ret || !ret.result) { alert(ret && ret.message ? ret.message : '生成失败'); return; }
-			$('content_state').innerText = '已生成插件 ' + ret.data.pluginXid + '，修订 ' + ret.data.revision;
-			loadGenerations(spec.xid);
-		});
-	});
+async function generatePlugin() {
+	var snapshot = editorSnapshot();
+	if (!snapshot) return;
+	var buttons = ['content_save','content_preflight','content_generate'].map($);
+	buttons.forEach(function(b) { b.disabled = true; });
+	try {
+		var check = await runPreflightForSpec(snapshot.spec);
+		if (!check.ok) { alert(check.message || '预检未通过，已停止生成'); return; }
+		var warnings = check.data.items.filter(function(item) { return item.level === 'warning'; });
+		if (warnings.length && !confirm('预检包含 ' + warnings.length + ' 条风险提示，确认保存并生成？')) return;
+		var saved = await saveSnapshot(snapshot);
+		if (!saved) return;
+		var ret = await ContentApi.generate(saved.xid, saved.revision);
+		if (!ret.result) { alert(ret.message || '生成失败'); return; }
+		$('content_state').innerText = '已生成候选插件 ' + ret.data.pluginXid + '，修订 ' + ret.data.revision + '。启用或重载后生效';
+		loadGenerations(saved.xid);
+	} finally {
+		buttons.forEach(function(b) { b.disabled = false; });
+	}
 }

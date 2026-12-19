@@ -19,8 +19,8 @@ var ContentApi = {
 	getModel: function(xid) {
 		return ContentApi.request('/admin/content/type?xid=' + encodeURIComponent(xid));
 	},
-	saveModel: function(spec) {
-		return ContentApi.request('/admin/content/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(spec)});
+	saveModel: function(spec, revision) {
+		return ContentApi.request('/admin/content/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({spec:spec, expectedRevision:revision})});
 	},
 	deleteModel: function(xid) {
 		return ContentApi.request('/admin/content/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({xid:xid})});
@@ -34,7 +34,7 @@ var ContentApi = {
 	preflight: function(spec) {
 		return ContentApi.request('/admin/content/advisor', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(spec)});
 	},
-	generate: function(xid) {
-		return ContentApi.request('/admin/content/generate', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({xid:xid})});
+	generate: function(xid, revision) {
+		return ContentApi.request('/admin/content/generate', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({xid:xid,expectedRevision:revision})});
 	}
 };
