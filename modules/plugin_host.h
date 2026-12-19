@@ -45,7 +45,7 @@ static bool PluginHost_Reload(const char* sXid);
 #define PLUGIN_HOST_VERSION "4.6.0" /* additive SDK APIs; ABI layout stays v4 */
 #define PLUGIN_EVT_MAX    128
 #define PLUGIN_HOOK_MAX   128
-#define PLUGIN_SVC_MAX    32
+#define PLUGIN_SVC_MAX    (32 + PLUGIN_MAX) /* reserve one feed per content model */
 #define PLUGIN_HOOK_CHAIN 16
 #define PLUGIN_PERIODIC_TASKS_MAX 8
 
@@ -113,7 +113,7 @@ typedef struct {
 static PluginHookSlot G_PluginHooks[PLUGIN_HOOK_MAX];
 
 typedef struct {
-	char name[PLUGIN_NAME_MAX];
+	char name[PLUGIN_NAME_MAX + 16];
 	int major, minor;
 	int pluginIdx;
 	const void* vtable;
@@ -1655,14 +1655,14 @@ int XAdmin_RegisterService(XAdminPluginHandle plugin_handle, const XAdminService
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
 	int i;
-	if (!inst || !inst->started || !decl || !decl->service_name || !vtable) return -1;
+	if (!inst || !inst->started || !decl || !decl->service_name || strlen(decl->service_name) >= sizeof(G_PluginServices[0].name) || !vtable) return -1;
 	for (i = 0; i < PLUGIN_SVC_MAX; i++) {
 		if (G_PluginServices[i].used && !strcmp(G_PluginServices[i].name, decl->service_name))
 			return -1; /* 重名服务拒绝 */
 	}
 	for (i = 0; i < PLUGIN_SVC_MAX; i++) {
 		if (!G_PluginServices[i].used) {
-			snprintf(G_PluginServices[i].name, PLUGIN_NAME_MAX, "%s", decl->service_name);
+			snprintf(G_PluginServices[i].name, sizeof(G_PluginServices[i].name), "%s", decl->service_name);
 			G_PluginServices[i].major = decl->major_version;
 			G_PluginServices[i].minor = decl->minor_version;
 			G_PluginServices[i].pluginIdx = (int)(inst - G_Plugins);

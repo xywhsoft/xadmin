@@ -340,6 +340,7 @@ content/runtime/job_queue.h
 content/runtime/mutation.h
 content/runtime/pack_http.h
 content/runtime/queries.h
+content/runtime/site_feed.h
 content/runtime/route-rules.js
 content/runtime/route_rules.c
 content/runtime/route_rules.h

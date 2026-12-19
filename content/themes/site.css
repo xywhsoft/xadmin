@@ -7,3 +7,4 @@
 .content-feeds h2{font-size:1.1rem;line-height:1.5}
 .content-feeds ul{list-style:none;padding:0}
 .content-feeds li{border-bottom:1px solid var(--line,#ced6de);padding:.65rem 0;overflow-wrap:anywhere}
+.content-feeds[data-layout="rows"]{grid-template-columns:minmax(0,1fr)}

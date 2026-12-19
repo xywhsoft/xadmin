@@ -30,6 +30,10 @@
 </style>
 
 <div class="content-model-page" style="padding: 16px;">
+	<details style="margin:0 0 16px;background:#fff;padding:14px">
+		<summary style="cursor:pointer">站点管理 · 公开页面和栏目依赖</summary>
+		<div id="content_sites" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px"></div>
+	</details>
 	<table class="layui-hide" id="Table_Content_Model" lay-filter="Table_Content_Model"></table>
 </div>
 
@@ -121,30 +125,64 @@
 			});
 		}
 
-		function loadRows() {
-			fetch("/admin/content/types?page=1&limit=100", {
-				credentials: "same-origin",
-				headers: { "Accept": "application/json" }
-			})
-			.then(function(response){ return response.json(); })
-			.then(function(result){
-				if ( !result || result.result !== true ) {
-					throw new Error((result && result.message) || "加载模型列表失败");
+		function renderSites() {
+			var box = document.getElementById('content_sites');
+			box.replaceChildren();
+			var models = new Map(allRows.map(row => [row.xid,row]));
+			for (const row of allRows) {
+				let spec;
+				try { spec = JSON.parse(row.specJson); } catch { continue; }
+				if (spec.pages?.public === false) continue;
+				const card = document.createElement('div'), title = document.createElement('strong');
+				card.style.cssText = 'padding:16px;margin-top:10px;border:1px solid #d6e0e6;border-radius:8px;line-height:2;overflow-wrap:anywhere';
+				title.textContent = row.title + ' · ' + row.xid;
+				const info = document.createElement('p'), deps = document.createElement('p');
+				info.textContent = (spec.pages?.theme || 'default') + ' · 修订 ' + row.currentRevision + ' · 已应用 ' + row.appliedRevision;
+				const ids = spec.pages?.siteModels || [];
+				deps.textContent = ids.length ? ids.map(id => {
+					const target = models.get(id);
+					return id + (!target ? '（缺失）' : !target.appliedRevision ? '（未应用）' :
+						target.appliedRevision !== target.currentRevision ? '（有更新）' : '');
+				}).join(' / ') : '独立栏目';
+				const edit = document.createElement('button');
+				edit.className = 'layui-btn layui-btn-sm layui-btn-primary';
+				edit.textContent = '编排站点';
+				edit.onclick = () => openEditor(row.xid, true);
+				card.append(title, info, deps, edit);
+				if (row.appliedRevision) {
+					const link = document.createElement('a');
+					link.className = 'layui-btn layui-btn-sm';
+					link.href = '/plugin/' + encodeURIComponent(row.generatedPluginXid || row.xid);
+					link.textContent = '访问站点';
+					link.target = '_blank';
+					link.rel = 'noopener';
+					card.append(link);
 				}
-				allRows = result.data && Array.isArray(result.data.items) ? result.data.items : [];
-				reloadRows(filterRows(currentKeyword()));
-			})
-			.catch(function(error){
-				layer.msg(error.message || "加载模型列表失败", { icon: 2 });
-				allRows = [];
-				reloadRows([]);
-			});
+				box.append(card);
+			}
 		}
 
-		function openEditor(xid) {
+		async function loadRows() {
+			try {
+				const rows = [];
+				for (let page = 1; ; page++) {
+					const result = await (await fetch('/admin/content/types?limit=100&page=' + page)).json();
+					if (!result.result) throw Error(result.message || '加载模型失败');
+					rows.push(...result.data.items);
+					if (page * 100 >= result.data.count || !result.data.items.length) break;
+				}
+				allRows = rows;
+				renderSites();
+				reloadRows(filterRows(currentKeyword()));
+			} catch (error) {
+				layer.msg(error.message || '加载模型列表失败', {icon:2});
+			}
+		}
+
+		function openEditor(xid, site) {
 			var url = "/admin/view/content/editor";
 			if ( xid ) {
-				url += "?xid=" + encodeURIComponent(xid);
+				url += "?xid=" + encodeURIComponent(xid) + (site ? "&tab=pages" : "");
 			} else {
 				url += "?new=1";
 			}

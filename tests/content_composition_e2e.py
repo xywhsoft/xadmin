@@ -30,11 +30,13 @@ def main():
                    pages=dict(theme='grove', detail=False)))
         landing = dict(xid='qa.home', title='Home', fields=fields)
         for invalid in [dict(theme='other'), dict(siteModels=['missing']), dict(siteModels=['library', 'library']),
-                        dict(siteModels=['qa.home']), dict(siteModels='library')]:
+                        dict(siteModels=['qa.home']), dict(siteModels='library'), dict(siteLimit=13), dict(siteLayout='bad')]:
             data = dict(landing, pages=invalid)
             api('content/save', data, False)
             assert api('content/advisor', data)['status'] == 'error'
-        item = build(dict(landing, pages=dict(siteModels=['library'], theme='ink')))
+        api('api/plugin/qa.books/save', dict(data=dict(title='Newest & <story>')))
+        api('api/plugin/qa.books/save', dict(data=dict(title='Draft article'), isDraft=True))
+        item = build(dict(landing, pages=dict(siteModels=['library'], theme='ink', siteLimit=1, siteLayout='rows')))
         for suffix in ['', f'/detail?id={item}']:
             code, _, raw = request(port, 'GET', '/plugin/qa.home' + suffix)
             html = raw.decode()
@@ -42,6 +44,14 @@ def main():
             assert 'href="/plugin/qa.books"' in html and 'data-detail="0"' in html
             assert '书 &amp; &lt;刊&gt; &#123;&#123;$title&#125;&#125;' in html, html[-1600:]
             assert ('class="content-feeds"' in html) == (not suffix)
+            if not suffix:
+                assert 'data-layout="rows"' in html and 'Newest &amp; &lt;story&gt;' in html, html[-2600:]
+                feed = html.split('<aside')[1].split('</aside>')[0]
+                assert 'Draft article' not in feed and 'Entry' not in feed and 'qa.books/detail' not in feed
+        api('plugin/disable', dict(name='qa.books'))
+        assert b'data-fallback' in request(port, 'GET', '/plugin/qa.home')[2].split(b'</aside>')[0]
+        api('plugin/enable', dict(name='qa.books'))
+        assert b'Newest' in request(port, 'GET', '/plugin/qa.home')[2]
         assert b'data-content-theme="grove"' in request(port, 'GET', '/plugin/qa.books')[2]
         print('PASS composed navigation, generated plugin mapping, escaped labels and themes')
 

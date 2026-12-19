@@ -702,6 +702,19 @@ static char* ContentCore_BuildModel(xvalue* spec, const char* plugin, const char
 		"\tif (projection == CONTENT_PROJECT_LIST) return\n%s\t\ttrue;\n\treturn\n%s\t\ttrue;\n}\n",
 		publish, Content_TextOr(columns.Data, ""), Content_TextOr(bind.Data, ""),
 		Content_TextOr(mapPublic.Data, ""), Content_TextOr(mapList.Data, ""), Content_TextOr(mapAdmin.Data, ""));
+	xvalue* siteModels = ValueGet(pages, "siteModels");
+	int64 siteLimit = ValueInt(pages, "siteLimit");
+	if (ok) ok = xrtStrBufAppendFormat(&output,
+		"#define CONTENT_SITE_COUNT %d\n#define CONTENT_SITE_LIMIT %d\nstatic const char* const CONTENT_SITE_MODELS[] = {\n",
+		(int)ValueCount(siteModels), (int)(siteLimit > 0 ? siteLimit : 5));
+	for (size_t i = 0; ok && i < ValueCount(siteModels); i++) {
+		const char* id = ValueArrayText(siteModels, i);
+		xvalue* model = Content_GetModelByXid(id);
+		const char* target = Content_TextOr(ValueText(model, "generatedPluginXid"), id);
+		ok = model && Content_IsValidXid(target) && xrtStrBufAppendFormat(&output, "\"%s\",\n", target);
+		xrtValueRelease(model);
+	}
+	ok = ok && ContentCore_Text(&output, "NULL};\n");
 	char* result = ok ? xrtStrBufTake(&output) : NULL;
 	xrtStrBufFree(&output); xrtStrBufFree(&columns); xrtStrBufFree(&admin); xrtStrBufFree(&public);
 	xrtStrBufFree(&search); xrtStrBufFree(&searchPublic); xrtStrBufFree(&list); xrtStrBufFree(&mapList); xrtStrBufFree(&insert); xrtStrBufFree(&args); xrtStrBufFree(&update);
@@ -811,8 +824,19 @@ static char* ContentCore_StylePage(char* page, xvalue* spec, const char* plugin,
 	for (size_t i = 0; ok && i < ValueCount(models); i++) ok = ContentCore_SiteLink(&out, ValueArrayText(models, i));
 	ok = ok && ContentCore_Text(&out, "</nav>") && xrtStrBufAppend(&out, xrtStrViewN(start, (size_t)(end - start)));
 	if (ok && !detail) {
+		const char* layout = Content_TextOr(ValueText(pages, "siteLayout"), "grid");
+		int64 limit = ValueInt(pages, "siteLimit");
+		ok = xrtStrBufAppendFormat(&out, "<aside class=\"content-feeds\" data-layout=\"%s\" data-limit=\"%d\" aria-label=\"其他栏目最新内容\">",
+			layout, (int)(limit > 0 ? limit : 5));
+		for (size_t i = 0; ok && i < ValueCount(models); i++) {
+			ok = ContentCore_Text(&out, "<section><h2>") && ContentCore_SiteLink(&out, ValueArrayText(models, i)) &&
+				xrtStrBufAppendFormat(&out, "</h2>{{#if:siteMissing%u}}<p data-fallback>栏目暂不可用</p>{{#end}}"
+					"{{#if:siteEmpty%u}}<p>暂无可见内容</p>{{#end}}<ul>{{#foreach:siteItems%u}}<li>"
+					"{{#if:linked}}<a href=\"{{$href}}\">{{$title}}</a>{{#end}}"
+					"{{#if:plain}}{{$title}}{{#end}}</li>{{#end}}</ul></section>", (unsigned)i, (unsigned)i, (unsigned)i);
+		}
 		char* feed = Content_LoadGeneratorTemplate("../themes/feed.html");
-		ok = feed && ContentCore_Text(&out, feed);
+		ok = ok && feed && ContentCore_Text(&out, "</aside>") && ContentCore_Text(&out, feed);
 		xrtFree(feed);
 	}
 	ok = ok && ContentCore_Text(&out, end);

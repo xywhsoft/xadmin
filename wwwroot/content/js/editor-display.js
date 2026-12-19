@@ -31,6 +31,8 @@ function setTab(tab) {
 function readPageControls() {
 	contentState.pages = Object.assign({}, contentState.pages, {
 		theme: $('page_theme').value,
+		siteLimit: Number($('site_limit').value || 5),
+		siteLayout: $('site_layout').value,
 		readerPoolSize: Number($('page_pool').value || 4),
 		siteModels: $('page_site_models').value.split(/[,，]/).map(function(s) { return s.trim(); }).filter(Boolean),
 		admin: $('page_admin').checked,
@@ -44,6 +46,7 @@ function readPageControls() {
 		displayGroups: parseGroupLines($('page_display_groups').value),
 		fieldGroups: parseGroupLines($('page_field_groups').value)
 	});
+	drawSite(contentState.pages);
 	var box = $('site_preview'), theme = contentState.pages.theme;
 	box.style.background = theme === 'ink' ? '#faf8f1' : theme === 'grove' ? '#edf6f3' : 'white';
 	box.style.color = theme === 'ink' ? '#9c3320' : theme === 'grove' ? '#14604f' : '#334155';
@@ -54,6 +57,8 @@ function readPageControls() {
 function writePageControls(pages) {
 	pages = pages || {};
 	contentState.pages = Object.assign({}, pages);
+	$('site_layout').value = pages.siteLayout || 'grid';
+	$('site_limit').value = pages.siteLimit || 5;
 	$('page_pool').value = pages.readerPoolSize || 4;
 	$('page_theme').value = pages.theme || 'default';
 	$('page_site_models').value = (pages.siteModels || []).join(', ');
@@ -174,6 +179,7 @@ function loadModel() {
 	ContentApi.getModel(contentState.xid).then(function(ret) {
 		if (ret && ret.result && ret.data) {
 			fillForm(ret.data);
+			if (new URLSearchParams(location.search).get('tab') === 'pages') setTab('pages');
 			draftAvailable();
 			loadRevisions(ret.data.xid);
 			loadGenerations(ret.data.xid);

@@ -605,6 +605,12 @@ static bool Content_ValidateSite(xvalue* pages, const char* xid, str* error)
 		if (error) *error = xrtStrDup("pages.theme: expected default, ink or grove");
 		return false;
 	}
+	const char* layout = ValueText(pages, "siteLayout");
+	if ((ValueHas(pages, "siteLayout") && (!layout || (strcmp(layout, "grid") && strcmp(layout, "rows")))) ||
+		(ValueHas(pages, "siteLimit") && (ValueInt(pages, "siteLimit") < 1 || ValueInt(pages, "siteLimit") > 12))) {
+		if (error) *error = xrtStrDup("pages.siteLayout must be grid or rows, siteLimit must be 1 to 12");
+		return false;
+	}
 	xvalue* models = ValueGet(pages, "siteModels");
 	if (!models) return true;
 	if (xrtValueType(models) != XVALUE_ARRAY || ValueCount(models) > 8) {

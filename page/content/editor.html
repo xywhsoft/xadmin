@@ -323,6 +323,12 @@
 								<select id="page_site_add" lay-ignore class="layui-input"><option value="">选择要添加的栏目（最多 8 个）</option></select></div>
 							</div>
 						</div>
+						<div class="draft-bar">
+							<label>栏目布局 <select id="site_layout" lay-ignore><option value="grid">网格</option><option value="rows">纵向</option></select></label>
+							<label>每栏条数 <input id="site_limit" type="number" min="1" max="12" value="5"></label>
+							<span>拖动栏目卡片或使用箭头调整顺序</span>
+						</div>
+						<div id="site_canvas"></div>
 						<div id="site_preview" style="padding:16px;margin-bottom:16px;border:1px solid #ddd;border-radius:8px"></div>
 						<div class="form-section-title">生成页面</div>
 						<div class="layui-form-item">

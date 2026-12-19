@@ -10,10 +10,12 @@
 #endif
 #define CONTENT_PARAMETER_TEXT(index) #index
 #define CONTENT_PARAMETER(index) "?" CONTENT_PARAMETER_TEXT(index)
-#if CONTENT_POLICY_ENABLED
+#if CONTENT_POLICY_ENABLED || CONTENT_SITE_COUNT
 #define CONTENT_PUBLIC_HTML "Content-Type: text/html; charset=utf-8\r\nCache-Control: private, no-store\r\nReferrer-Policy: no-referrer\r\n"
 #else
 #define CONTENT_PUBLIC_HTML CORE_HTML
+#endif
+#if !CONTENT_POLICY_ENABLED
 #define CONTENT_POLICY_SQL(parameter) ""
 #endif
 #ifndef ContentPolicy_Batch

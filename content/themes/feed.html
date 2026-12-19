@@ -1,20 +1,17 @@
-<aside class="content-feeds" aria-label="其他栏目最新内容"></aside>
 <script>
 (() => {
   const feeds = document.querySelector('.content-feeds');
-  for (const link of document.querySelectorAll('[data-content-site] [data-site-model]')) {
-    const block = document.createElement('section'), heading = document.createElement('h2');
-    const list = document.createElement('ul'), hint = document.createElement('p');
-    heading.append(link.cloneNode(true));
-    hint.textContent = '加载中…';
-    block.append(heading, hint, list);
-    feeds.append(block);
-    fetch('/api/plugin/' + link.dataset.siteModel + '/list?limit=5&cursor=start&sortBy=id&sortDir=desc',
+  const limit = Number(feeds.dataset.limit);
+  // Compatibility path for older plugins with no in-process feed provider.
+  for (const hint of feeds.querySelectorAll('[data-fallback]')) {
+    const block = hint.closest('section');
+    const link = block.querySelector('[data-site-model]'), list = block.querySelector('ul');
+    fetch('/api/plugin/' + link.dataset.siteModel + '/list?limit=' + limit + '&cursor=start&sortBy=id&sortDir=desc',
       {cache:'no-store', credentials:'same-origin', signal:globalThis.AbortSignal?.timeout?.(8000)})
       .then(response => response.json()).then(result => {
         if (!result.result || !Array.isArray(result.data)) throw Error();
         hint.textContent = result.data.length ? '' : '暂无可见内容';
-        for (const row of result.data.slice(0, 5)) {
+        for (const row of result.data.slice(0, limit)) {
           const entry = document.createElement('li'), title = row.title || '内容 ' + row.id;
           if (link.dataset.detail === '1' && Number.isSafeInteger(row.id)) {
             const a = document.createElement('a');

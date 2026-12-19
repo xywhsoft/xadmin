@@ -35,6 +35,7 @@ bool Content_ReviewerAvailable(int64 id)
 #endif
 {{CORE_PACK_STATE}}
 
+#include "site_feed.h"
 #include "detail.inc"
 #include "list.inc"
 {{CORE_PACK_WRITES}}
@@ -292,6 +293,9 @@ static int Content_OnStart(XAdminPluginHandle handle)
 	if (!Content_StartTaskMutations(G_Content.db) || !Content_StartJobs(G_Content.db)) goto failed;
 #endif
 	if (!Content_Register(handle)) goto failed;
+#if CONTENT_INDEX_PAGE
+	if (!Content_StartFeed(handle)) goto failed;
+#endif
 {{CORE_START}}
 #if CONTENT_PACK_TASK_MUTATIONS
 	if (!Content_EnableJobs(handle)) goto failed;
@@ -336,6 +340,10 @@ static void Content_OnStop(XAdminPluginHandle handle)
 #endif
 #if CONTENT_PACK_COMPLETED_TASKS
 	Content_StopCompletedTasks();
+#endif
+#if CONTENT_INDEX_PAGE
+	sqlite3_finalize(ContentFeedQuery.statement);
+	memset(&ContentFeedQuery, 0, sizeof(ContentFeedQuery));
 #endif
 	G_ContentMenuParent = 0;
 	Core_FreeFieldValidation(CONTENT_VALIDATORS);

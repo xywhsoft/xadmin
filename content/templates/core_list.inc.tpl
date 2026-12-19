@@ -202,6 +202,9 @@ static void Content_IndexPage(XS_ServerObject server, XS_HostObject host, XS_Req
 		ready = ready && Content_SetPackListValues(page, req);
 #endif
 {{CORE_INDEX_DATA}}
+#if CONTENT_SITE_COUNT
+		if (ready) ready = Content_AssembleFeeds(page, session);
+#endif
 		if (ready) Core_RenderPage(resp, G_Content.indexPage, page, CONTENT_PUBLIC_HTML);
 		else xsHttpReplyAuto(resp, 500, CONTENT_PUBLIC_HTML, "Could not render content", 0);
 	} else xsHttpReplyAuto(resp, status, CONTENT_PUBLIC_HTML, "Could not list content", 0);

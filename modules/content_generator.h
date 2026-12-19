@@ -3009,6 +3009,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 		{"generated/route_rules_admin.c", "../runtime/route_rules_admin.c", NULL},
 		{"static/content-packs/route-rules.js", "../runtime/route-rules.js", NULL},
 		{"generated/queries.h", "../runtime/queries.h", NULL},
+		{"generated/site_feed.h", "../runtime/site_feed.h", NULL},
 		{"generated/detail.inc", "core_detail.inc.tpl", NULL},
 		{"generated/list.inc", "core_list.inc.tpl", NULL},
 		{"generated/write.inc", "core_write.inc.tpl", NULL},

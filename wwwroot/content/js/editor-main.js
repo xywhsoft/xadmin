@@ -116,7 +116,7 @@ function applyModelTemplate(spec, title) {
 	setTab('overview');
 }
 
-['page_theme','page_site_models','page_admin','page_public','page_detail','page_list_columns','page_detail_fields','page_default_sort','page_page_size','page_max_scan_rows','page_display_groups','page_field_groups'].forEach(function(id) {
+['site_layout','site_limit','page_pool','page_theme','page_site_models','page_admin','page_public','page_detail','page_list_columns','page_detail_fields','page_default_sort','page_page_size','page_max_scan_rows','page_display_groups','page_field_groups'].forEach(function(id) {
 	var el = $(id);
 	el.onchange = function() { readPageControls(); updateImpact(); };
 	el.oninput = function() { readPageControls(); updateImpact(); };
@@ -134,12 +134,18 @@ contentLoadCapabilities();
 loadModel();
 setTab('overview');
 
-ContentApi.request('/admin/content/types?page=1&limit=100').then(function(response) {
-	if (!response.result) return;
-	response.data.items.forEach(function(model) {
-		$('page_site_add').add(new Option(model.title + ' · ' + model.xid, model.xid));
-	});
-});
+(async function loadSiteCatalog() {
+	for (var page = 1; ; page++) {
+		var response = await ContentApi.request('/admin/content/types?limit=100&page=' + page);
+		if (!response.result) return;
+		response.data.items.forEach(function(model) {
+			siteCatalog.set(model.xid, model);
+			$('page_site_add').add(new Option(model.title + ' · ' + model.xid, model.xid));
+		});
+		if (!response.data.items.length || page * 100 >= response.data.count) break;
+	}
+	drawSite(contentState.pages);
+})();
 $('page_site_add').onchange = function() {
 	var id = this.value;
 	this.selectedIndex = 0;

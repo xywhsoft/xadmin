@@ -168,3 +168,49 @@ $('migration_apply').onclick = function() {
     markDraft();
     updateGeneratePanel();
 };
+
+var siteCatalog = new Map();
+function drawSite(pages) {
+    const box = $('site_canvas');
+    const ids = pages.siteModels.slice();
+    const key = JSON.stringify([ids, pages.siteLayout, pages.siteLimit, siteCatalog.size]);
+    if (box.dataset.key === key) return;
+    box.dataset.key = key;
+    box.replaceChildren();
+    box.dataset.layout = pages.siteLayout;
+    function move(from, to) {
+        if (from < 0 || from >= ids.length || to >= ids.length) return;
+        const id = ids.splice(from, 1)[0];
+        if (to >= 0) ids.splice(to, 0, id);
+        $('page_site_models').value = ids.join(', ');
+        readPageControls();
+        markDraft();
+    }
+    ids.forEach((id, index) => {
+        const model = siteCatalog.get(id), card = document.createElement('article');
+        card.draggable = true;
+        card.dataset.model = id;
+        const label = document.createElement('strong');
+        label.textContent = model?.title || id;
+        const meta = document.createElement('p');
+        meta.textContent = id + ' · 最近 ' + pages.siteLimit + ' 条 · ' +
+            (!model ? '未找到' : model.appliedRevision ? '已应用修订 ' + model.appliedRevision : '尚未应用');
+        card.append(label, meta);
+        for (const [text,to,off] of [['前移',index-1,!index],['后移',index+1,index===ids.length-1],['移除',-1,false]]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.disabled = off;
+            button.textContent = text;
+            button.onclick = () => move(index, to);
+            card.append(button);
+        }
+        card.ondragstart = e => e.dataTransfer.setData('application/x-content-block', String(index));
+        card.ondragover = e => e.preventDefault();
+        card.ondrop = e => {
+            e.preventDefault();
+            const from = e.dataTransfer.getData('application/x-content-block');
+            if (from) move(Number(from), index);
+        };
+        box.append(card);
+    });
+}
