@@ -177,6 +177,24 @@ def main():
         assert sql('SELECT status,nextRetryAt,errorMessage FROM mail_task WHERE id=?', (first,)) == [('pending', 0, '')]
         assert not mail_action('retry', 999999)
 
+        sql('INSERT INTO mail_log(taskId) VALUES (?),(?),(999999)', (first, first))
+        logs = sql('SELECT id,taskId FROM mail_log ORDER BY id')
+        for table, target_id in [('mail_log', logs[1][0]), ('mail_task', first)]:
+            for action in ('IGNORE', "ABORT,'fixture'", "FAIL,'fixture'"):
+                sql(f'CREATE TRIGGER skip BEFORE DELETE ON {table} WHEN OLD.id={target_id} '
+                    f'BEGIN SELECT RAISE({action}); END')
+                assert not mail_action('delete')
+                assert tasks(f'taskId={first}') == (1, [mid])
+                assert sql('SELECT id,taskId FROM mail_log ORDER BY id') == logs
+                sql('DROP TRIGGER skip')
+        sql("UPDATE mail_task SET status='sending' WHERE id=?", (first,))
+        assert not mail_action('delete') and not mail_action('delete', 999999)
+        assert sql('SELECT id,taskId FROM mail_log ORDER BY id') == logs
+        sql("UPDATE mail_task SET status='success' WHERE id=?", (first,))
+        assert mail_action('delete') and not mail_action('delete')
+        assert tasks(f'taskId={first}') == (0, [])
+        assert sql('SELECT taskId FROM mail_log') == [(999999,)]
+
         def update(name, payload, expected=(200, 0)):
             status, _, raw = r(port, 'POST', '/api/v1/notify/' + name, payload, extra_headers=bearer)
             assert (status, json.loads(raw)['code']) == expected, raw

@@ -677,34 +677,26 @@ static bool Mail_RetryTask(int64 taskId, str* outMessage)
 
 static bool Mail_DeleteTask(int64 taskId, str* outMessage)
 {
-	sqlite3_stmt* stmt = NULL;
-
-	if (outMessage) *outMessage = NULL;
+	sqlite3_stmt* logs = NULL, * task = NULL;
 	if (taskId <= 0) {
 		if (outMessage) *outMessage = xrtStrDup("邮件任务 ID 无效");
 		return false;
 	}
-	if (sqlite3_prepare_v3(G_DB, "DELETE FROM mail_task WHERE id = ? AND status != 'sending'",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		if (outMessage) *outMessage = xrtStrDup(sqlite3_errmsg(G_DB));
-		return false;
-	}
-	sqlite3_bind_int64(stmt, 1, taskId);
-	{
-		bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(G_DB) > 0;
-		sqlite3_finalize(stmt);
-		if (ok) {
-			if (sqlite3_prepare_v3(G_DB, "DELETE FROM mail_log WHERE taskId = ?", -1, 0, &stmt, NULL) == SQLITE_OK) {
-				sqlite3_bind_int64(stmt, 1, taskId);
-				sqlite3_step(stmt);
-				sqlite3_finalize(stmt);
-			}
-			if (outMessage) *outMessage = xrtStrDup("邮件任务已删除");
-			return true;
-		}
-		if (outMessage) *outMessage = xrtStrDup("邮件任务不存在或正在发送中");
-		return false;
-	}
+	/* 日志清理和任务删除一起提交。仅在触发器可能跳过删除时复查，避免再扫一遍日志。 */
+	bool ok = sqlite3_prepare_v2(G_DB,
+		"DELETE FROM mail_log WHERE id IN (SELECT l.id FROM mail_task t CROSS JOIN mail_log l "
+		"WHERE t.id=? AND t.status!='sending' AND l.taskId=t.id)", -1, &logs, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB,
+			"DELETE FROM mail_task WHERE id=?1 AND status!='sending' "
+			"AND (NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='mail_log' COLLATE NOCASE "
+			"UNION ALL SELECT 1 FROM sqlite_temp_schema WHERE type='trigger' AND tbl_name='mail_log' COLLATE NOCASE) "
+			"OR NOT EXISTS(SELECT 1 FROM mail_log WHERE taskId=?1))", -1, &task, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(logs, 1, taskId) == SQLITE_OK && sqlite3_bind_int64(task, 1, taskId) == SQLITE_OK &&
+		DB_MoveAndDelete(logs, task);
+	sqlite3_finalize(logs);
+	sqlite3_finalize(task);
+	if (outMessage) *outMessage = xrtStrDup(ok ? "邮件任务已删除" : "邮件任务不存在、正在发送中或清理失败");
+	return ok;
 }
 
 static bool Mail_TestSmtp(const char* toEmail, str* outMessage)
