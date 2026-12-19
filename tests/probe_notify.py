@@ -30,6 +30,8 @@ def check_worker():
     for name, code in [('Mail_RuntimeInit', 'memset(rt,0,sizeof(*rt)); return true;'),
                        ('Mail_SendOne', f"""
         for (int i=0; i<400 && !strcmp(subject,"wait") && xrtFileExists("{hold.as_posix()}"); i++) xrtSleep(25);
+        if (!strcmp(subject, "manual")) return Mail_GetInt(cfg, "mail_rate_limit_per_minute", 0) == 17;
+        if (Mail_GetInt(cfg, "mail_rate_limit_per_minute", 0) != 60) return false;
         if (!strcmp(subject, "retry")) {{ snprintf(error,errorCap,"test"); return false; }}
         return !strcmp(toEmail,"test@example.invalid") && !strcmp(textBody,"text") && !strcmp(htmlBody,"html");""")]:
         start = source.index('\n{', source.index('static bool ' + name + '('))
@@ -38,18 +40,20 @@ def check_worker():
         raise RuntimeError('Mail transport was not isolated')
     mail.write_text(source, encoding='utf-8')
     enable_mail(target)
-    with server(target, port), closing(sqlite3.connect(target / 'data/db/main.db', timeout=.5)) as db:
-        _, headers, _ = smoke.request(port, 'POST', '/admin/login', {'username': smoke.USER,
-            'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
-        cookie = headers['Set-Cookie'].split(';')[0]
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db, db:
         db.executemany("INSERT INTO mail_task(id,toEmail,subject,textBody,htmlBody,maxRetryCount) "
                        "VALUES(?,'test@example.invalid',?,'text','html',3)",
                        enumerate(('wait', 'retry', 'skip', 'no-log', 'success'), 1))
         db.execute("CREATE TRIGGER reject_log BEFORE INSERT ON mail_log WHEN NEW.taskId=4 "
                    "BEGIN SELECT RAISE(ROLLBACK,'fixture'); END")
-        db.commit()
-        _, _, data = smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)
-        assert json.loads(data)['result']
+        db.execute("INSERT INTO mail_task(id,nextRetryAt) VALUES(6,9223372036854775000)")
+    with server(target, port), closing(sqlite3.connect(target / 'data/db/main.db', timeout=.5)) as db:
+        _, headers, _ = smoke.request(port, 'POST', '/admin/login', {'username': smoke.USER,
+            'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
+        cookie = headers['Set-Cookie'].split(';')[0]
+
+        def status():
+            return json.loads(smoke.request(port, 'GET', '/admin/member/mail/status', cookie=cookie)[2])['data']
 
         def wait_for(query):
             for _ in range(300):
@@ -59,16 +63,34 @@ def check_worker():
             raise AssertionError(query)
 
         wait_for("SELECT 1 FROM mail_task WHERE id=1 AND status='sending'")
+        assert status()['running']
+        _, _, data = smoke.request(port, 'POST', '/admin/form', {'source': 'option', 'file': 'global.json',
+            'data': {'mail_rate_limit_per_minute': 17}}, cookie)
+        assert json.loads(data)['result'] and status()['batchLimit'] == 17
         db.execute('DELETE FROM mail_task WHERE id=3')
         db.commit()  # the waiting delivery must not hold a read transaction
         assert db.execute('SELECT status FROM mail_task WHERE id=1').fetchone() == ('sending',)
         hold.unlink()
         wait_for("SELECT 1 FROM mail_task WHERE id=5 AND status='success'")
         assert db.execute('SELECT id,status,retryCount FROM mail_task ORDER BY id').fetchall() == [
-            (1, 'success', 0), (2, 'pending', 1), (4, 'success', 0), (5, 'success', 0)]
+            (1, 'success', 0), (2, 'pending', 1), (4, 'success', 0), (5, 'success', 0), (6, 'pending', 0)]
         assert db.execute('SELECT taskId,status FROM mail_log ORDER BY id').fetchall() == [
             (1, 'success'), (2, 'pending'), (5, 'success')]
-        print('PASS nonblocking mail delivery, skipped deletion, retry and durable result on log rollback')
+        for _ in range(100):
+            result = status()
+            if not result['running']:
+                break
+            time.sleep(.02)
+        assert not result['running'] and result['pendingCount'] == 0
+        assert abs(time.time() - result['lastRunTime']) < 30
+        assert (result['lastLimit'], result['lastConcurrency'], result['lastSuccess'], result['lastFail']) == (60, 1, 3, 1)
+        db.execute("DELETE FROM mail_task WHERE status='pending'")
+        db.execute("INSERT INTO mail_task(id,subject) VALUES(7,'manual')")
+        db.commit()
+        _, _, data = smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)
+        assert json.loads(data)['result']
+        wait_for("SELECT 1 FROM mail_task WHERE id=7 AND status='success'")
+        print('PASS automatic mail startup, live config reload, nonblocking delivery, retry, log rollback and counters')
 
 
 def main():

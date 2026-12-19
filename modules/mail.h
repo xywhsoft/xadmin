@@ -1,15 +1,5 @@
-/* 邮件家族核心：模板/任务/日志三表 + 基于 xs3 新 xsmtp 客户端的发送 +
- * 独立队列线程（领取-发送-记录-重试）。
- *
- * 【编译门控】XADMIN_WITH_SMTP：新 xsmtp/xmail 符号尚未编入 xs.exe
- * （xserver 集成中）。集成落地后置 1 并按实际头文件形态调整下方
- * include（若 xs 将声明并入 xrt_decl.h 则删去四个 xrt/*.h include 即可，
- * xsbase.h 已携带类型）。门控关闭时本模块与路由完全不参与编译。
- *
- * 【与 v1 的有意差异】v1 用 xrtSmtpSendMailFuture 做并发发送；新 API
- * 是同步客户端 + deadline/cancel，队列改为单线程顺序发送（速率与批量
- * 上限仍生效）。事务邮件场景下顺序队列更可控，并发上限配置保留为
- * 批量上限语义。 */
+/* 邮件模板、任务、日志与独立队列线程。xsmtp 同步顺序发送，
+ * 按扫描间隔和速率限制批量大小。XADMIN_WITH_SMTP 同时控制路由和模块。 */
 
 #ifndef XADMIN_WITH_SMTP
 #define XADMIN_WITH_SMTP 1
@@ -26,23 +16,20 @@ static xvalue* Mail_GlobalOption(void)
 	return ValueGet(G_Option, "global");
 }
 
-static const char* Mail_GetText(const char* name, const char* fallback)
+static const char* Mail_GetText(const xvalue* cfg, const char* name, const char* fallback)
 {
-	xvalue* cfg = Mail_GlobalOption();
 	str text = cfg ? ValueText(cfg, name) : NULL;
 	return text && text[0] ? text : fallback;
 }
 
-static int64 Mail_GetInt(const char* name, int64 fallback)
+static int64 Mail_GetInt(const xvalue* cfg, const char* name, int64 fallback)
 {
-	xvalue* cfg = Mail_GlobalOption();
 	int64 value = cfg ? ValueInt(cfg, name) : 0;
 	return value != 0 ? value : fallback;
 }
 
-static bool Mail_GetBool(const char* name, bool fallback)
+static bool Mail_GetBool(const xvalue* cfg, const char* name, bool fallback)
 {
-	xvalue* cfg = Mail_GlobalOption();
 	xvalue* v = cfg ? ValueGet(cfg, name) : NULL;
 	if (!v) return fallback;
 	if (xrtValueType(v) == XVALUE_BOOL) return ValueBoolOf(v);
@@ -50,23 +37,23 @@ static bool Mail_GetBool(const char* name, bool fallback)
 	return fallback;
 }
 
-static bool Mail_Enabled(void)
+static bool Mail_Enabled(const xvalue* cfg)
 {
-	return Mail_GetBool("mail_enabled", false);
+	return Mail_GetBool(cfg, "mail_enabled", false);
 }
 
-static int64 Mail_ScanInterval(void)
+static int64 Mail_ScanInterval(const xvalue* cfg)
 {
-	int64 sec = Mail_GetInt("mail_queue_scan_interval_sec", 60);
+	int64 sec = Mail_GetInt(cfg, "mail_queue_scan_interval_sec", 60);
 	if (sec < 5) sec = 5;
 	if (sec > 86400) sec = 86400;
 	return sec;
 }
 
 #define MAIL_BATCH_MAX 1000
-static int64 Mail_BatchLimit(int64 intervalSec)
+static int64 Mail_BatchLimit(const xvalue* cfg, int64 intervalSec)
 {
-	int64 rate = Mail_GetInt("mail_rate_limit_per_minute", 60);
+	int64 rate = Mail_GetInt(cfg, "mail_rate_limit_per_minute", 60);
 	int64 limit;
 	if (rate <= 0) rate = 20;
 	if (intervalSec <= 0) intervalSec = 60;
@@ -129,13 +116,13 @@ static void Mail_RuntimeUnit(MailRuntime* rt)
 	}
 }
 
-static bool Mail_RuntimeInit(MailRuntime* rt)
+static bool Mail_RuntimeInit(const xvalue* cfg, MailRuntime* rt)
 {
 	xnetengineconfig engineCfg;
-	const char* host = Mail_GetText("smtp_host", "");
-	const char* fromEmail = Mail_GetText("mail_from_email", "");
-	const char* secure = Mail_GetText("smtp_secure", "ssl");
-	uint16 port = (uint16)Mail_GetInt("smtp_port", 465);
+	const char* host = Mail_GetText(cfg, "smtp_host", "");
+	const char* fromEmail = Mail_GetText(cfg, "mail_from_email", "");
+	const char* secure = Mail_GetText(cfg, "smtp_secure", "ssl");
+	uint16 port = (uint16)Mail_GetInt(cfg, "smtp_port", 465);
 	xmailsecurity security;
 
 	memset(rt, 0, sizeof(*rt));
@@ -189,7 +176,7 @@ static bool Mail_RuntimeInit(MailRuntime* rt)
 	return true;
 }
 
-static bool Mail_SendOne(const xsmtpclientconfig* config, const char* toEmail, const char* subject,
+static bool Mail_SendOne(const xvalue* cfg, const xsmtpclientconfig* config, const char* toEmail, const char* subject,
 	const char* htmlBody, const char* textBody, char* error, size_t errorCap)
 {
 	xsmtpclient* client = NULL;
@@ -197,17 +184,17 @@ static bool Mail_SendOne(const xsmtpclientconfig* config, const char* toEmail, c
 	xmailmessage msg;
 	xmailaddress to;
 	XAdminDeadline deadline;
-	uint64 timeoutUs = (uint64)(Mail_GetInt("smtp_timeout_sec", 15)) * 1000000;
-	const char* user = Mail_GetText("smtp_username", "");
-	const char* pass = Mail_GetText("smtp_password", "");
+	uint64 timeoutUs = (uint64)(Mail_GetInt(cfg, "smtp_timeout_sec", 15)) * 1000000;
+	const char* user = Mail_GetText(cfg, "smtp_username", "");
+	const char* pass = Mail_GetText(cfg, "smtp_password", "");
 	bool ok = false;
 
 	xrtMailMessageInit(&msg);
 	to.Address = xrtStrView(toEmail ? toEmail : "");
 	to.Name = xrtStrView("");
-	msg.From.Address = xrtStrView(Mail_GetText("mail_from_email", ""));
-	msg.From.Name = xrtStrView(Mail_GetText("mail_from_name", "xadmin"));
-	msg.ReplyTo.Address = xrtStrView(Mail_GetText("mail_reply_to", ""));
+	msg.From.Address = xrtStrView(Mail_GetText(cfg, "mail_from_email", ""));
+	msg.From.Name = xrtStrView(Mail_GetText(cfg, "mail_from_name", "xadmin"));
+	msg.ReplyTo.Address = xrtStrView(Mail_GetText(cfg, "mail_reply_to", ""));
 	msg.ReplyTo.Name = xrtStrView("");
 	msg.To = &to;
 	msg.ToCount = 1;
@@ -224,7 +211,7 @@ static bool Mail_SendOne(const xsmtpclientconfig* config, const char* toEmail, c
 	if (!client) {
 		/* auto 模式回落：STARTTLS 失败时按明文重试一次 */
 		if (config->Net.Security == XMAIL_SECURITY_STARTTLS &&
-			strcmp(Mail_GetText("smtp_secure", "ssl"), "auto") == 0) {
+			strcmp(Mail_GetText(cfg, "smtp_secure", "ssl"), "auto") == 0) {
 			xsmtpclientconfig plain = *config;
 			plain.Net.Security = XMAIL_SECURITY_PLAIN;
 			deadline = XAdmin_DeadlineAfterMs(timeoutUs / 1000);
@@ -236,7 +223,7 @@ static bool Mail_SendOne(const xsmtpclientconfig* config, const char* toEmail, c
 			config->Net.Host ? config->Net.Host : "", (int)config->Net.Port);
 		return false;
 	}
-	if (Mail_GetBool("smtp_auth", true) && user[0] && pass[0]) {
+	if (Mail_GetBool(cfg, "smtp_auth", true) && user[0] && pass[0]) {
 		xrtSmtpAuthConfigInit(&auth);
 		auth.Method = XSMTP_AUTH_PLAIN;
 		auth.Username = xrtStrView(user);
@@ -287,51 +274,12 @@ static bool Mail_SendOne(const xsmtpclientconfig* config, const char* toEmail, c
 	return ok;
 }
 
-/* ---- 队列状态（线程互斥） ---- */
-
-static xmutex* G_MailLock;
-static volatile bool G_MailStop;
-static volatile bool G_MailRunning;
-static volatile bool G_MailForceRun;
-static int64 G_MailLastSuccess, G_MailLastFail, G_MailLastRun;
+/* 后台路由和工作线程在 G_RequestLock 下交换运行状态和配置。
+ * 停止信号也在投递之间检查，退出不必等完整批次。 */
+static xatomic32 G_MailStop;
+static bool G_MailRunning, G_MailForceRun;
+static int64 G_MailLastSuccess, G_MailLastFail, G_MailLastRun, G_MailLastLimit;
 static xthread* G_MailThread;
-
-static void Mail_RequestRun(void)
-{
-	if (!G_MailLock) return;
-	xrtMutexLock(G_MailLock);
-	G_MailForceRun = true;
-	xrtMutexUnlock(G_MailLock);
-}
-
-static bool Mail_PeekForceRun(void)
-{
-	bool value = false;
-	if (!G_MailLock) return false;
-	xrtMutexLock(G_MailLock);
-	value = G_MailForceRun;
-	G_MailForceRun = false;
-	xrtMutexUnlock(G_MailLock);
-	return value;
-}
-
-static void Mail_SetRunning(bool running)
-{
-	if (!G_MailLock) return;
-	xrtMutexLock(G_MailLock);
-	G_MailRunning = running;
-	xrtMutexUnlock(G_MailLock);
-}
-
-static bool Mail_IsRunning(void)
-{
-	bool value = false;
-	if (!G_MailLock) return false;
-	xrtMutexLock(G_MailLock);
-	value = G_MailRunning;
-	xrtMutexUnlock(G_MailLock);
-	return value;
-}
 
 /* ---- 任务记录 ---- */
 
@@ -394,10 +342,10 @@ static bool Mail_ClaimTask(sqlite3* db, int64 taskId, int64 claimedAt, int64 cut
 }
 
 /* 卡死恢复：sending 超过超时×2 视为进程中断，复位为 pending */
-static void Mail_RecoverStale(sqlite3* db)
+static void Mail_RecoverStale(const xvalue* cfg, sqlite3* db)
 {
 	sqlite3_stmt* stmt = NULL;
-	int64 staleAfter = Mail_GetInt("smtp_timeout_sec", 15) * 2;
+	int64 staleAfter = Mail_GetInt(cfg, "smtp_timeout_sec", 15) * 2;
 	int64 cutoff = XAdmin_UnixNowUs() - staleAfter * 1000000;
 
 	if (sqlite3_prepare_v3(db,
@@ -411,34 +359,19 @@ static void Mail_RecoverStale(sqlite3* db)
 
 /* ---- 队列执行（独立线程内调用，独立 DB 连接） ---- */
 
-static bool Mail_RunBatch(sqlite3* db, int64 limit, bool ignoreRetryAt,
-	int64* successCount, int64* failCount, char* message, size_t messageCap)
+static void Mail_RunBatch(const xvalue* cfg, sqlite3* db, int64 limit, bool ignoreRetryAt,
+	int64* success, int64* fail)
 {
 	sqlite3_stmt* stmt = NULL;
 	MailRuntime rt;
-	int64 retryInterval = Mail_GetInt("mail_retry_interval_sec", 300);
-	int64 processed = 0;
-	int64 success = 0, fail = 0;
+	int64 retryInterval = Mail_GetInt(cfg, "mail_retry_interval_sec", 300);
 	xtime now = XAdmin_UnixNowUs();
-	char firstError[192] = {0};
-
-	if (successCount) *successCount = 0;
-	if (failCount) *failCount = 0;
-	if (messageCap) message[0] = '\0';
-	if (!Mail_Enabled()) {
-		snprintf(message, messageCap, "邮件功能未启用");
-		return false;
-	}
-	if (!Mail_GetBool("mail_queue_enabled", true)) {
-		snprintf(message, messageCap, "邮件队列未启用");
-		return false;
-	}
-	Mail_RecoverStale(db);
+	Mail_RecoverStale(cfg, db);
 
 	/* 只按 ID 排序，避免把正文装入排序表。先结束列表快照，再逐封读取。 */
 	int64 ids[MAIL_BATCH_MAX];
 	int count = 0, rc;
-	if (limit < 1 || limit > MAIL_BATCH_MAX) return false;
+	if (limit < 1 || limit > MAIL_BATCH_MAX) return;
 	if (sqlite3_prepare_v2(db, ignoreRetryAt
 			? "SELECT id FROM mail_task WHERE status='pending' ORDER BY id LIMIT ?1"
 			: "SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt<=?2 ORDER BY id LIMIT ?1",
@@ -448,18 +381,15 @@ static bool Mail_RunBatch(sqlite3* db, int64 limit, bool ignoreRetryAt,
 	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) ids[count++] = sqlite3_column_int64(stmt, 0);
 	if (rc != SQLITE_DONE) goto db_error;
 	sqlite3_finalize(stmt);
-	if (!count) {
-		snprintf(message, messageCap, "没有待发送的邮件任务");
-		return true;
-	}
+	if (!count) return;
 	if (sqlite3_prepare_v2(db, "SELECT toEmail,subject,htmlBody,textBody,retryCount,maxRetryCount "
 		"FROM mail_task WHERE id=? AND status='pending'", -1, &stmt, NULL) != SQLITE_OK) goto db_error;
-	if (!Mail_RuntimeInit(&rt)) {
-		snprintf(message, messageCap, "%s", rt.error);
+	if (!Mail_RuntimeInit(cfg, &rt)) {
+		printf("[mail_queue] %s\n", rt.error);
 		sqlite3_finalize(stmt);
-		return false;
+		return;
 	}
-	for (int i = 0; i < count; ++i) {
+	for (int i = 0; i < count && !xrtAtomic32Load(&G_MailStop, XMEMORY_ACQUIRE); ++i) {
 		int64 taskId = ids[i];
 		sqlite3_bind_int64(stmt, 1, taskId);
 		rc = sqlite3_step(stmt);
@@ -484,41 +414,27 @@ static bool Mail_RunBatch(sqlite3* db, int64 limit, bool ignoreRetryAt,
 		int64 claimedAt = XAdmin_UnixNowUs();
 		bool claimed = n == 4 && Mail_ClaimTask(db, taskId, claimedAt, now, ignoreRetryAt);
 		char sendError[192] = {0};
-		bool sent = claimed && Mail_SendOne(&rt.client, fields[0], fields[1], fields[2], fields[3], sendError, sizeof(sendError));
+		bool sent = claimed && Mail_SendOne(cfg, &rt.client, fields[0], fields[1], fields[2], fields[3], sendError, sizeof(sendError));
 		for (int j = 0; j < n; ++j) xrtFree(fields[j]);
 		if (!claimed) continue;
-		processed++;
 		if (sent) {
 			Mail_UpdateTaskResult(db, taskId, claimedAt, "success", retryCount, 0, XAdmin_UnixNowUs(), "");
-			success++;
+			(*success)++;
 		} else {
 			bool willRetry = (retryCount + 1 < (maxRetry > 0 ? maxRetry : 3));
 			int64 nextRetryAt = willRetry ? (XAdmin_UnixNowUs() + retryInterval * 1000000) : 0;
 			Mail_UpdateTaskResult(db, taskId, claimedAt, willRetry ? "pending" : "fail",
 				retryCount + 1, nextRetryAt, 0, sendError);
-			if (!firstError[0]) snprintf(firstError, sizeof(firstError), "%s", sendError);
-			fail++;
+			if (!*fail) printf("[mail_queue] first error: %s\n", sendError);
+			(*fail)++;
 		}
 	}
 	sqlite3_finalize(stmt);
 	Mail_RuntimeUnit(&rt);
-
-	if (successCount) *successCount = success;
-	if (failCount) *failCount = fail;
-	if (processed == 0) {
-		snprintf(message, messageCap, "没有待发送的邮件任务");
-	} else if (firstError[0]) {
-		snprintf(message, messageCap, "成功 %lld 条，失败 %lld 条，首错：%s",
-			(long long)success, (long long)fail, firstError);
-	} else {
-		snprintf(message, messageCap, "成功 %lld 条，失败 %lld 条",
-			(long long)success, (long long)fail);
-	}
-	return true;
+	return;
 db_error:
-	snprintf(message, messageCap, "%s", sqlite3_errmsg(db));
+	printf("[mail_queue] %s\n", sqlite3_errmsg(db));
 	sqlite3_finalize(stmt);
-	return false;
 }
 
 /* ---- 队列线程 ---- */
@@ -530,32 +446,40 @@ static int32 Mail_ThreadProc(ptr param)
 
 	(void)param;
 	if (!db) return 1;
-	while (true) {
-		int64 interval;
-		bool force;
-
-		xrtMutexLock(G_MailLock);
-		if (G_MailStop) { xrtMutexUnlock(G_MailLock); break; }
-		xrtMutexUnlock(G_MailLock);
-
-		interval = Mail_ScanInterval();
-		force = Mail_PeekForceRun();
-		if (force || lastRun == 0 || XAdmin_UnixNowUs() >= lastRun + interval * 1000000) {
-			if (Mail_Enabled() && Mail_GetBool("mail_queue_enabled", true)) {
-				int64 success = 0, fail = 0;
-				char message[256];
-				Mail_SetRunning(true);
-				Mail_RunBatch(db, Mail_BatchLimit(interval), force, &success, &fail, message, sizeof(message));
-				Mail_SetRunning(false);
-				lastRun = XAdmin_UnixNowUs();
-				if (success > 0 || fail > 0)
-					printf("[mail_queue] success=%lld fail=%lld %s\n", (long long)success, (long long)fail, message);
-				/* 一次只消化一个 force 请求 */
-				continue;
-			}
-			lastRun = XAdmin_UnixNowUs();
+	while (!xrtAtomic32Load(&G_MailStop, XMEMORY_ACQUIRE)) {
+		xrtMutexLock(G_RequestLock);
+		xvalue* cfg = Mail_GlobalOption();
+		int64 interval = Mail_ScanInterval(cfg);
+		int64 now = XAdmin_UnixNowUs();
+		bool force = G_MailForceRun;
+		G_MailForceRun = false;
+		bool due = force || !lastRun || now >= lastRun + interval * 1000000;
+		if (!due || !Mail_Enabled(cfg) || !Mail_GetBool(cfg, "mail_queue_enabled", true)) {
+			if (due) lastRun = now;
+			xrtMutexUnlock(G_RequestLock);
+			xrtSleep(1000);
+			continue;
 		}
-		xrtSleep(1000);
+		/* 配置重载会替换整张表。保留本批快照，释放请求锁后再访问数据库和网络。 */
+		xrtValueRetain(cfg);
+		G_MailRunning = true;
+		xrtMutexUnlock(G_RequestLock);
+
+		int64 success = 0, fail = 0, limit = Mail_BatchLimit(cfg, interval);
+		Mail_RunBatch(cfg, db, limit, force, &success, &fail);
+		lastRun = XAdmin_UnixNowUs();
+		xrtMutexLock(G_RequestLock);
+		xrtValueRelease(cfg);
+		G_MailRunning = false;
+		if (success || fail) {
+			G_MailLastSuccess = success;
+			G_MailLastFail = fail;
+			G_MailLastLimit = limit;
+			G_MailLastRun = lastRun / 1000000;
+		}
+		xrtMutexUnlock(G_RequestLock);
+		if (success || fail)
+			printf("[mail_queue] success=%lld fail=%lld\n", (long long)success, (long long)fail);
 	}
 	sqlite3_close(db);
 	return 0;
@@ -565,11 +489,12 @@ static int32 Mail_ThreadProc(ptr param)
 
 static xvalue* Mail_QueueStatus(void)
 {
+	const xvalue* cfg = Mail_GlobalOption();
 	xvalue* status = ValueObject();
 	sqlite3_stmt* stmt = NULL;
-	int64 interval = Mail_ScanInterval();
+	int64 interval = Mail_ScanInterval(cfg);
 	int64 pending = 0;
-	int64 concurrency = Mail_GetInt("mail_queue_concurrency", 5);
+	int64 concurrency = Mail_GetInt(cfg, "mail_queue_concurrency", 5);
 
 	if (concurrency < 1) concurrency = 1;
 	if (concurrency > 32) concurrency = 32;
@@ -580,37 +505,36 @@ static xvalue* Mail_QueueStatus(void)
 		if (sqlite3_step(stmt) == SQLITE_ROW) pending = sqlite3_column_int64(stmt, 0);
 		sqlite3_finalize(stmt);
 	}
-	ValueSetBool(status, "enabled", Mail_Enabled());
-	ValueSetBool(status, "queueEnabled", Mail_GetBool("mail_queue_enabled", true));
+	ValueSetBool(status, "enabled", Mail_Enabled(cfg));
+	ValueSetBool(status, "queueEnabled", Mail_GetBool(cfg, "mail_queue_enabled", true));
 	ValueSetInt(status, "scanIntervalSec", interval);
-	ValueSetInt(status, "ratePerMinute", Mail_GetInt("mail_rate_limit_per_minute", 60));
-	ValueSetInt(status, "batchLimit", Mail_BatchLimit(interval));
+	ValueSetInt(status, "ratePerMinute", Mail_GetInt(cfg, "mail_rate_limit_per_minute", 60));
+	ValueSetInt(status, "batchLimit", Mail_BatchLimit(cfg, interval));
 	ValueSetInt(status, "concurrency", concurrency);
 	ValueSetInt(status, "pendingCount", pending);
-	ValueSetBool(status, "running", Mail_IsRunning());
-	if (G_MailLock) {
-		xrtMutexLock(G_MailLock);
-		ValueSetInt(status, "lastSuccess", G_MailLastSuccess);
-		ValueSetInt(status, "lastFail", G_MailLastFail);
-		ValueSetInt(status, "lastRunTime", G_MailLastRun);
-		xrtMutexUnlock(G_MailLock);
-	}
+	ValueSetBool(status, "running", G_MailRunning);
+	ValueSetInt(status, "lastSuccess", G_MailLastSuccess);
+	ValueSetInt(status, "lastFail", G_MailLastFail);
+	ValueSetInt(status, "lastRunTime", G_MailLastRun);
+	ValueSetInt(status, "lastLimit", G_MailLastLimit);
+	ValueSetInt(status, "lastConcurrency", G_MailLastRun ? 1 : 0);
 	return status;
 }
 
 static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const char* groupIds,
 	const char* subject, const char* content, str* outMessage, int64* created, int64* skipped)
 {
+	const xvalue* cfg = Mail_GlobalOption();
 	sqlite3_stmt* recipients = NULL;
 	sqlite3_stmt* stmt = NULL;
-	int64 maxRetry = Mail_GetInt("mail_max_retry", 3);
+	int64 maxRetry = Mail_GetInt(cfg, "mail_max_retry", 3);
 	int64 made = 0, skip = 0;
 	bool ok = false;
 
 	if (outMessage) *outMessage = NULL;
 	if (created) *created = 0;
 	if (skipped) *skipped = 0;
-	if (!Mail_Enabled()) {
+	if (!Mail_Enabled(cfg)) {
 		if (outMessage) *outMessage = xrtStrDup("邮件功能未启用，请先在全局配置中开启");
 		return false;
 	}
@@ -679,7 +603,7 @@ static bool Mail_RetryTask(int64 taskId, str* outMessage)
 		sqlite3_finalize(stmt);
 		if (ok) {
 			message = "邮件任务已重新加入待发送队列";
-			Mail_RequestRun();
+			G_MailForceRun = true;
 		} else if (sqlite3_prepare_v2(G_DB, "SELECT status FROM mail_task WHERE id=?", -1, &stmt, NULL) == SQLITE_OK) {
 			sqlite3_bind_int64(stmt, 1, taskId);
 			int rc = sqlite3_step(stmt);
@@ -723,18 +647,19 @@ static bool Mail_DeleteTask(int64 taskId, str* outMessage)
 
 static bool Mail_TestSmtp(const char* toEmail, str* outMessage)
 {
+	const xvalue* cfg = Mail_GlobalOption();
 	MailRuntime rt;
 	char subject[128];
 	char body[512];
 	bool ok = false;
 
 	if (outMessage) *outMessage = NULL;
-	if (!toEmail || !toEmail[0]) toEmail = Mail_GetText("mail_from_email", "");
+	if (!toEmail || !toEmail[0]) toEmail = Mail_GetText(cfg, "mail_from_email", "");
 	if (!Mail_EmailValid(toEmail)) {
 		if (outMessage) *outMessage = xrtStrDup("测试收件邮箱格式无效");
 		return false;
 	}
-	if (!Mail_RuntimeInit(&rt)) {
+	if (!Mail_RuntimeInit(cfg, &rt)) {
 		if (outMessage) *outMessage = xrtStrDup(rt.error);
 		return false;
 	}
@@ -742,13 +667,13 @@ static bool Mail_TestSmtp(const char* toEmail, str* outMessage)
 		char* now = TimeText(XAdmin_UnixNowUs(), TIME_TEXT_DATETIME);
 		snprintf(subject, sizeof(subject), "[xadmin] SMTP 测试 %s", now ? now : "");
 		snprintf(body, sizeof(body), "这是一封来自 xadmin 的 SMTP 测试邮件。\r\n时间：%s\r\n主机：%s:%d",
-			now ? now : "", Mail_GetText("smtp_host", ""), (int)rt.client.Net.Port);
+			now ? now : "", Mail_GetText(cfg, "smtp_host", ""), (int)rt.client.Net.Port);
 		xrtFree(now);
 	}
 	{
 		char error[192];
 		error[0] = '\0';
-		ok = Mail_SendOne(&rt.client, toEmail, subject, "", body, error, sizeof(error));
+		ok = Mail_SendOne(cfg, &rt.client, toEmail, subject, "", body, error, sizeof(error));
 		if (ok) {
 			if (outMessage) *outMessage = xrtFormat("测试邮件已发送到 %s", toEmail);
 		} else {
@@ -786,32 +711,23 @@ void Mail_Init(void)
 	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS mail_task (id INTEGER PRIMARY KEY AUTOINCREMENT, memberId INTEGER DEFAULT 0, toEmail TEXT DEFAULT '', templateCode TEXT DEFAULT '', subject TEXT DEFAULT '', htmlBody TEXT DEFAULT '', textBody TEXT DEFAULT '', payloadJson TEXT DEFAULT '', sourcePlugin TEXT DEFAULT '', bizType TEXT DEFAULT '', bizId INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', retryCount INTEGER DEFAULT 0, maxRetryCount INTEGER DEFAULT 0, nextRetryAt INTEGER DEFAULT 0, errorMessage TEXT DEFAULT '', createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0, sendTime INTEGER DEFAULT 0)");
 	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS mail_log (id INTEGER PRIMARY KEY AUTOINCREMENT, taskId INTEGER DEFAULT 0, memberId INTEGER DEFAULT 0, toEmail TEXT DEFAULT '', status TEXT DEFAULT '', responseText TEXT DEFAULT '', errorMessage TEXT DEFAULT '', createTime INTEGER DEFAULT 0)");
 	Notify_ExecSQLIgnore("CREATE INDEX IF NOT EXISTS idx_mail_task_due ON mail_task(status, nextRetryAt)");
+}
 
-	G_MailLock = xrtMutexCreate();
-	G_MailStop = false;
-	G_MailRunning = false;
-	G_MailForceRun = false;
+static void Mail_Start(void)
+{
+	xrtAtomic32Init(&G_MailStop, 0);
+	G_MailRunning = G_MailForceRun = false;
+	G_MailLastSuccess = G_MailLastFail = G_MailLastRun = G_MailLastLimit = 0;
 	G_MailThread = xrtThreadCreate(Mail_ThreadProc, NULL, 0);
 }
 
 void Mail_Unit(void)
 {
-	printf("        Mail_Unit \n");
-	size_t i;
-
-	if (G_MailLock) {
-		xrtMutexLock(G_MailLock);
-		G_MailStop = true;
-		xrtMutexUnlock(G_MailLock);
-	}
-	if (G_MailThread) {
-		xrtThreadWait(G_MailThread);
-		xrtThreadDestroy(G_MailThread);
-		G_MailThread = NULL;
-	}
-	/* 队列线程每秒轮询，归零窗口极短；上限兜底 */
-	for (i = 0; i < 30 && Mail_IsRunning(); i++) xrtSleep(1000);
-	if (G_MailLock) { xrtMutexDestroy(G_MailLock); G_MailLock = NULL; }
+	if (!G_MailThread) return;
+	xrtAtomic32Store(&G_MailStop, 1, XMEMORY_RELEASE);
+	xrtThreadWait(G_MailThread);
+	xrtThreadDestroy(G_MailThread);
+	G_MailThread = NULL;
 }
 
 #endif /* XADMIN_WITH_SMTP */

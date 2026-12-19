@@ -28,12 +28,13 @@ static bool XA_DeliveryPrepare(const XAIdentityMessage* message,XADeliveryJob* j
         return job->sms_url[0]&&job->sms_token[0];
     }
 #if XADMIN_WITH_SMTP
-    if(!Mail_Enabled())return false;
-    const char* secure=Mail_GetText("smtp_secure","ssl");
+    const xvalue* cfg=Mail_GlobalOption();
+    if(!Mail_Enabled(cfg))return false;
+    const char* secure=Mail_GetText(cfg,"smtp_secure","ssl");
     if(strcmp(secure,"ssl")&&strcmp(secure,"starttls"))return false;
-    job->starttls=!strcmp(secure,"starttls");job->smtp_auth=Mail_GetBool("smtp_auth",true);
-    job->smtp_port=Mail_GetInt("smtp_port",465);
-    const char* values[]={Mail_GetText("smtp_host",""),Mail_GetText("smtp_username",""),Mail_GetText("smtp_password",""),Mail_GetText("mail_from_email","")};
+    job->starttls=!strcmp(secure,"starttls");job->smtp_auth=Mail_GetBool(cfg,"smtp_auth",true);
+    job->smtp_port=Mail_GetInt(cfg,"smtp_port",465);
+    const char* values[]={Mail_GetText(cfg,"smtp_host",""),Mail_GetText(cfg,"smtp_username",""),Mail_GetText(cfg,"smtp_password",""),Mail_GetText(cfg,"mail_from_email","")};
     char* outputs[]={job->smtp_host,job->smtp_user,job->smtp_password,job->smtp_sender};
     size_t caps[]={sizeof(job->smtp_host),sizeof(job->smtp_user),sizeof(job->smtp_password),sizeof(job->smtp_sender)};int i;
     for(i=0;i<4;i++){if(strlen(values[i])>=caps[i]||strpbrk(values[i],"\r\n"))return false;strcpy(outputs[i],values[i]);}

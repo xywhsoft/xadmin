@@ -197,6 +197,9 @@ static bool XAdmin_BusinessStart(XS_HostInfo* host)
 	if (!PluginHost_Init()) return false;
 	Auth_SyncURIS(); MemberAuth_ReloadCache();
 	G_Ready = true;
+#if XADMIN_WITH_SMTP
+	Mail_Start();
+#endif
 	Sched_Start(); /* 全局配置与内建任务完成同步后再启动调度线程。 */
 	Session_StartTimer(host);
 	printf("[xadmin] ready; database=%s/main.db\n", DBPath);
@@ -256,15 +259,15 @@ void ServiceUnit(XS_HostInfo* host)
 {
 	(void)host;
 	G_Ready = false;
+#if XADMIN_WITH_SMTP
+	if (G_StartupPhase >= XA_START_MAIL) Mail_Unit();
+#endif
 	/* The scheduler can call plugins/logging, so join it before freeing those modules. */
 	if (G_StartupPhase >= XA_START_STANDALONE) Sched_Unit();
 	if (G_StartupPhase >= XA_START_PLUGINS) PluginHost_Unit();
 	if (G_StartupPhase >= XA_START_FORM) { Form_Unit(); Option_Unit(); }
 	if (G_StartupPhase >= XA_START_LOGS) Logs_Unit();
 	if (G_StartupPhase >= XA_START_MENU) Menu_Unit();
-#if XADMIN_WITH_SMTP
-	if (G_StartupPhase >= XA_START_MAIL) Mail_Unit();
-#endif
 	if (G_StartupPhase >= XA_START_STANDALONE) {
 		StandalonePage_Unit(); Attachment_Unit(); Notify_Unit(); MemberAuth_Unit(); Member_Unit();
 	}

@@ -105,17 +105,18 @@ void Request_Member_Mail_RunPending(XS_ServerObject objServer, XS_HostObject obj
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	if (!Mail_Enabled()) {
+	const xvalue* cfg = Mail_GlobalOption();
+	if (!Mail_Enabled(cfg)) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"邮件功能未启用\"}", 0);
 		return;
 	}
-	if (!Mail_GetBool("mail_queue_enabled", true)) {
+	if (!Mail_GetBool(cfg, "mail_queue_enabled", true)) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"邮件队列未启用\"}", 0);
 		return;
 	}
-	Mail_RequestRun();
+	G_MailForceRun = true;
 	xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"%s\"}",
-		Mail_IsRunning() ? "邮件队列正在后台执行，请稍后刷新列表" : "已触发邮件队列执行，请稍后刷新列表");
+		G_MailRunning ? "邮件队列正在后台执行，请稍后刷新列表" : "已触发邮件队列执行，请稍后刷新列表");
 }
 
 // 手动重试
