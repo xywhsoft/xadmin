@@ -63,6 +63,7 @@ static int64 Mail_ScanInterval(void)
 	return sec;
 }
 
+#define MAIL_BATCH_MAX 1000
 static int64 Mail_BatchLimit(int64 intervalSec)
 {
 	int64 rate = Mail_GetInt("mail_rate_limit_per_minute", 60);
@@ -71,7 +72,7 @@ static int64 Mail_BatchLimit(int64 intervalSec)
 	if (intervalSec <= 0) intervalSec = 60;
 	limit = (rate * intervalSec + 59) / 60;
 	if (limit < 1) limit = 1;
-	if (limit > 1000) limit = 1000;
+	if (limit > MAIL_BATCH_MAX) limit = MAIL_BATCH_MAX;
 	return limit;
 }
 
@@ -86,11 +87,6 @@ static bool Mail_EmailValid(const char* email)
 	if (!strchr(at + 1, '.') || strchr(at + 1, '.') == at + 1) return false;
 	if (email[0] == '.' || email[strlen(email) - 1] == '.') return false;
 	return strpbrk(email, " \t\r\n") == NULL;
-}
-
-static char* Mail_BuildSubject(const char* subject)
-{
-	return xrtFormat("%s", subject ? subject : "");
 }
 
 /* ---- SMTP 运行时（借用 Engine/Resolver 的客户端装配 + 发送） ---- */
@@ -339,48 +335,59 @@ static bool Mail_IsRunning(void)
 
 /* ---- 任务记录 ---- */
 
-static void Mail_UpdateTaskResult(sqlite3* db, int64 taskId, const char* status,
+/* 只在保存结果时短暂持有写锁。日志失败不应把已投递的邮件退回待发队列。
+ * 领取时间已变更则本次结果过期，不能覆盖后续任务。 */
+static void Mail_UpdateTaskResult(sqlite3* db, int64 taskId, int64 claimedAt, const char* status,
 	int64 retryCount, int64 nextRetryAt, int64 sendTime, const char* errorMessage)
 {
-	sqlite3_stmt* stmt = NULL;
-
-	if (sqlite3_prepare_v3(db,
-		"UPDATE mail_task SET status = ?, retryCount = ?, nextRetryAt = ?, sendTime = ?, errorMessage = ?, updateTime = ? WHERE id = ?",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return;
-	sqlite3_bind_text(stmt, 1, status, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt, 2, retryCount);
-	sqlite3_bind_int64(stmt, 3, nextRetryAt);
-	sqlite3_bind_int64(stmt, 4, sendTime);
-	sqlite3_bind_text(stmt, 5, errorMessage ? errorMessage : "", -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt, 6, XAdmin_UnixNowUs());
-	sqlite3_bind_int64(stmt, 7, taskId);
-	sqlite3_step(stmt);
-	sqlite3_finalize(stmt);
-
-	if (sqlite3_prepare_v3(db,
-		"INSERT INTO mail_log (taskId, memberId, toEmail, status, responseText, errorMessage, createTime) "
-		"SELECT id, memberId, toEmail, ?, '', ?, ? FROM mail_task WHERE id = ?",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, status, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 2, errorMessage ? errorMessage : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 3, XAdmin_UnixNowUs());
-		sqlite3_bind_int64(stmt, 4, taskId);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
+	sqlite3_stmt* result = NULL, * log = NULL;
+	bool saved = sqlite3_prepare_v2(db,
+		"UPDATE mail_task SET status=?,retryCount=?,nextRetryAt=?,sendTime=?,errorMessage=?,updateTime=? "
+		"WHERE id=? AND status='sending' AND updateTime=?", -1, &result, NULL) == SQLITE_OK &&
+		sqlite3_bind_text(result, 1, status, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(result, 2, retryCount) == SQLITE_OK &&
+		sqlite3_bind_int64(result, 3, nextRetryAt) == SQLITE_OK &&
+		sqlite3_bind_int64(result, 4, sendTime) == SQLITE_OK &&
+		sqlite3_bind_text(result, 5, errorMessage, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(result, 6, XAdmin_UnixNowUs()) == SQLITE_OK &&
+		sqlite3_bind_int64(result, 7, taskId) == SQLITE_OK &&
+		sqlite3_bind_int64(result, 8, claimedAt) == SQLITE_OK &&
+		sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
+	if (saved) {
+		saved = sqlite3_step(result) == SQLITE_DONE && sqlite3_changes(db) == 1;
+		bool logged = saved && sqlite3_prepare_v2(db,
+			"INSERT INTO mail_log(taskId,memberId,toEmail,status,responseText,errorMessage,createTime) "
+			"SELECT id,memberId,toEmail,status,'',errorMessage,updateTime FROM mail_task WHERE id=?",
+			-1, &log, NULL) == SQLITE_OK && sqlite3_bind_int64(log, 1, taskId) == SQLITE_OK &&
+			sqlite3_step(log) == SQLITE_DONE && sqlite3_changes(db) == 1;
+		sqlite3_finalize(log);
+		if (!saved || sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+			sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+			if (saved) {
+				sqlite3_reset(result);
+				saved = sqlite3_step(result) == SQLITE_DONE && sqlite3_changes(db) == 1;
+			}
+			logged = false;
+		}
+		if (saved && !logged) printf("[mail_queue] log write failed for task %lld\n", (long long)taskId);
 	}
+	sqlite3_finalize(result);
+	if (!saved) printf("[mail_queue] result not saved for task %lld\n", (long long)taskId);
 }
 
 /* 领取：pending→sending（原子防双发） */
-static bool Mail_ClaimTask(sqlite3* db, int64 taskId)
+static bool Mail_ClaimTask(sqlite3* db, int64 taskId, int64 claimedAt, int64 cutoff, bool force)
 {
 	sqlite3_stmt* stmt = NULL;
 	bool ok = false;
 
 	if (sqlite3_prepare_v3(db,
-		"UPDATE mail_task SET status = 'sending', updateTime = ? WHERE id = ? AND status = 'pending'",
+		"UPDATE mail_task SET status='sending',updateTime=? WHERE id=? AND status='pending' AND (? OR nextRetryAt<=?)",
 		-1, 0, &stmt, NULL) != SQLITE_OK) return false;
-	sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
+	sqlite3_bind_int64(stmt, 1, claimedAt);
 	sqlite3_bind_int64(stmt, 2, taskId);
+	sqlite3_bind_int(stmt, 3, force);
+	sqlite3_bind_int64(stmt, 4, cutoff);
 	ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0;
 	sqlite3_finalize(stmt);
 	return ok;
@@ -428,58 +435,69 @@ static bool Mail_RunBatch(sqlite3* db, int64 limit, bool ignoreRetryAt,
 	}
 	Mail_RecoverStale(db);
 
-	/* 到期检查 */
-	if (sqlite3_prepare_v3(db,
-		ignoreRetryAt
-		? "SELECT id, toEmail, subject, htmlBody, textBody, retryCount, maxRetryCount FROM mail_task WHERE status = 'pending' ORDER BY id ASC LIMIT ?"
-		: "SELECT id, toEmail, subject, htmlBody, textBody, retryCount, maxRetryCount FROM mail_task WHERE status = 'pending' AND nextRetryAt <= ? ORDER BY id ASC LIMIT ?",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		snprintf(message, messageCap, "%s", sqlite3_errmsg(db));
-		return false;
+	/* 只按 ID 排序，避免把正文装入排序表。先结束列表快照，再逐封读取。 */
+	int64 ids[MAIL_BATCH_MAX];
+	int count = 0, rc;
+	if (limit < 1 || limit > MAIL_BATCH_MAX) return false;
+	if (sqlite3_prepare_v2(db, ignoreRetryAt
+			? "SELECT id FROM mail_task WHERE status='pending' ORDER BY id LIMIT ?1"
+			: "SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt<=?2 ORDER BY id LIMIT ?1",
+		-1, &stmt, NULL) != SQLITE_OK) goto db_error;
+	sqlite3_bind_int64(stmt, 1, limit);
+	if (!ignoreRetryAt) sqlite3_bind_int64(stmt, 2, now);
+	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) ids[count++] = sqlite3_column_int64(stmt, 0);
+	if (rc != SQLITE_DONE) goto db_error;
+	sqlite3_finalize(stmt);
+	if (!count) {
+		snprintf(message, messageCap, "没有待发送的邮件任务");
+		return true;
 	}
-	if (ignoreRetryAt) {
-		sqlite3_bind_int64(stmt, 1, limit);
-	} else {
-		sqlite3_bind_int64(stmt, 1, now);
-		sqlite3_bind_int64(stmt, 2, limit);
-	}
-
+	if (sqlite3_prepare_v2(db, "SELECT toEmail,subject,htmlBody,textBody,retryCount,maxRetryCount "
+		"FROM mail_task WHERE id=? AND status='pending'", -1, &stmt, NULL) != SQLITE_OK) goto db_error;
 	if (!Mail_RuntimeInit(&rt)) {
 		snprintf(message, messageCap, "%s", rt.error);
 		sqlite3_finalize(stmt);
 		return false;
 	}
-	{
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			int64 taskId = sqlite3_column_int64(stmt, 0);
-			const char* toEmail = (const char*)sqlite3_column_text(stmt, 1);
-			const char* subject = (const char*)sqlite3_column_text(stmt, 2);
-			const char* htmlBody = (const char*)sqlite3_column_text(stmt, 3);
-			const char* textBody = (const char*)sqlite3_column_text(stmt, 4);
-			int64 retryCount = sqlite3_column_int64(stmt, 5);
-			int64 maxRetry = sqlite3_column_int64(stmt, 6);
-			char sendError[192];
-			char* finalSubject;
-			bool sent;
-
-			if (!Mail_ClaimTask(db, taskId)) continue;
-			processed++;
-			finalSubject = Mail_BuildSubject(subject);
-			sendError[0] = '\0';
-			sent = Mail_SendOne(&rt.client, toEmail ? toEmail : "", finalSubject,
-				htmlBody, textBody, sendError, sizeof(sendError));
-			xrtFree(finalSubject);
-			if (sent) {
-				Mail_UpdateTaskResult(db, taskId, "success", retryCount, 0, XAdmin_UnixNowUs(), "");
-				success++;
-			} else {
-				bool willRetry = (retryCount + 1 < (maxRetry > 0 ? maxRetry : 3));
-				int64 nextRetryAt = willRetry ? (XAdmin_UnixNowUs() + retryInterval * 1000000) : 0;
-				Mail_UpdateTaskResult(db, taskId, willRetry ? "pending" : "fail",
-					retryCount + 1, nextRetryAt, 0, sendError);
-				if (!firstError[0]) snprintf(firstError, sizeof(firstError), "%s", sendError);
-				fail++;
-			}
+	for (int i = 0; i < count; ++i) {
+		int64 taskId = ids[i];
+		sqlite3_bind_int64(stmt, 1, taskId);
+		rc = sqlite3_step(stmt);
+		if (rc != SQLITE_ROW) {
+			sqlite3_reset(stmt);
+			if (rc == SQLITE_DONE) continue;
+			Mail_RuntimeUnit(&rt);
+			goto db_error;
+		}
+		/* 仅保留当前邮件。网络等待期间不能持有 SQLite 读游标，否则阻塞其他连接提交。 */
+		char* fields[4] = {0};
+		int n = 0;
+		for (; n < 4; ++n) {
+			const char* text = (const char*)sqlite3_column_text(stmt, n);
+			if (!text && sqlite3_column_type(stmt, n) != SQLITE_NULL) break;
+			fields[n] = xrtStrDupN(text ? text : "", sqlite3_column_bytes(stmt, n));
+			if (!fields[n]) break;
+		}
+		int64 retryCount = sqlite3_column_int64(stmt, 4);
+		int64 maxRetry = sqlite3_column_int64(stmt, 5);
+		sqlite3_reset(stmt);
+		int64 claimedAt = XAdmin_UnixNowUs();
+		bool claimed = n == 4 && Mail_ClaimTask(db, taskId, claimedAt, now, ignoreRetryAt);
+		char sendError[192] = {0};
+		bool sent = claimed && Mail_SendOne(&rt.client, fields[0], fields[1], fields[2], fields[3], sendError, sizeof(sendError));
+		for (int j = 0; j < n; ++j) xrtFree(fields[j]);
+		if (!claimed) continue;
+		processed++;
+		if (sent) {
+			Mail_UpdateTaskResult(db, taskId, claimedAt, "success", retryCount, 0, XAdmin_UnixNowUs(), "");
+			success++;
+		} else {
+			bool willRetry = (retryCount + 1 < (maxRetry > 0 ? maxRetry : 3));
+			int64 nextRetryAt = willRetry ? (XAdmin_UnixNowUs() + retryInterval * 1000000) : 0;
+			Mail_UpdateTaskResult(db, taskId, claimedAt, willRetry ? "pending" : "fail",
+				retryCount + 1, nextRetryAt, 0, sendError);
+			if (!firstError[0]) snprintf(firstError, sizeof(firstError), "%s", sendError);
+			fail++;
 		}
 	}
 	sqlite3_finalize(stmt);
@@ -497,6 +515,10 @@ static bool Mail_RunBatch(sqlite3* db, int64 limit, bool ignoreRetryAt,
 			(long long)success, (long long)fail);
 	}
 	return true;
+db_error:
+	snprintf(message, messageCap, "%s", sqlite3_errmsg(db));
+	sqlite3_finalize(stmt);
+	return false;
 }
 
 /* ---- 队列线程 ---- */

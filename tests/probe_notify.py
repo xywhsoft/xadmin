@@ -9,6 +9,68 @@ from mainline_recovery_e2e import server, spare_port
 import smoke
 
 
+def enable_mail(target):
+    config = target / 'data/options/global.json'
+    settings = json.loads(config.read_bytes())
+    for group in settings['classList']:
+        for option in group.get('options', []):
+            if option.get('name') == 'mail_enabled':
+                option['value'] = True
+    config.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
+
+
+def check_worker():
+    port = spare_port()
+    target = smoke.fixture(port)
+    mail = target / 'modules/mail.h'
+    source = mail.read_text(encoding='utf-8')
+    hold = target / 'temp/hold'
+    hold.touch()
+    # Keep the actual queue and SQLite connection. Replace both transport entry points.
+    for name, code in [('Mail_RuntimeInit', 'memset(rt,0,sizeof(*rt)); return true;'),
+                       ('Mail_SendOne', f"""
+        for (int i=0; i<400 && !strcmp(subject,"wait") && xrtFileExists("{hold.as_posix()}"); i++) xrtSleep(25);
+        if (!strcmp(subject, "retry")) {{ snprintf(error,errorCap,"test"); return false; }}
+        return !strcmp(toEmail,"test@example.invalid") && !strcmp(textBody,"text") && !strcmp(htmlBody,"html");""")]:
+        start = source.index('\n{', source.index('static bool ' + name + '('))
+        source = source[:start] + '\n{\n' + code + source[source.index('\n}', start):]
+    if 'xrtSmtpClientOpen(' in source or 'xrtNetEngineCreate(' in source:
+        raise RuntimeError('Mail transport was not isolated')
+    mail.write_text(source, encoding='utf-8')
+    enable_mail(target)
+    with server(target, port), closing(sqlite3.connect(target / 'data/db/main.db', timeout=.5)) as db:
+        _, headers, _ = smoke.request(port, 'POST', '/admin/login', {'username': smoke.USER,
+            'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
+        cookie = headers['Set-Cookie'].split(';')[0]
+        db.executemany("INSERT INTO mail_task(id,toEmail,subject,textBody,htmlBody,maxRetryCount) "
+                       "VALUES(?,'test@example.invalid',?,'text','html',3)",
+                       enumerate(('wait', 'retry', 'skip', 'no-log', 'success'), 1))
+        db.execute("CREATE TRIGGER reject_log BEFORE INSERT ON mail_log WHEN NEW.taskId=4 "
+                   "BEGIN SELECT RAISE(ROLLBACK,'fixture'); END")
+        db.commit()
+        _, _, data = smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)
+        assert json.loads(data)['result']
+
+        def wait_for(query):
+            for _ in range(300):
+                if db.execute(query).fetchone():
+                    return
+                time.sleep(.02)
+            raise AssertionError(query)
+
+        wait_for("SELECT 1 FROM mail_task WHERE id=1 AND status='sending'")
+        db.execute('DELETE FROM mail_task WHERE id=3')
+        db.commit()  # the waiting delivery must not hold a read transaction
+        assert db.execute('SELECT status FROM mail_task WHERE id=1').fetchone() == ('sending',)
+        hold.unlink()
+        wait_for("SELECT 1 FROM mail_task WHERE id=5 AND status='success'")
+        assert db.execute('SELECT id,status,retryCount FROM mail_task ORDER BY id').fetchall() == [
+            (1, 'success', 0), (2, 'pending', 1), (4, 'success', 0), (5, 'success', 0)]
+        assert db.execute('SELECT taskId,status FROM mail_log ORDER BY id').fetchall() == [
+            (1, 'success'), (2, 'pending'), (5, 'success')]
+        print('PASS nonblocking mail delivery, skipped deletion, retry and durable result on log rollback')
+
+
 def main():
     port = spare_port()
     target = smoke.fixture(port)
@@ -19,13 +81,7 @@ def main():
     if source.count(worker) != 1:
         raise RuntimeError("Could not disable the test mail worker")
     mail.write_text(source.replace(worker, 'G_MailThread = NULL;'), encoding='utf-8')
-    config = target / 'data/options/global.json'
-    settings = json.loads(config.read_bytes())
-    for group in settings['classList']:
-        for option in group.get('options', []):
-            if option.get('name') == 'mail_enabled':
-                option['value'] = True
-    config.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
+    enable_mail(target)
 
     def sql(statement, params=()):
         with closing(sqlite3.connect(target / 'data/db/main.db')) as db, db:
@@ -243,3 +299,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+    check_worker()
