@@ -1,113 +1,139 @@
 # -*- coding: utf-8 -*-
 """notify 家族功能探针：管理员发送 → 会员列表/未读/详情/已读/删除 + 管理列表。"""
-import sys, json, time
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent))
+import json
+import sqlite3
+from contextlib import closing
+from mainline_recovery_e2e import server, spare_port
 import smoke
 
-PORT = 19301
 
 def main():
-    target = smoke.fixture(PORT)
-    log = open(target / 'notify-probe.log', 'wb')
-    import subprocess
-    proc = subprocess.Popen([str(smoke.ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=smoke.ROOT,
-                            stdout=log, stderr=subprocess.STDOUT,
-                            creationflags=subprocess.CREATE_NO_WINDOW)
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                raise RuntimeError('server died: ' + open(target / 'notify-probe.log', errors='replace').read()[-2000:])
-            try:
-                if smoke.request(PORT, 'GET', '/admin/login')[0] == 200:
-                    break
-            except OSError:
-                pass
-            time.sleep(0.2)
+    port = spare_port()
+    target = smoke.fixture(port)
+    # Only exercise queue creation. Never start the SMTP worker in this site.
+    mail = target / 'modules/mail.h'
+    worker = 'G_MailThread = xrtThreadCreate(Mail_ThreadProc, NULL, 0);'
+    source = mail.read_text(encoding='utf-8')
+    if source.count(worker) != 1:
+        raise RuntimeError("Could not disable the test mail worker")
+    mail.write_text(source.replace(worker, 'G_MailThread = NULL;'), encoding='utf-8')
+    config = target / 'data/options/global.json'
+    settings = json.loads(config.read_bytes())
+    for group in settings['classList']:
+        for option in group.get('options', []):
+            if option.get('name') == 'mail_enabled':
+                option['value'] = True
+    config.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
 
+    def sql(statement, params=()):
+        with closing(sqlite3.connect(target / 'data/db/main.db')) as db, db:
+            return db.execute(statement, params).fetchall()
+
+    with server(target, port):
         r = smoke.request
         # 管理员登录
-        s, h, b = r(PORT, 'POST', '/admin/login', {'username': smoke.USER,
+        s, h, b = r(port, 'POST', '/admin/login', {'username': smoke.USER,
             'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
         assert json.loads(b)['result'], b
         ck = h['Set-Cookie'].split(';')[0]
 
         # 会员注册并登录
         member = 'notify_probe'
-        payload = {'username': member, 'password': smoke.client_hash(member, smoke.PASSWORD)}
-        s, _, b = r(PORT, 'POST', '/api/v1/register', payload)
-        assert json.loads(b)['code'] == 0, b
-        s, h, b = r(PORT, 'POST', '/api/v1/login', payload)
-        assert json.loads(b)['code'] == 0, b
-        mc = h['Set-Cookie'].split(';')[0]
+        s, _, b = r(port, 'POST', '/api/v1/register', {'username': member, 'password': smoke.PASSWORD})
+        assert s == 201, b
+        mid = json.loads(b)['data']['id']
+        s, _, b = r(port, 'POST', '/api/v1/login', {'identifier': member, 'password': smoke.PASSWORD})
+        assert s == 200, b
+        bearer = {'Authorization': 'Bearer ' + json.loads(b)['data']['access_token']}
 
         # 未登录访问应 401
-        assert r(PORT, 'GET', '/api/v1/notify/list')[0] == 401
+        assert r(port, 'GET', '/api/v1/notify/list')[0] == 401
 
         # 初始未读 0
-        s, _, b = r(PORT, 'GET', '/api/v1/notify/unread_count', cookie=mc)
+        s, _, b = r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)
         assert json.loads(b)['data']['unread'] == 0, b
 
         # 管理员发送（按用户定向）
-        # 取真实会员 id
-        s, _, b = r(PORT, 'GET', '/admin/member/user?page=1&limit=10&search=' + member, cookie=ck)
-        mid = json.loads(b)['data'][0]['id']
-        s, _, b = r(PORT, 'POST', '/admin/member/notify', {
+        s, _, b = r(port, 'POST', '/admin/member/notify', {
             'sendType': 'users', 'memberIds': str(mid),
             'title': '探针标题', 'content': '探针内容', 'actionUrl': '/x'}, cookie=ck)
         ret = json.loads(b)
         assert ret['result'] and ret['data']['recipientCount'] == 1, b
 
         # 未读 1 → 列表 → 详情 → 已读 → 未读 0 → 删除
-        s, _, b = r(PORT, 'GET', '/api/v1/notify/unread_count', cookie=mc)
+        s, _, b = r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)
         assert json.loads(b)['data']['unread'] == 1, b
-        s, _, b = r(PORT, 'GET', '/api/v1/notify/list', cookie=mc)
+        s, _, b = r(port, 'GET', '/api/v1/notify/list', extra_headers=bearer)
         lst = json.loads(b)
         assert lst['code'] == 0 and lst['count'] == 1 and lst['data'][0]['title'] == '探针标题', b
         rid = lst['data'][0]['id']
-        s, _, b = r(PORT, 'GET', '/api/v1/notify/detail?id=%d' % rid, cookie=mc)
+        s, _, b = r(port, 'GET', '/api/v1/notify/detail?id=%d' % rid, extra_headers=bearer)
         assert json.loads(b)['data']['content'] == '探针内容', b
-        s, _, b = r(PORT, 'GET', '/api/v1/notify/detail?id=%d' % (rid + 9999), cookie=mc)
+        s, _, b = r(port, 'GET', '/api/v1/notify/detail?id=%d' % (rid + 9999), extra_headers=bearer)
         assert json.loads(b)['code'] == 404, b
-        s, _, b = r(PORT, 'POST', '/api/v1/notify/read', {'id': rid}, cookie=mc)
+        s, _, b = r(port, 'POST', '/api/v1/notify/read', {'id': rid}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b
-        s, _, b = r(PORT, 'GET', '/api/v1/notify/unread_count', cookie=mc)
+        s, _, b = r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)
         assert json.loads(b)['data']['unread'] == 0, b
         # 管理列表可见
-        s, _, b = r(PORT, 'GET', '/admin/member/notify?page=1&limit=10', cookie=ck)
+        s, _, b = r(port, 'GET', '/admin/member/notify?page=1&limit=10', cookie=ck)
         assert json.loads(b)['count'] == 1 and json.loads(b)['data'][0]['recipientCount'] == 1, b
         # 全部已读 + 删除
-        s, _, b = r(PORT, 'POST', '/admin/member/notify', {
+        s, _, b = r(port, 'POST', '/admin/member/notify', {
             'sendType': 'users', 'memberIds': str(mid),
             'title': '第二条', 'content': '内容2'}, cookie=ck)
         assert json.loads(b)['result'], b
-        s, _, b = r(PORT, 'POST', '/api/v1/notify/read_all', {}, cookie=mc)
+        s, _, b = r(port, 'POST', '/api/v1/notify/read_all', {}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b
-        s, _, b = r(PORT, 'GET', '/api/v1/notify/unread_count', cookie=mc)
+        s, _, b = r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)
         assert json.loads(b)['data']['unread'] == 0, b
-        s, _, b = r(PORT, 'POST', '/api/v1/notify/delete', {'id': rid}, cookie=mc)
+        s, _, b = r(port, 'POST', '/api/v1/notify/delete', {'id': rid}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b
-        s, _, b = r(PORT, 'GET', '/api/v1/notify/list', cookie=mc)
+        s, _, b = r(port, 'GET', '/api/v1/notify/list', extra_headers=bearer)
         assert json.loads(b)['count'] == 1, b  # 只剩第二条
         # 视图页可达
-        assert r(PORT, 'GET', '/admin/view/member/notify', cookie=ck)[0] == 200
-        assert r(PORT, 'GET', '/admin/view/member/notify/send', cookie=ck)[0] == 200
-        # all 群发分支
-        s, _, b = r(PORT, 'POST', '/admin/member/notify', {
-            'sendType': 'all', 'title': '全员', 'content': '内容3'}, cookie=ck)
-        assert json.loads(b)['result'] and json.loads(b)['data']['recipientCount'] >= 1, b
-        # groups 分支（组 1）
-        s, _, b = r(PORT, 'POST', '/admin/member/notify', {
-            'sendType': 'groups', 'groupIds': '1', 'title': '按组', 'content': '内容4'}, cookie=ck)
-        assert json.loads(b)['result'], b
-        print('NOTIFY PROBE PASS')
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
-        print('fixture:', target)
+        assert r(port, 'GET', '/admin/view/member/notify', cookie=ck)[0] == 200
+        assert r(port, 'GET', '/admin/view/member/notify/send', cookie=ck)[0] == 200
+        sql("UPDATE member SET email='one@example.invalid' WHERE id=?", (mid,))
+        sql("INSERT INTO member(id,username,groupId,email,status,isDelete) VALUES "
+            "(9101,'two',2,'two@example.invalid',1,0),(9102,'inactive',2,'',0,0),"
+            "(9103,'deleted',2,'',1,1),(9104,'empty',2,'',1,0)")
+        group = sql("SELECT groupId FROM member WHERE id=?", (mid,))[0][0]
+
+        def send(kind, ids='', mail=False, ok=True):
+            payload = {'sendType': kind, 'groupIds': ids, 'memberIds': ids, 'content': 'local test',
+                       'title': '测试', 'subject': 'queue test'}
+            url = '/admin/member/' + ('mail' if mail else 'notify')
+            status, _, raw = r(port, 'POST', url, payload, cookie=ck)
+            reply = json.loads(raw)
+            assert status == 200 and reply['result'] is ok, reply
+            return reply.get('data')
+
+        assert send('all')['recipientCount'] == 3
+        assert send('single', str(mid))['recipientCount'] == 1
+        send('users', '9102 9103 9223372036854775808', ok=False)
+        for kind, ids, expected in [('groups', f'2,2 {group}', [9101, 9104, mid]),
+                                    ('users', f'9101,{mid},9101 9103', [9101, mid])]:
+            sent = send(kind, ids)
+            recipients = sql('SELECT memberId FROM notify_recipient WHERE messageId=? ORDER BY id', (sent['id'],))
+            assert sent['recipientCount'] == len(expected) and [r[0] for r in recipients] == expected
+        assert send('groups', f'{group},2,2', mail=True) == {'created': 2, 'skipped': 1}
+        assert sql('SELECT memberId,status FROM mail_task ORDER BY id') == [(mid, 'pending'), (9101, 'pending')]
+
+        def counts():
+            return sql('SELECT (SELECT count(*) FROM notify_message), (SELECT count(*) FROM notify_recipient), '
+                       '(SELECT count(*) FROM mail_task)')
+
+        for table in ('notify_message', 'notify_recipient', 'mail_task'):
+            condition = '' if table == 'notify_message' else 'WHEN NEW.memberId=9101'
+            for action in ('IGNORE', "ABORT,'fixture'"):
+                before = counts()
+                sql(f'CREATE TRIGGER skip BEFORE INSERT ON {table} {condition} BEGIN SELECT RAISE({action}); END')
+                send('users', f'{mid},9101', mail=table == 'mail_task', ok=False)
+                assert counts() == before
+                sql('DROP TRIGGER skip')
+        print('PASS notification lifecycle, ordered unique recipients, isolated mail queue and send rollback')
+
 
 if __name__ == '__main__':
     main()

@@ -639,7 +639,7 @@ static xvalue* Mail_QueueStatus(void)
 static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const char* groupIds,
 	const char* subject, const char* content, str* outMessage, int64* created, int64* skipped)
 {
-	xvalue* recipients = NULL;
+	sqlite3_stmt* recipients = NULL;
 	sqlite3_stmt* stmt = NULL;
 	int64 maxRetry = Mail_GetInt("mail_max_retry", 3);
 	int64 made = 0, skip = 0;
@@ -656,44 +656,40 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 		if (outMessage) *outMessage = xrtStrDup("邮件主题和内容不能为空");
 		return false;
 	}
-	recipients = Notify_BuildRecipients(sendType, memberIds, groupIds);
-	if (!recipients) {
+	recipients = Notify_OpenRecipients(sendType, memberIds, groupIds);
+	if (!recipients || !DB_BeginWrite()) {
+		sqlite3_finalize(recipients);
 		if (outMessage) *outMessage = xrtStrDup("收件人构建失败");
 		return false;
 	}
 	if (sqlite3_prepare_v3(G_DB,
 		"INSERT INTO mail_task (memberId, toEmail, templateCode, subject, htmlBody, textBody, payloadJson, sourcePlugin, bizType, bizId, status, retryCount, maxRetryCount, nextRetryAt, errorMessage, createTime, updateTime, sendTime) "
 		"VALUES (?, ?, '', ?, '', ?, '', '', '', 0, 'pending', 0, ?, 0, '', ?, ?, 0)",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		if (outMessage) *outMessage = xrtStrDup(sqlite3_errmsg(G_DB));
-		xrtValueRelease(recipients);
+		-1, 0, &stmt, NULL) != SQLITE_OK) goto cleanup;
+	sqlite3_bind_text(stmt, 3, subject, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 4, content, -1, SQLITE_STATIC);
+	sqlite3_bind_int64(stmt, 5, maxRetry);
+	int rc;
+	while ((rc = sqlite3_step(recipients)) == SQLITE_ROW) {
+		const char* email = (const char*)sqlite3_column_text(recipients, 1);
+		if (!Mail_EmailValid(email)) { skip++; continue; }
+		int64 now = XAdmin_UnixNowUs();
+		sqlite3_bind_int64(stmt, 1, sqlite3_column_int64(recipients, 0));
+		if (sqlite3_bind_text(stmt, 2, email, -1, SQLITE_TRANSIENT) != SQLITE_OK) goto cleanup;
+		sqlite3_bind_int64(stmt, 6, now);
+		sqlite3_bind_int64(stmt, 7, now);
+		if (sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(G_DB) != 1) goto cleanup;
+		sqlite3_reset(stmt);
+		made++;
+	}
+	ok = rc == SQLITE_DONE;
+cleanup:
+	sqlite3_finalize(stmt);
+	sqlite3_finalize(recipients);
+	if (!DB_EndWrite(ok)) {
+		if (outMessage) *outMessage = xrtStrDup("创建邮件任务失败，请稍后重试");
 		return false;
 	}
-	sqlite3_exec(G_DB, "BEGIN TRANSACTION", NULL, NULL, NULL);
-	{
-		size_t i, count = ValueCount(recipients);
-		for (i = 0; i < count; i++) {
-			xvalue* row = xrtValueArrayGet(recipients, i);
-			const char* email = ValueText(row, "email") ? ValueText(row, "email") : "";
-			if (!Mail_EmailValid(email)) {
-				skip++;
-				continue;
-			}
-			sqlite3_bind_int64(stmt, 1, ValueInt(row, "memberId"));
-			sqlite3_bind_text(stmt, 2, email, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 3, subject, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 4, content, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 5, maxRetry);
-			sqlite3_bind_int64(stmt, 6, XAdmin_UnixNowUs());
-			sqlite3_bind_int64(stmt, 7, XAdmin_UnixNowUs());
-			if (sqlite3_step(stmt) == SQLITE_DONE) made++;
-			sqlite3_reset(stmt);
-			sqlite3_clear_bindings(stmt);
-		}
-	}
-	sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL);
-	sqlite3_finalize(stmt);
-	xrtValueRelease(recipients);
 	if (created) *created = made;
 	if (skipped) *skipped = skip;
 	if (made == 0) {

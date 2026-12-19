@@ -47,152 +47,55 @@ static const char* Notify_SafeActionUrl(const char* url)
 	return "";
 }
 
-/* ID 文本解析：抽取所有正整数（逗号/空白/任意分隔），去重入数组。 */
-static void Notify_ParseIDText(const char* text, xvalue* ids)
+/* ID 文本兼容逗号、空格等分隔符；超出 int64 的整段数字无效。 */
+static bool Notify_ParseIDText(const char* text, xvalue* ids, bool unique)
 {
-	const char* p;
-	int64 value = 0;
-	bool inNumber = false;
-
-	if (!text || !ids || xrtValueType(ids) != XVALUE_ARRAY) return;
-	for (p = text; ; p++) {
-		char c = *p;
-		if (c >= '0' && c <= '9') {
-			value = value * 10 + (int64)(c - '0');
-			inNumber = true;
-			continue;
-		}
-		if (inNumber) {
-			if (value > 0 && !XAdminIDArrayContainsInt(ids, value))
-				xrtValueArrayAppendNew(ids, xrtValueInt(value));
-			value = 0;
-			inNumber = false;
-		}
-		if (c == '\0') break;
+	if (!ids) return false;
+	const char* p = Notify_StrOrEmpty(text);
+	while (*p) {
+		if (*p < '0' || *p > '9') { ++p; continue; }
+		const char* begin = p;
+		do { ++p; } while (*p >= '0' && *p <= '9');
+		int64 id;
+		if (xrtIntParse(xrtStrViewN(begin, p - begin), 10, 0, &id) && id > 0 &&
+			(!unique || !XAdminIDArrayContainsInt(ids, id)) && !ValueArrayOwn(ids, xrtValueInt(id))) return false;
 	}
+	return true;
 }
 
-static void Notify_AppendRecipient(xvalue* recipients, int64 member_id, const char* username, const char* nickname, const char* email, int64 group_id)
-{
-	size_t i, count;
-
-	if (!recipients || xrtValueType(recipients) != XVALUE_ARRAY || member_id <= 0) return;
-	count = xrtValueCount(recipients);
-	for (i = 0; i < count; i++) {
-		xvalue* item = xrtValueArrayGet(recipients, i);
-		if (item && ValueInt(item, "memberId") == member_id) return;
-	}
-	{
-		xvalue* row = xrtValueObject();
-		ValueSetInt(row, "memberId", member_id);
-		ValueSetInt(row, "groupId", group_id);
-		ValueSetText(row, "username", Notify_StrOrEmpty(username));
-		ValueSetText(row, "nickname", Notify_StrOrEmpty(nickname));
-		ValueSetText(row, "email", Notify_StrOrEmpty(email));
-		xrtValueArrayAppendNew(recipients, row);
-	}
-}
-
-static void Notify_CollectMembersByIDList(xvalue* recipients, xvalue* ids)
+/* 群发直接遍历会员表。定向发送按首次出现的 ID 顺序去重，组内按会员编号排序。 */
+static sqlite3_stmt* Notify_OpenRecipients(const char* sendType, const char* memberIds, const char* groupIds)
 {
 	sqlite3_stmt* stmt = NULL;
-	size_t i, count;
-
-	if (!recipients || !ids || xrtValueType(ids) != XVALUE_ARRAY) return;
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT id, username, nickname, email, groupId FROM member WHERE id = ? AND isDelete = 0 AND status = 1",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return;
-	count = xrtValueCount(ids);
-	for (i = 0; i < count; i++) {
-		sqlite3_bind_int64(stmt, 1, ValueArrayInt(ids, i));
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			Notify_AppendRecipient(recipients,
-				sqlite3_column_int64(stmt, 0),
-				(const char*)sqlite3_column_text(stmt, 1),
-				(const char*)sqlite3_column_text(stmt, 2),
-				(const char*)sqlite3_column_text(stmt, 3),
-				sqlite3_column_int64(stmt, 4));
-		}
-		sqlite3_reset(stmt);
-		sqlite3_clear_bindings(stmt);
+	if (sendType && !strcmp(sendType, "all")) {
+		if (sqlite3_prepare_v2(G_DB, "SELECT id,email FROM member WHERE id>0 AND isDelete=0 AND status=1 ORDER BY id",
+			-1, &stmt, NULL) != SQLITE_OK) return NULL;
+		return stmt;
 	}
+	bool groups = sendType && !strcmp(sendType, "groups");
+	if (!groups && (!sendType || (strcmp(sendType, "single") && strcmp(sendType, "users")))) return NULL;
+	xvalue* ids = ValueArray();
+	size_t size = 0;
+	char* json = Notify_ParseIDText(groups ? groupIds : memberIds, ids, false) ? xrtJsonStringify(ids, false, &size) : NULL;
+	xrtValueRelease(ids);
+	if (!json) return NULL;
+	char sql[384];
+	snprintf(sql, sizeof(sql),
+		"SELECT m.id,m.email FROM member m JOIN "
+		"(SELECT value AS target,MIN(key) AS seq FROM json_each(?) GROUP BY value) t ON m.%s=t.target "
+		"WHERE m.id>0 AND m.isDelete=0 AND m.status=1 ORDER BY t.seq,m.id", groups ? "groupId" : "id");
+	bool ok = sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 1, json, (int)size, SQLITE_TRANSIENT) == SQLITE_OK;
+	xrtFree(json);
+	if (ok) return stmt;
 	sqlite3_finalize(stmt);
-}
-
-static void Notify_CollectMembersByGroupList(xvalue* recipients, xvalue* ids)
-{
-	sqlite3_stmt* stmt = NULL;
-	size_t i, count;
-
-	if (!recipients || !ids || xrtValueType(ids) != XVALUE_ARRAY) return;
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT id, username, nickname, email, groupId FROM member WHERE groupId = ? AND isDelete = 0 AND status = 1 ORDER BY id ASC",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return;
-	count = xrtValueCount(ids);
-	for (i = 0; i < count; i++) {
-		sqlite3_bind_int64(stmt, 1, ValueArrayInt(ids, i));
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			Notify_AppendRecipient(recipients,
-				sqlite3_column_int64(stmt, 0),
-				(const char*)sqlite3_column_text(stmt, 1),
-				(const char*)sqlite3_column_text(stmt, 2),
-				(const char*)sqlite3_column_text(stmt, 3),
-				sqlite3_column_int64(stmt, 4));
-		}
-		sqlite3_reset(stmt);
-		sqlite3_clear_bindings(stmt);
-	}
-	sqlite3_finalize(stmt);
-}
-
-static void Notify_CollectAllMembers(xvalue* recipients)
-{
-	sqlite3_stmt* stmt = NULL;
-
-	if (!recipients || xrtValueType(recipients) != XVALUE_ARRAY) return;
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT id, username, nickname, email, groupId FROM member WHERE isDelete = 0 AND status = 1 ORDER BY id ASC",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return;
-	while (sqlite3_step(stmt) == SQLITE_ROW) {
-		Notify_AppendRecipient(recipients,
-			sqlite3_column_int64(stmt, 0),
-			(const char*)sqlite3_column_text(stmt, 1),
-			(const char*)sqlite3_column_text(stmt, 2),
-			(const char*)sqlite3_column_text(stmt, 3),
-			sqlite3_column_int64(stmt, 4));
-	}
-	sqlite3_finalize(stmt);
-}
-
-static xvalue* Notify_BuildRecipients(const char* sendType, const char* memberIds, const char* groupIds)
-{
-	xvalue* recipients = xrtValueArray();
-
-	if (!recipients) return NULL;
-	if (sendType && (strcmp(sendType, "single") == 0 || strcmp(sendType, "users") == 0)) {
-		xvalue* ids = xrtValueArray();
-		Notify_ParseIDText(memberIds, ids);
-		Notify_CollectMembersByIDList(recipients, ids);
-		xrtValueRelease(ids);
-		return recipients;
-	}
-	if (sendType && strcmp(sendType, "groups") == 0) {
-		xvalue* ids = xrtValueArray();
-		Notify_ParseIDText(groupIds, ids);
-		Notify_CollectMembersByGroupList(recipients, ids);
-		xrtValueRelease(ids);
-		return recipients;
-	}
-	if (sendType && strcmp(sendType, "all") == 0)
-		Notify_CollectAllMembers(recipients);
-	return recipients;
+	return NULL;
 }
 
 bool Notify_Send(const char* sendType, const char* memberIds, const char* groupIds,
 	const char* title, const char* content, const char* actionUrl,
 	int64 senderAdminId, str* outMessage, int64* outMessageId, int64* outRecipientCount)
 {
-	xvalue* recipients = NULL;
 	sqlite3_stmt* stmtMessage = NULL;
 	sqlite3_stmt* stmtRecipient = NULL;
 	xtime now = XAdmin_UnixNowUs();
@@ -207,64 +110,48 @@ bool Notify_Send(const char* sendType, const char* memberIds, const char* groupI
 		if (outMessage) *outMessage = xrtStrDup("标题和内容不能为空");
 		return false;
 	}
-	recipients = Notify_BuildRecipients(sendType, memberIds, groupIds);
-	if (!recipients) {
+	sqlite3_stmt* recipients = Notify_OpenRecipients(sendType, memberIds, groupIds);
+	if (!recipients || !DB_BeginWrite()) {
+		sqlite3_finalize(recipients);
 		if (outMessage) *outMessage = xrtStrDup("收件人构建失败");
 		return false;
 	}
-	count = (int64)xrtValueCount(recipients);
-	if (count <= 0) {
-		if (outMessage) *outMessage = xrtStrDup("没有匹配到可用的前台用户");
-		xrtValueRelease(recipients);
-		return false;
-	}
-
-	sqlite3_exec(G_DB, "BEGIN TRANSACTION", NULL, NULL, NULL);
-	if (sqlite3_prepare_v3(G_DB,
-		"INSERT INTO notify_message (title, content, type, sourcePlugin, bizType, bizId, actionUrl, payloadJson, senderAdminId, sendType, createTime) "
-		"VALUES (?, ?, 'manual', '', '', 0, ?, '', ?, ?, ?)",
-		-1, 0, &stmtMessage, NULL) != SQLITE_OK) goto cleanup;
-	sqlite3_bind_text(stmtMessage, 1, title, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_text(stmtMessage, 2, content, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_text(stmtMessage, 3, Notify_SafeActionUrl(actionUrl), -1, SQLITE_TRANSIENT);
+	if (sqlite3_prepare_v2(G_DB,
+		"INSERT INTO notify_message(title,content,type,sourcePlugin,bizType,bizId,actionUrl,payloadJson,senderAdminId,sendType,createTime) "
+		"VALUES(?,?,'manual','','',0,?,'',?,?,?)", -1, &stmtMessage, NULL) != SQLITE_OK) goto cleanup;
+	sqlite3_bind_text(stmtMessage, 1, title, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmtMessage, 2, content, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmtMessage, 3, Notify_SafeActionUrl(actionUrl), -1, SQLITE_STATIC);
 	sqlite3_bind_int64(stmtMessage, 4, senderAdminId);
-	sqlite3_bind_text(stmtMessage, 5, Notify_StrOrEmpty(sendType), -1, SQLITE_TRANSIENT);
+	sqlite3_bind_text(stmtMessage, 5, sendType, -1, SQLITE_STATIC);
 	sqlite3_bind_int64(stmtMessage, 6, now);
-	if (sqlite3_step(stmtMessage) != SQLITE_DONE) goto cleanup;
+	if (!DB_Write(stmtMessage, true)) goto cleanup;
 	messageId = sqlite3_last_insert_rowid(G_DB);
-	sqlite3_finalize(stmtMessage);
-	stmtMessage = NULL;
-
-	if (sqlite3_prepare_v3(G_DB,
-		"INSERT INTO notify_recipient (messageId, memberId, isRead, readTime, isDelete, deleteTime, createTime) VALUES (?, ?, 0, 0, 0, 0, ?)",
-		-1, 0, &stmtRecipient, NULL) != SQLITE_OK) goto cleanup;
-	{
-		size_t i, total = xrtValueCount(recipients);
-		for (i = 0; i < total; i++) {
-			xvalue* row = xrtValueArrayGet(recipients, i);
-			sqlite3_bind_int64(stmtRecipient, 1, messageId);
-			sqlite3_bind_int64(stmtRecipient, 2, ValueInt(row, "memberId"));
-			sqlite3_bind_int64(stmtRecipient, 3, now);
-			if (sqlite3_step(stmtRecipient) != SQLITE_DONE) goto cleanup;
-			sqlite3_reset(stmtRecipient);
-			sqlite3_clear_bindings(stmtRecipient);
-		}
+	if (sqlite3_prepare_v2(G_DB,
+		"INSERT INTO notify_recipient(messageId,memberId,isRead,readTime,isDelete,deleteTime,createTime) "
+		"VALUES(?,?,0,0,0,0,?)", -1, &stmtRecipient, NULL) != SQLITE_OK) goto cleanup;
+	sqlite3_bind_int64(stmtRecipient, 1, messageId);
+	sqlite3_bind_int64(stmtRecipient, 3, now);
+	int rc;
+	while ((rc = sqlite3_step(recipients)) == SQLITE_ROW) {
+		sqlite3_bind_int64(stmtRecipient, 2, sqlite3_column_int64(recipients, 0));
+		if (sqlite3_step(stmtRecipient) != SQLITE_DONE || sqlite3_changes(G_DB) != 1) goto cleanup;
+		sqlite3_reset(stmtRecipient);
+		count++;
 	}
-	ok = true;
+	ok = rc == SQLITE_DONE && count > 0;
+	if (rc == SQLITE_DONE && !count && outMessage) *outMessage = xrtStrDup("没有匹配到可用的前台用户");
 
 cleanup:
-	if (stmtMessage) { sqlite3_finalize(stmtMessage); stmtMessage = NULL; }
-	if (stmtRecipient) { sqlite3_finalize(stmtRecipient); stmtRecipient = NULL; }
-	xrtValueRelease(recipients);
+	sqlite3_finalize(stmtMessage);
+	sqlite3_finalize(stmtRecipient);
+	sqlite3_finalize(recipients);
+	ok = DB_EndWrite(ok);
 	if (ok) {
-		sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL);
 		if (outMessage) *outMessage = xrtFormat("已发送给 %lld 位用户", (long long)count);
 		if (outMessageId) *outMessageId = messageId;
 		if (outRecipientCount) *outRecipientCount = count;
-	} else {
-		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
-		if (outMessage && !*outMessage) *outMessage = xrtStrDup("发送失败，请稍后重试");
-	}
+	} else if (outMessage && !*outMessage) *outMessage = xrtStrDup("发送失败，请稍后重试");
 	return ok;
 }
 
@@ -580,6 +467,7 @@ void Notify_Init(void)
 	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS notify_recipient (id INTEGER PRIMARY KEY AUTOINCREMENT, messageId INTEGER DEFAULT 0, memberId INTEGER DEFAULT 0, isRead INTEGER DEFAULT 0, readTime INTEGER DEFAULT 0, isDelete INTEGER DEFAULT 0, deleteTime INTEGER DEFAULT 0, createTime INTEGER DEFAULT 0)");
 	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS member_notify_setting (memberId INTEGER PRIMARY KEY, siteInboxEnabled INTEGER DEFAULT 1, emailEnabled INTEGER DEFAULT 1, updateTime INTEGER DEFAULT 0)");
 	Notify_ExecSQLIgnore("CREATE INDEX IF NOT EXISTS idx_notify_recipient_member ON notify_recipient(memberId, isDelete, isRead)");
+	Notify_ExecSQLIgnore("CREATE INDEX IF NOT EXISTS idx_notify_recipient_message ON notify_recipient(messageId)");
 	Notify_EnsureURIItem("/api/v1/notify/list", true);
 	Notify_EnsureURIItem("/api/v1/notify/unread_count", true);
 	Notify_EnsureURIItem("/api/v1/notify/detail", true);

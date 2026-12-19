@@ -20,7 +20,7 @@ static xvalue* NotifyParseIDArray(xvalue* form)
 		if (id > 0) xrtValueArrayAppendNew(ids, xrtValueInt(id));
 		return ids;
 	}
-	Notify_ParseIDText(ValueText(form, "ids"), ids);
+	if (!Notify_ParseIDText(ValueText(form, "ids"), ids, true)) { xrtValueRelease(ids); return NULL; }
 	return ids;
 }
 
