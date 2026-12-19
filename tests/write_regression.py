@@ -86,18 +86,18 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
         call('POST', path, payload)
         value = fields.get(key, fields.get('username'))
         row_id = query(f'SELECT id FROM "{table}" WHERE "{key}"=? AND isDelete=0', (value,))[0][0]
-        if table in ('memberGroup', 'memberAuthGroup', 'memberAuth'):
+        if table in ('member', 'memberGroup', 'memberAuthGroup', 'memberAuth'):
             search = f'{path}?search={value}&limit=1'
             _, page = call('GET', search)
             assert page['count'] == 1 and page['data'][0]['id'] == row_id, page
-            for number in (2, 9223372036854775807):
-                _, empty = call('GET', f'{search}&page={number}')
+            for number, limit in ((2, 1), (9223372036854775807, 100)):
+                _, empty = call('GET', f'{path}?search={value}&limit={limit}&page={number}')
                 assert empty['count'] == 1 and empty['data'] == [], empty
             if table == 'memberGroup':
                 assert page['data'][0]['authCount'] == page['data'][0]['userCount'] == 0
             elif table == 'memberAuthGroup':
                 assert page['data'][0]['authCount'] == 0
-            else:
+            elif table == 'memberAuth':
                 assert page['data'][0]['groupName'] == query('SELECT name FROM memberAuthGroup WHERE id=1')[0][0]
         update = {**payload, 'id': row_id, 'authLevel': 12, 'sort': 12, 'nickname': 'after_write'}
         before = snapshot(table)

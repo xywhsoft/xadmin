@@ -81,6 +81,14 @@ def main():
     def legacy():
         return sql(main_db, 'SELECT id,balance FROM member WHERE id IN (?,?) ORDER BY id', (buyer, seller))
 
+    def member_balances(managed, expected):
+        page, _ = call('GET', '/admin/member/user?search=attachment%25', cookie=admin)
+        assert page['count'] == len(page['data']) == 2
+        for row in page['data']:
+            micros = expected[row['id']] if expected else None
+            assert row['balance_managed'] is managed and row['balance_available'] is (micros is not None)
+            assert row['balance_micros'] == micros and row['balance'] == (micros // 10000 if micros is not None else None)
+
     def account():
         return call('GET', '/api/v1/billing/account', headers=bearer)[0]['data']
 
@@ -134,6 +142,7 @@ def main():
             assert empty['count'] == 1 and not empty['data']
         print('PASS legacy debit, seller payout, order and sales roll back together; duplicate purchase')
 
+        member_balances(False, {owner: cents * 10000 for owner, cents in legacy()})
         manage('enable', 'billing')
         manage('enable', 'billing-sdk')
         state = call('GET', '/admin/billing/state', cookie=admin)[0]['data']
@@ -143,6 +152,7 @@ def main():
         before = balances()
         buy('wallet')
         after = balances()
+        member_balances(True, {owner: cash for owner, cash, _ in after})
         assert next(r[1] for r in before if r[0] == buyer) - next(r[1] for r in after if r[0] == buyer) == 1000000
         assert next(r[1] for r in after if r[0] == seller) - next(r[1] for r in before if r[0] == seller) == income * 10000
         buy('wallet')
@@ -205,6 +215,7 @@ def main():
         assert balances() == paid
         asset('disabled')
         manage('disable', 'billing')
+        member_balances(True, None)
         buy('disabled', 503)
         assert legacy() == old_legacy and balances() == paid
         print('PASS zero-price access and disabled provider refuses stale legacy cash')

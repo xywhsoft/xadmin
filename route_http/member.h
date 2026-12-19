@@ -110,95 +110,67 @@ void Request_View_Member_User_Balance(XS_ServerObject objServer, XS_HostObject o
 	}
 }
 
+static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)
+{
+	/* 前端已给 LIKE 模式加通配符，按原样绑定。 */
+	char search[64] = {0};
+	xsReqQueryValue(req, "search", search, sizeof(search));
+	sqlite3_stmt* total = *search ? stmt_member_count_sel : stmt_member_count_all;
+	sqlite3_stmt* stmt = *search ? stmt_member_sel : stmt_member_all;
+	MemberBalanceReader reader = {0};
+	bool ok = false;
+	int64 count = 0;
+	xvalue* data = ValueArray();
+	if (!data || !total || !stmt) goto done;
+	if (*search && sqlite3_bind_text(total, 1, search, -1, SQLITE_STATIC) != SQLITE_OK) goto done;
+	if (sqlite3_step(total) != SQLITE_ROW) goto done;
+	count = sqlite3_column_int64(total, 0);
+	int64 limit, offset = Table_Offset(req, count, 10, &limit);
+	if (offset >= 0) {
+		int pos = 1, rc;
+		if (*search && sqlite3_bind_text(stmt, pos++, search, -1, SQLITE_STATIC) != SQLITE_OK) goto done;
+		if (sqlite3_bind_int64(stmt, pos++, limit) != SQLITE_OK || sqlite3_bind_int64(stmt, pos, offset) != SQLITE_OK) goto done;
+		Member_OpenBalances(&reader);
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+			xvalue* row = ValueObject();
+			if (!row) goto done;
+			int64 id = sqlite3_column_int64(stmt, 0);
+			ValueSetInt(row, "id", id);
+			ValueSetText(row, "username", (str)sqlite3_column_text(stmt, 1));
+			ValueSetInt(row, "groupId", sqlite3_column_int64(stmt, 2));
+			ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 3));
+			Member_ReadBalance(&reader, row, id, sqlite3_column_int64(stmt, 4));
+			ValueSetText(row, "nickname", (str)sqlite3_column_text(stmt, 5));
+			ValueSetInt(row, "status", sqlite3_column_int64(stmt, 8));
+			ValueSetText(row, "phone", (str)sqlite3_column_text(stmt, 7));
+			ValueSetText(row, "email", (str)sqlite3_column_text(stmt, 6));
+			ValueSetBool(row, "phone_verified", sqlite3_column_int64(stmt, 10) > 0);
+			ValueSetBool(row, "email_verified", sqlite3_column_int64(stmt, 11) > 0);
+			ValueSetInt(row, "phone_verified_at", sqlite3_column_int64(stmt, 10));
+			ValueSetInt(row, "email_verified_at", sqlite3_column_int64(stmt, 11));
+			ValueSetBool(row, "security_questions_configured", sqlite3_column_int(stmt, 12) > 0);
+			ValueSetBool(row, "security_recovery_pending", sqlite3_column_int(stmt, 13) > 0);
+			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 9), TIME_TEXT_DATETIME));
+			if (!ValueArrayOwn(data, row)) goto done;
+		}
+		if (rc != SQLITE_DONE) goto done;
+	}
+	ok = true;
+done:
+	if (reader.lease) XAdmin_ReleaseService(reader.lease);
+	DB_ResetWrite(stmt);
+	DB_ResetWrite(total);
+	if (ok) Table_Reply(resp, data, count);
+	else {
+		xrtValueRelease(data);
+		xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"分页查询失败\"}", 0);
+	}
+}
+
 void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sParam[64];
-		xsReqQueryValue(objReq, "page", sParam, sizeof(sParam));
-		int64 iPage = Util_ParseI64(sParam);
-		if ( iPage <= 0 ) iPage = 1;
-		xsReqQueryValue(objReq, "limit", sParam, sizeof(sParam));
-		int64 iLimit = Util_ParseI64(sParam);
-		if ( iLimit <= 0 ) iLimit = 10;
-		if ( iLimit > 100 ) iLimit = 100;	/* F9 */
-		int64 iOffset = (iPage - 1) * iLimit;
-		
-		xvalue* data = ValueArray();
-		int64 iCount = 0;
-		/* v1 契约：search 为 LIKE 模式串（前端预包 %kw%），按原样绑定 */
-		int iSearch = xsReqQueryValue(objReq, "search", sParam, sizeof(sParam));
-
-		if ( iSearch > 0 ) {
-			sqlite3_bind_text(stmt_member_sel, 1, sParam, -1, NULL);
-			sqlite3_bind_text(stmt_member_sel, 2, sParam, -1, NULL);
-			sqlite3_bind_text(stmt_member_sel, 3, sParam, -1, NULL);
-			sqlite3_bind_int64(stmt_member_sel, 4, iLimit);
-			sqlite3_bind_int64(stmt_member_sel, 5, iOffset);
-			while ( sqlite3_step(stmt_member_sel) == SQLITE_ROW ) {
-				xvalue* tblRow = ValueObject();
-				ValueSetInt(tblRow, "id", sqlite3_column_int64(stmt_member_sel, 0));
-				ValueSetText(tblRow, "username", (str)sqlite3_column_text(stmt_member_sel, 1));
-				ValueSetInt(tblRow, "groupId", sqlite3_column_int64(stmt_member_sel, 2));
-				ValueSetInt(tblRow, "authLevel", sqlite3_column_int64(stmt_member_sel, 3));
-				Member_SetBalance(tblRow,sqlite3_column_int64(stmt_member_sel,0),sqlite3_column_int64(stmt_member_sel,4));
-				ValueSetText(tblRow, "nickname", (str)sqlite3_column_text(stmt_member_sel, 5));
-				ValueSetInt(tblRow, "status", sqlite3_column_int64(stmt_member_sel, 9));
-				ValueSetText(tblRow,"phone",(str)sqlite3_column_text(stmt_member_sel,7));
-				ValueSetText(tblRow,"email",(str)sqlite3_column_text(stmt_member_sel,6));
-				ValueSetBool(tblRow,"phone_verified",sqlite3_column_int64(stmt_member_sel,12)>0);
-				ValueSetBool(tblRow,"email_verified",sqlite3_column_int64(stmt_member_sel,13)>0);
-				ValueSetInt(tblRow,"phone_verified_at",sqlite3_column_int64(stmt_member_sel,12));
-				ValueSetInt(tblRow,"email_verified_at",sqlite3_column_int64(stmt_member_sel,13));
-				ValueSetBool(tblRow,"security_questions_configured",sqlite3_column_int(stmt_member_sel,14)>0);
-				ValueSetBool(tblRow,"security_recovery_pending",sqlite3_column_int(stmt_member_sel,15)>0);
-				xtime iTime = sqlite3_column_int64(stmt_member_sel, 10);
-				ValueSetOwnedText(tblRow, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				ValueArrayOwn(data, tblRow);
-			}
-			sqlite3_reset(stmt_member_sel);
-			sqlite3_bind_text(stmt_member_count_sel, 1, sParam, -1, NULL);
-			if ( sqlite3_step(stmt_member_count_sel) == SQLITE_ROW ) iCount = sqlite3_column_int64(stmt_member_count_sel, 0);
-			sqlite3_reset(stmt_member_count_sel);
-		} else {
-		sqlite3_bind_int64(stmt_member_all, 1, iLimit);
-		sqlite3_bind_int64(stmt_member_all, 2, iOffset);
-		while ( sqlite3_step(stmt_member_all) == SQLITE_ROW ) {
-			xvalue* tblRow = ValueObject();
-			ValueSetInt(tblRow, "id", sqlite3_column_int64(stmt_member_all, 0));
-			ValueSetText(tblRow, "username", (str)sqlite3_column_text(stmt_member_all, 1));
-			ValueSetInt(tblRow, "groupId", sqlite3_column_int64(stmt_member_all, 2));
-			ValueSetInt(tblRow, "authLevel", sqlite3_column_int64(stmt_member_all, 3));
-			Member_SetBalance(tblRow,sqlite3_column_int64(stmt_member_all,0),sqlite3_column_int64(stmt_member_all,4));
-			ValueSetText(tblRow, "nickname", (str)sqlite3_column_text(stmt_member_all, 5));
-			ValueSetInt(tblRow, "status", sqlite3_column_int64(stmt_member_all, 9));
-			ValueSetText(tblRow,"phone",(str)sqlite3_column_text(stmt_member_all,7));
-			ValueSetText(tblRow,"email",(str)sqlite3_column_text(stmt_member_all,6));
-			ValueSetBool(tblRow,"phone_verified",sqlite3_column_int64(stmt_member_all,12)>0);
-			ValueSetBool(tblRow,"email_verified",sqlite3_column_int64(stmt_member_all,13)>0);
-			ValueSetInt(tblRow,"phone_verified_at",sqlite3_column_int64(stmt_member_all,12));
-			ValueSetInt(tblRow,"email_verified_at",sqlite3_column_int64(stmt_member_all,13));
-			ValueSetBool(tblRow,"security_questions_configured",sqlite3_column_int(stmt_member_all,14)>0);
-			ValueSetBool(tblRow,"security_recovery_pending",sqlite3_column_int(stmt_member_all,15)>0);
-			xtime iTime = sqlite3_column_int64(stmt_member_all, 10);
-			ValueSetOwnedText(tblRow, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
-			ValueArrayOwn(data, tblRow);
-		}
-		sqlite3_reset(stmt_member_all);
-			if ( sqlite3_step(stmt_member_count_all) == SQLITE_ROW ) iCount = sqlite3_column_int64(stmt_member_count_all, 0);
-			sqlite3_reset(stmt_member_count_all);
-		}
-		
-		xvalue* tblRet = ValueObject();
-		ValueSetBool(tblRet, "result", true);
-		ValueSetInt(tblRet, "code", 0);
-		ValueSetInt(tblRet, "count", iCount);
-		ValueSetOwn(tblRet, "data", data);
-		size_t iRetSize = 0;
-		char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-		xrtFree(sRet);
-		xrtValueRelease(tblRet);
-		
+		Member_UserPage(objReq, objResp);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }

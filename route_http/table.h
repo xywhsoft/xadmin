@@ -46,24 +46,31 @@ failed:
 	return NULL;
 }
 
-static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query)
+/* 先判断页码范围再乘，超出范围返回 -1，避免偏移溢出。 */
+static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, int64* pageSize)
 {
 	char pageText[24] = {0}, limitText[24] = {0};
 	xsReqQueryValue(req, "page", pageText, sizeof(pageText));
 	xsReqQueryValue(req, "limit", limitText, sizeof(limitText));
 	int64 page = Util_ParseI64(pageText), limit = Util_ParseI64(limitText);
 	if (page < 1) page = 1;
-	if (limit < 1) limit = query->defaultLimit > 0 ? query->defaultLimit : 20;
+	if (limit < 1) limit = defaultLimit > 0 ? defaultLimit : 20;
 	if (limit > 100) limit = 100;
+	*pageSize = limit;
+	return count && page - 1 <= (count - 1) / limit ? (page - 1) * limit : -1;
+}
 
-	/* 保留计数语句的读快照，先判断页码范围再乘，避免偏移溢出。 */
+static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query)
+{
+	/* 取数前保留计数语句的读快照。 */
 	xvalue* data = xrtValueArray();
 	sqlite3_stmt* total = Table_Prepare(query, 0, 0);
 	sqlite3_stmt* stmt = NULL;
 	if (!data || !total || sqlite3_step(total) != SQLITE_ROW) goto failed;
 	int64 count = sqlite3_column_int64(total, 0);
-	if (count && page - 1 <= (count - 1) / limit) {
-		stmt = Table_Prepare(query, limit, (page - 1) * limit);
+	int64 limit, offset = Table_Offset(req, count, query->defaultLimit, &limit);
+	if (offset >= 0) {
+		stmt = Table_Prepare(query, limit, offset);
 		if (!stmt) goto failed;
 		int rc;
 		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {

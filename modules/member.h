@@ -21,30 +21,27 @@ void Member_Init()
 	if (sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_member_group ON member(groupId,isDelete)", NULL, NULL, NULL) != SQLITE_OK)
 		printf("[member] idx_member_group: %s\n", sqlite3_errmsg(db));
 	
-	// member 表 - 分页获取所有前台用户数据
-	sqlite3_prepare_v3(db,
-		"SELECT id, username, groupId, authLevel, balance, nickname, email, phone, avatar, status, createTime, updateTime, phone_verified_at, email_verified_at, "
-		"EXISTS(SELECT 1 FROM member_security_question WHERE member_id=member.id), "
-		"EXISTS(SELECT 1 FROM member_security_recovery WHERE member_id=member.id AND closed_at=0 AND expires_at>unixepoch()) "
-		"FROM member WHERE isDelete = 0 ORDER BY id DESC LIMIT ? OFFSET ?",
+	/* 搜索和全量查询共用返回列，计数复用同一筛选条件。 */
+#define MEMBER_LIST_COLUMNS \
+	"SELECT id,username,groupId,authLevel,balance,nickname,email,phone,status,createTime,phone_verified_at,email_verified_at," \
+	"EXISTS(SELECT 1 FROM member_security_question WHERE member_id=member.id)," \
+	"EXISTS(SELECT 1 FROM member_security_recovery WHERE member_id=member.id AND closed_at=0 AND expires_at>unixepoch()) "
+#define MEMBER_LIST_FROM "FROM member WHERE isDelete=0"
+#define MEMBER_LIST_FILTER " AND (username LIKE ?1 OR nickname LIKE ?1 OR email LIKE ?1)"
+#define MEMBER_LIST_ORDER " ORDER BY id DESC LIMIT ? OFFSET ?"
+	sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS MEMBER_LIST_FROM MEMBER_LIST_ORDER,
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_all, NULL);
-	
-	// member 表 - 分页条件查询前台用户数据
-	sqlite3_prepare_v3(db,
-		"SELECT id, username, groupId, authLevel, balance, nickname, email, phone, avatar, status, createTime, updateTime, phone_verified_at, email_verified_at, "
-		"EXISTS(SELECT 1 FROM member_security_question WHERE member_id=member.id), "
-		"EXISTS(SELECT 1 FROM member_security_recovery WHERE member_id=member.id AND closed_at=0 AND expires_at>unixepoch()) "
-		"FROM member WHERE isDelete = 0 AND (username LIKE ? OR nickname LIKE ? OR email LIKE ?) ORDER BY id DESC LIMIT ? OFFSET ?",
+	sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS MEMBER_LIST_FROM MEMBER_LIST_FILTER MEMBER_LIST_ORDER,
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_sel, NULL);
-
-	// L2/L3/L9：计数语句（预编译）+ LIKE 转义子句
-	sqlite3_prepare_v3(db,
-		"SELECT COUNT(*) FROM member WHERE isDelete = 0",
+	sqlite3_prepare_v3(db, "SELECT COUNT(*) " MEMBER_LIST_FROM,
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_count_all, NULL);
-	sqlite3_prepare_v3(db,
-		"SELECT COUNT(*) FROM member WHERE isDelete = 0 AND (username LIKE ?1 OR nickname LIKE ?1 OR email LIKE ?1)",
+	sqlite3_prepare_v3(db, "SELECT COUNT(*) " MEMBER_LIST_FROM MEMBER_LIST_FILTER,
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_count_sel, NULL);
-	
+#undef MEMBER_LIST_ORDER
+#undef MEMBER_LIST_FILTER
+#undef MEMBER_LIST_FROM
+#undef MEMBER_LIST_COLUMNS
+
 	// member 表 - 根据 ID 获取前台用户记录
 	sqlite3_prepare_v3(db,
 		"SELECT id, username, groupId, authLevel, balance, nickname, email, phone, avatar, status, createTime, updateTime, phone_verified_at, email_verified_at, "
@@ -213,6 +210,8 @@ void Member_Unit()
 	// 释放 member 表预编译语句
 	if (stmt_member_all) sqlite3_finalize(stmt_member_all);
 	if (stmt_member_sel) sqlite3_finalize(stmt_member_sel);
+	if (stmt_member_count_all) sqlite3_finalize(stmt_member_count_all);
+	if (stmt_member_count_sel) sqlite3_finalize(stmt_member_count_sel);
 	if (stmt_member_get) sqlite3_finalize(stmt_member_get);
 	if (stmt_member_add) sqlite3_finalize(stmt_member_add);
 	if (stmt_member_put) sqlite3_finalize(stmt_member_put);
