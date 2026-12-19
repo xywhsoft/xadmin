@@ -125,6 +125,20 @@ def main():
         assert not admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
         other = admin('POST', '/admin/sched/task/save', dict(task, enabled=0, name='other'))['id']
 
+        listed = admin('GET', '/admin/sched/tasks?search=review-edited')
+        assert listed['count'] == 1 and listed['data'][0]['id'] == once and not listed['data'][0]['managed']
+        sql("INSERT INTO sched_run_log(taskId,status) VALUES(?,'success'),(?,'failed'),(?,'success'),(?,'failed')",
+            (once, once, once, other))
+        for query, total in [('', 4), ('status=failed', 2), (f'taskId={once}', 3),
+                             (f'taskId={once}&status=success', 2), ('taskId=-1&status=missing', 0)]:
+            result = admin('GET', '/admin/sched/logs?' + query)
+            assert result['count'] == len(result['data']) == total
+            page = admin('GET', '/admin/sched/logs?page=2&limit=1&' + query)
+            assert page['count'] == total and page['data'] == result['data'][1:2]
+        for path in ('tasks', 'logs'):
+            page = admin('GET', f'/admin/sched/{path}?page=21474838&limit=100')
+            assert page['count'] and not page['data']
+
         def exported(body=None):
             method, path = ('GET', 'export') if body is None else ('POST', 'export_selected')
             code, _, raw = request(port, method, '/admin/sched/' + path, body, cookie)
