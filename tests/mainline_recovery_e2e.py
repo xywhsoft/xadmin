@@ -153,6 +153,20 @@ def main():
         assert exported({'ids': [other, once]}) == ['other']
         admin('DELETE', f'/admin/sched/task/delete?id={other}')
 
+        queued = admin('POST', '/admin/sched/task/save', dict(
+            task, name='review-queued', scheduleType='interval', intervalValue=3600, intervalUnit='second',
+            overlapPolicy='queue_one'))['id']
+        future = int(time.time() * 1e6) + 3600 * 1000000
+        sql("UPDATE sched_task SET pendingRun=1,nextRunAt=? WHERE id=?", (future, queued))
+        for _ in range(60):
+            if sql("SELECT triggerSource,status FROM sched_run_log WHERE taskId=?", (queued,)) == [('queued', 'success')]:
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('queued run did not start ahead of its next scheduled time')
+        assert sql("SELECT pendingRun,nextRunAt FROM sched_task WHERE id=?", (queued,)) == [(0, future)]
+        admin('DELETE', f'/admin/sched/task/delete?id={queued}')
+
         parallel = admin('POST', '/admin/sched/task/save', dict(
             task, name='review-parallel', scheduleType='interval', intervalValue=1, intervalUnit='second',
             overlapPolicy='parallel', parallelLimit=2,
