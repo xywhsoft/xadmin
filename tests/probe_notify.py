@@ -155,6 +155,37 @@ def main():
         assert tasks('limit=100&page=21474838') == (2, [])
         assert tasks('limit=100&page=9223372036854775807') == (2, [])
 
+        def update(name, payload, expected=(200, 0)):
+            status, _, raw = r(port, 'POST', '/api/v1/notify/' + name, payload, extra_headers=bearer)
+            assert (status, json.loads(raw)['code']) == expected, raw
+
+        def receipts():
+            return sql('SELECT id,isRead,isDelete,readTime,deleteTime FROM notify_recipient ORDER BY id')
+
+        # A rejected or silently skipped row must roll back the entire update.
+        chosen = [row[0] for row in sql('SELECT id FROM notify_recipient WHERE memberId=? AND isRead=0 '
+                                        'AND isDelete=0 ORDER BY id LIMIT 3', (mid,))]
+        before = receipts()
+        for action in ('IGNORE', "FAIL,'fixture'", "ABORT,'fixture'"):
+            sql(f'CREATE TRIGGER skip BEFORE UPDATE ON notify_recipient WHEN OLD.id={chosen[1]} '
+                f'BEGIN SELECT RAISE({action}); END')
+            for name in ('read', 'delete', 'read_all'):
+                update(name, {'ids': chosen}, (500, 500))
+                assert receipts() == before
+            sql('DROP TRIGGER skip')
+
+        other = sql('SELECT id FROM notify_recipient WHERE memberId=9101 LIMIT 1')[0][0]
+        ids = chosen + [chosen[0], rid, other, 999999, -1, 0]
+        update('read', {'ids': []}, (200, 400))
+        update('read', {'ids': ids})
+        assert [row[0] for row, old in zip(receipts(), before) if row != old] == chosen
+        assert all(row[1:3] == (1, 0) for row in receipts() if row[0] in chosen)
+        update('delete', {'ids': ', '.join(str(i) for i in ids if i > 0)})
+        after = receipts()
+        assert all(row[1:3] == (1, 1) if row[0] in chosen else row == old for row, old in zip(after, before))
+        update('delete', {'ids': ids})
+        assert receipts() == after
+
         def counts():
             return sql('SELECT (SELECT count(*) FROM notify_message), (SELECT count(*) FROM notify_recipient), '
                        '(SELECT count(*) FROM mail_task)')
@@ -167,7 +198,7 @@ def main():
                 send('users', f'{mid},9101', mail=table == 'mail_task', ok=False)
                 assert counts() == before
                 sql('DROP TRIGGER skip')
-        print('PASS notification lifecycle, ordered unique recipients, isolated mail queue and send rollback')
+        print('PASS notification lifecycle, ordered unique recipients, isolated mail queue, send and batch update rollback')
 
 
 if __name__ == '__main__':

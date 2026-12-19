@@ -48,7 +48,7 @@ static const char* Notify_SafeActionUrl(const char* url)
 }
 
 /* ID 文本兼容逗号、空格等分隔符；超出 int64 的整段数字无效。 */
-static bool Notify_ParseIDText(const char* text, xvalue* ids, bool unique)
+static bool Notify_ParseIDText(const char* text, xvalue* ids)
 {
 	if (!ids) return false;
 	const char* p = Notify_StrOrEmpty(text);
@@ -58,7 +58,7 @@ static bool Notify_ParseIDText(const char* text, xvalue* ids, bool unique)
 		do { ++p; } while (*p >= '0' && *p <= '9');
 		int64 id;
 		if (xrtIntParse(xrtStrViewN(begin, p - begin), 10, 0, &id) && id > 0 &&
-			(!unique || !XAdminIDArrayContainsInt(ids, id)) && !ValueArrayOwn(ids, xrtValueInt(id))) return false;
+			!ValueArrayOwn(ids, xrtValueInt(id))) return false;
 	}
 	return true;
 }
@@ -76,7 +76,7 @@ static sqlite3_stmt* Notify_OpenRecipients(const char* sendType, const char* mem
 	if (!groups && (!sendType || (strcmp(sendType, "single") && strcmp(sendType, "users")))) return NULL;
 	xvalue* ids = ValueArray();
 	size_t size = 0;
-	char* json = Notify_ParseIDText(groups ? groupIds : memberIds, ids, false) ? xrtJsonStringify(ids, false, &size) : NULL;
+	char* json = Notify_ParseIDText(groups ? groupIds : memberIds, ids) ? xrtJsonStringify(ids, false, &size) : NULL;
 	xrtValueRelease(ids);
 	if (!json) return NULL;
 	char sql[384];
@@ -168,18 +168,22 @@ static void Notify_FillRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "createTime", sqlite3_column_int64(stmt, 8));
 }
 
-static int64 Notify_MemberUnreadCount(int64 memberId)
-{
-	sqlite3_stmt* stmt = NULL;
-	int64 count = 0;
+/* 定向更新按主键查找，避免为少量 ID 扫描整个收件箱。IN 自动去重。 */
+#define NOTIFY_SELECTED " WHERE memberId=?1 AND isDelete=0 AND id IN (SELECT value FROM json_each(?2))"
+#define NOTIFY_UNREAD " WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=1"
 
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT COUNT(*) FROM notify_recipient WHERE memberId = ? AND isDelete = 0 AND (isRead IS 0) = 1",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, memberId);
-		if (sqlite3_step(stmt) == SQLITE_ROW) count = sqlite3_column_int64(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
+static int64 Notify_Count(int64 memberId, const char* ids)
+{
+	const char* sql = ids ? "SELECT COUNT(*) FROM notify_recipient NOT INDEXED" NOTIFY_SELECTED
+		: "SELECT COUNT(*) FROM notify_recipient" NOTIFY_UNREAD;
+	sqlite3_stmt* stmt = NULL;
+	int64 count = -1;
+	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, memberId) == SQLITE_OK &&
+		(!ids || sqlite3_bind_text(stmt, 2, ids, -1, SQLITE_STATIC) == SQLITE_OK) &&
+		sqlite3_step(stmt) == SQLITE_ROW)
+		count = sqlite3_column_int64(stmt, 0);
+	sqlite3_finalize(stmt);
 	return count;
 }
 
@@ -203,67 +207,38 @@ static xvalue* Notify_MemberDetail(int64 memberId, int64 recipientId)
 	return row;
 }
 
-static bool Notify_MarkRead(int64 memberId, xvalue* ids, bool readAll)
-{
-	sqlite3_stmt* stmt = NULL;
-	xtime now = XAdmin_UnixNowUs();
-	bool ok = false;
+typedef enum { NOTIFY_READ, NOTIFY_DELETE, NOTIFY_READ_ALL } NotifyAction;
 
-	if (readAll) {
-		if (sqlite3_prepare_v3(G_DB,
-			"UPDATE notify_recipient SET isRead = 1, readTime = ? WHERE memberId = ? AND isDelete = 0 AND (isRead IS 0) = 1",
-			-1, 0, &stmt, NULL) != SQLITE_OK) return false;
-		sqlite3_bind_int64(stmt, 1, now);
-		sqlite3_bind_int64(stmt, 2, memberId);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-		return true;
+static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
+{
+	const char* sql = action == NOTIFY_READ_ALL
+		? "UPDATE notify_recipient SET isRead=1,readTime=?3" NOTIFY_UNREAD
+		: action == NOTIFY_DELETE
+		? "UPDATE notify_recipient NOT INDEXED SET isDelete=1,deleteTime=?3" NOTIFY_SELECTED
+		: "UPDATE notify_recipient NOT INDEXED SET isRead=1,readTime=?3" NOTIFY_SELECTED;
+	sqlite3_stmt* stmt = NULL;
+	size_t size = 0;
+	char* json = NULL;
+	if (action != NOTIFY_READ_ALL) {
+		if (!ids || !xrtValueCount(ids) || !(json = xrtJsonStringify(ids, false, &size))) return false;
 	}
-	if (!ids || xrtValueType(ids) != XVALUE_ARRAY || xrtValueCount(ids) == 0) return false;
-	if (sqlite3_prepare_v3(G_DB,
-		"UPDATE notify_recipient SET isRead = 1, readTime = ? WHERE id = ? AND memberId = ? AND isDelete = 0",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return false;
-	{
-		size_t i, count = xrtValueCount(ids);
-		for (i = 0; i < count; i++) {
-			sqlite3_bind_int64(stmt, 1, now);
-			sqlite3_bind_int64(stmt, 2, ValueArrayInt(ids, i));
-			sqlite3_bind_int64(stmt, 3, memberId);
-			sqlite3_step(stmt);
-			sqlite3_reset(stmt);
-			sqlite3_clear_bindings(stmt);
-			ok = true;
-		}
+	bool ok = false;
+	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, memberId) == SQLITE_OK &&
+		(!json || sqlite3_bind_text(stmt, 2, json, (int)size, SQLITE_STATIC) == SQLITE_OK) &&
+		sqlite3_bind_int64(stmt, 3, XAdmin_UnixNowUs()) == SQLITE_OK && DB_BeginWrite()) {
+		/* 只核对当前会员仍可操作的行，允许重试。全部已读则在写后检查未读索引，避免多扫一遍。 */
+		int64 count = json ? Notify_Count(memberId, json) : 0;
+		ok = count >= 0 && DB_Write(stmt, false) &&
+			(json ? sqlite3_changes64(G_DB) == count : Notify_Count(memberId, NULL) == 0);
+		ok = DB_EndWrite(ok);
 	}
 	sqlite3_finalize(stmt);
+	xrtFree(json);
 	return ok;
 }
-
-static bool Notify_MemberDelete(int64 memberId, xvalue* ids)
-{
-	sqlite3_stmt* stmt = NULL;
-	xtime now = XAdmin_UnixNowUs();
-	bool ok = false;
-
-	if (!ids || xrtValueType(ids) != XVALUE_ARRAY || xrtValueCount(ids) == 0) return false;
-	if (sqlite3_prepare_v3(G_DB,
-		"UPDATE notify_recipient SET isDelete = 1, deleteTime = ? WHERE id = ? AND memberId = ? AND isDelete = 0",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return false;
-	{
-		size_t i, count = xrtValueCount(ids);
-		for (i = 0; i < count; i++) {
-			sqlite3_bind_int64(stmt, 1, now);
-			sqlite3_bind_int64(stmt, 2, ValueArrayInt(ids, i));
-			sqlite3_bind_int64(stmt, 3, memberId);
-			sqlite3_step(stmt);
-			sqlite3_reset(stmt);
-			sqlite3_clear_bindings(stmt);
-			ok = true;
-		}
-	}
-	sqlite3_finalize(stmt);
-	return ok;
-}
+#undef NOTIFY_UNREAD
+#undef NOTIFY_SELECTED
 
 /* ---- 自装：表 / URI / 菜单 ---- */
 

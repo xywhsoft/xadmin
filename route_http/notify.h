@@ -2,26 +2,23 @@
 
 static xvalue* NotifyParseIDArray(xvalue* form)
 {
-	xvalue* ids = xrtValueArray();
-
-	if (!form || xrtValueType(form) != XVALUE_OBJECT) return ids;
-	if (xrtValueType(ValueGet(form, "ids")) == XVALUE_ARRAY) {
-		xvalue* input = ValueGet(form, "ids");
-		size_t i, count = xrtValueCount(input);
-		for (i = 0; i < count; i++) {
+	xvalue* ids = ValueArray();
+	xvalue* input = ValueGet(form, "ids");
+	if (!ids) return NULL;
+	if (xrtValueType(input) == XVALUE_ARRAY) {
+		size_t count = xrtValueCount(input);
+		for (size_t i = 0; i < count; i++) {
 			int64 id = ValueArrayInt(input, i);
-			if (id > 0 && !XAdminIDArrayContainsInt(ids, id))
-				xrtValueArrayAppendNew(ids, xrtValueInt(id));
+			if (id > 0 && !ValueArrayOwn(ids, xrtValueInt(id))) goto failed;
 		}
-		return ids;
-	}
-	if (ValueGet(form, "id") != NULL) {
+	} else if (ValueGet(form, "id")) {
 		int64 id = ValueInt(form, "id");
-		if (id > 0) xrtValueArrayAppendNew(ids, xrtValueInt(id));
-		return ids;
-	}
-	if (!Notify_ParseIDText(ValueText(form, "ids"), ids, true)) { xrtValueRelease(ids); return NULL; }
+		if (id > 0 && !ValueArrayOwn(ids, xrtValueInt(id))) goto failed;
+	} else if (!Notify_ParseIDText(ValueText(form, "ids"), ids)) goto failed;
 	return ids;
+failed:
+	xrtValueRelease(ids);
+	return NULL;
 }
 
 // 站内信管理列表页
@@ -151,7 +148,11 @@ void API_Notify_UnreadCount(XS_ServerObject objServer, XS_HostObject objHost, XS
 		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
 		return;
 	}
-	count = Notify_MemberUnreadCount(ValueInt(objSession, "id"));
+	count = Notify_Count(ValueInt(objSession, "id"), NULL);
+	if (count < 0) {
+		XA_Reply(objResp, 500, "未读消息查询失败", NULL, NULL);
+		return;
+	}
 	xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"code\":0,\"msg\":\"success\",\"data\":{\"unread\":%lld}}", (long long)count);
 }
 
@@ -185,63 +186,49 @@ void API_Notify_Detail(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	xrtValueRelease(row);
 }
 
+static void Notify_Apply(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, NotifyAction action)
+{
+	xvalue* ids = NULL;
+	if (xsReqMethodID(req) != XHTTP_METHOD_POST) {
+		xsHttpReplyAuto(resp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
+		return;
+	}
+	if (action != NOTIFY_READ_ALL) {
+		xvalue* form = JsonParseN(XAdmin_ReqBody(req), XAdmin_ReqBodyLen(req));
+		if (!form || xrtValueType(form) != XVALUE_OBJECT) {
+			xrtValueRelease(form);
+			xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"code\":400,\"msg\":\"无效的请求数据\"}", 0);
+			return;
+		}
+		ids = NotifyParseIDArray(form);
+		xrtValueRelease(form);
+		if (ids && !xrtValueCount(ids)) {
+			xrtValueRelease(ids);
+			xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, action == NOTIFY_DELETE
+				? "{\"code\":400,\"msg\":\"没有可删除的消息\"}" : "{\"code\":400,\"msg\":\"没有可标记的消息\"}", 0);
+			return;
+		}
+	}
+	bool ok = Notify_Update(ValueInt(session, "id"), ids, action);
+	xrtValueRelease(ids);
+	if (ok) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"code\":0,\"msg\":\"success\"}", 0);
+	else XA_Reply(resp, 500, "消息更新失败", NULL, NULL);
+}
+
 void API_Notify_Read(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* form;
-	xvalue* ids;
-	bool ok;
 	(void)objServer; (void)objHost;
-
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
-		return;
-	}
-	form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-	if (!form || xrtValueType(form) != XVALUE_OBJECT) {
-		if (form) xrtValueRelease(form);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"code\":400,\"msg\":\"无效的请求数据\"}", 0);
-		return;
-	}
-	ids = NotifyParseIDArray(form);
-	ok = Notify_MarkRead(ValueInt(objSession, "id"), ids, false);
-	xrtValueRelease(ids);
-	xrtValueRelease(form);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON,
-		ok ? "{\"code\":0,\"msg\":\"success\"}" : "{\"code\":400,\"msg\":\"没有可标记的消息\"}", 0);
+	Notify_Apply(objReq, objResp, objSession, NOTIFY_READ);
 }
 
 void API_Notify_ReadAll(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer; (void)objHost;
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
-		return;
-	}
-	Notify_MarkRead(ValueInt(objSession, "id"), NULL, true);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"code\":0,\"msg\":\"success\"}", 0);
+	Notify_Apply(objReq, objResp, objSession, NOTIFY_READ_ALL);
 }
 
 void API_Notify_Delete(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* form;
-	xvalue* ids;
-	bool ok;
 	(void)objServer; (void)objHost;
-
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
-		return;
-	}
-	form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-	if (!form || xrtValueType(form) != XVALUE_OBJECT) {
-		if (form) xrtValueRelease(form);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"code\":400,\"msg\":\"无效的请求数据\"}", 0);
-		return;
-	}
-	ids = NotifyParseIDArray(form);
-	ok = Notify_MemberDelete(ValueInt(objSession, "id"), ids);
-	xrtValueRelease(ids);
-	xrtValueRelease(form);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON,
-		ok ? "{\"code\":0,\"msg\":\"success\"}" : "{\"code\":400,\"msg\":\"没有可删除的消息\"}", 0);
+	Notify_Apply(objReq, objResp, objSession, NOTIFY_DELETE);
 }
