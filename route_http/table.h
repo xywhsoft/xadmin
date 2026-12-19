@@ -22,6 +22,7 @@ typedef struct TableQuery {
 	void (*fill)(xvalue*, sqlite3_stmt*);
 	int64 id;
 	const char* filters[4];
+	int defaultLimit;
 } TableQuery;
 
 static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 offset)
@@ -52,7 +53,7 @@ static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const Table
 	xsReqQueryValue(req, "limit", limitText, sizeof(limitText));
 	int64 page = Util_ParseI64(pageText), limit = Util_ParseI64(limitText);
 	if (page < 1) page = 1;
-	if (limit < 1) limit = 20;
+	if (limit < 1) limit = query->defaultLimit > 0 ? query->defaultLimit : 20;
 	if (limit > 100) limit = 100;
 
 	/* 保留计数语句的读快照，先判断页码范围再乘，避免偏移溢出。 */

@@ -457,91 +457,37 @@ void Request_View_Member_Group_Edit(XS_ServerObject objServer, XS_HostObject obj
 	} else { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); }
 }
 
+static void Member_FillNamedRow(xvalue* row, sqlite3_stmt* stmt)
+{
+	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
+	ValueSetText(row, "name", (str)sqlite3_column_text(stmt, 1));
+	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 2));
+	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 3), TIME_TEXT_DATETIME));
+	ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
+}
+
+static void Member_FillGroup(xvalue* row, sqlite3_stmt* stmt)
+{
+	Member_FillNamedRow(row, stmt);
+	ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 5));
+	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 6));
+	ValueSetInt(row, "userCount", sqlite3_column_int64(stmt, 7));
+}
+
 void Request_Member_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sParam[64];
-		xsReqQueryValue(objReq, "page", sParam, sizeof(sParam));
-		int64 iPage = Util_ParseI64(sParam); if ( iPage <= 0 ) iPage = 1;
-		xsReqQueryValue(objReq, "limit", sParam, sizeof(sParam));
-		int64 iLimit = Util_ParseI64(sParam); if ( iLimit <= 0 ) iLimit = 10;
-		if ( iLimit > 100 ) iLimit = 100;	/* F9 */
-		int64 iOffset = (iPage - 1) * iLimit;
-		int iSize = xsReqQueryValue(objReq, "search", sParam, sizeof(sParam));
-		
-		xvalue* data = ValueArray(); int64 iCount = 0;
-		if ( iSize <= 0 ) {
-			// 查询全部
-			sqlite3_bind_int64(stmt_mgroup_all, 1, iLimit);
-			sqlite3_bind_int64(stmt_mgroup_all, 2, iOffset);
-			while ( sqlite3_step(stmt_mgroup_all) == SQLITE_ROW ) {
-				xvalue* tblRow = ValueObject(); int64 rowId = sqlite3_column_int64(stmt_mgroup_all, 0);
-				ValueSetInt(tblRow, "id", rowId);
-				ValueSetText(tblRow, "name", (str)sqlite3_column_text(stmt_mgroup_all, 1));
-				ValueSetText(tblRow, "desc", (str)sqlite3_column_text(stmt_mgroup_all, 2));
-				// 解析 authList 获取权限数量
-				str authList = (str)sqlite3_column_text(stmt_mgroup_all, 3);
-				int64 authCount = 0;
-				if ( authList && strlen(authList) > 2 ) {
-					xvalue* arrAuth = JsonParseN(authList, strlen(authList));
-					if ( (arrAuth) && (xrtValueType(arrAuth) == XVALUE_ARRAY) ) authCount = ValueCount(arrAuth);
-					if ( arrAuth ) xrtValueRelease(arrAuth);
-				}
-				ValueSetInt(tblRow, "authCount", authCount);
-				ValueSetInt(tblRow, "authLevel", sqlite3_column_int64(stmt_mgroup_all, 4));
-				xtime iTime = sqlite3_column_int64(stmt_mgroup_all, 5);
-				ValueSetOwnedText(tblRow, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				iTime = sqlite3_column_int64(stmt_mgroup_all, 6);
-				ValueSetOwnedText(tblRow, "updateTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				sqlite3_bind_int64(stmt_mgroup_sum, 1, rowId);
-				if ( sqlite3_step(stmt_mgroup_sum) == SQLITE_ROW ) ValueSetInt(tblRow, "userCount", sqlite3_column_int64(stmt_mgroup_sum, 0));
-				sqlite3_reset(stmt_mgroup_sum);
-				if ( iCount <= 0 ) iCount = sqlite3_column_int64(stmt_mgroup_all, 7);
-				ValueArrayOwn(data, tblRow);
-			}
-			sqlite3_reset(stmt_mgroup_all);
-		} else {
-			// 筛选查询
-			sqlite3_bind_text(stmt_mgroup_sel, 1, sParam, iSize, NULL);
-			sqlite3_bind_int64(stmt_mgroup_sel, 2, iLimit);
-			sqlite3_bind_int64(stmt_mgroup_sel, 3, iOffset);
-			while ( sqlite3_step(stmt_mgroup_sel) == SQLITE_ROW ) {
-				xvalue* tblRow = ValueObject(); int64 rowId = sqlite3_column_int64(stmt_mgroup_sel, 0);
-				ValueSetInt(tblRow, "id", rowId);
-				ValueSetText(tblRow, "name", (str)sqlite3_column_text(stmt_mgroup_sel, 1));
-				ValueSetText(tblRow, "desc", (str)sqlite3_column_text(stmt_mgroup_sel, 2));
-				// 解析 authList 获取权限数量
-				str authList = (str)sqlite3_column_text(stmt_mgroup_sel, 3);
-				int64 authCount = 0;
-				if ( authList && strlen(authList) > 2 ) {
-					xvalue* arrAuth = JsonParseN(authList, strlen(authList));
-					if ( (arrAuth) && (xrtValueType(arrAuth) == XVALUE_ARRAY) ) authCount = ValueCount(arrAuth);
-					if ( arrAuth ) xrtValueRelease(arrAuth);
-				}
-				ValueSetInt(tblRow, "authCount", authCount);
-				ValueSetInt(tblRow, "authLevel", sqlite3_column_int64(stmt_mgroup_sel, 4));
-				xtime iTime = sqlite3_column_int64(stmt_mgroup_sel, 5);
-				ValueSetOwnedText(tblRow, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				iTime = sqlite3_column_int64(stmt_mgroup_sel, 6);
-				ValueSetOwnedText(tblRow, "updateTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				sqlite3_bind_int64(stmt_mgroup_sum, 1, rowId);
-				if ( sqlite3_step(stmt_mgroup_sum) == SQLITE_ROW ) ValueSetInt(tblRow, "userCount", sqlite3_column_int64(stmt_mgroup_sum, 0));
-				sqlite3_reset(stmt_mgroup_sum);
-				if ( iCount <= 0 ) iCount = sqlite3_column_int64(stmt_mgroup_sel, 7);
-				ValueArrayOwn(data, tblRow);
-			}
-			sqlite3_reset(stmt_mgroup_sel);
-		}
-		
-		xvalue* tblRet = ValueObject();
-		ValueSetBool(tblRet, "result", true);
-		ValueSetInt(tblRet, "code", 0);
-		ValueSetInt(tblRet, "count", iCount);
-		ValueSetOwn(tblRet, "data", data);
-		size_t iRetSize = 0;
-		char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-		xrtFree(sRet); xrtValueRelease(tblRet);
+		char search[64] = {0};
+		xsReqQueryValue(objReq, "search", search, sizeof(search));
+		TableQuery query = {
+			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.authLevel,"
+			"CASE WHEN json_valid(m.authList) THEN json_array_length(m.authList) ELSE 0 END,"
+			"(SELECT count(*) FROM member u WHERE u.groupId=m.id AND u.isDelete=0)",
+			*search ? "memberGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)"
+			        : "memberGroup m WHERE m.isDelete=0",
+			"m.id", Member_FillGroup, 0, {search}, 10
+		};
+		Table_Page(objReq, objResp, &query);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
@@ -652,63 +598,26 @@ void Request_View_Member_AuthGroup_Edit(XS_ServerObject objServer, XS_HostObject
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
+static void Member_FillAuthGroup(xvalue* row, sqlite3_stmt* stmt)
+{
+	Member_FillNamedRow(row, stmt);
+	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 5));
+	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 6));
+}
+
 void Request_Member_AuthGroup(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sParam[64]; xsReqQueryValue(objReq, "page", sParam, sizeof(sParam)); int64 iPage = Util_ParseI64(sParam); if ( iPage <= 0 ) iPage = 1;
-		xsReqQueryValue(objReq, "limit", sParam, sizeof(sParam)); int64 iLimit = Util_ParseI64(sParam); if ( iLimit <= 0 ) iLimit = 10;
-		if ( iLimit > 100 ) iLimit = 100;	/* F9 */
-		int64 iOffset = (iPage - 1) * iLimit;
-		int iSize = xsReqQueryValue(objReq, "search", sParam, sizeof(sParam));
-		
-		xvalue* data = ValueArray(); int64 iCount = 0;
-		if ( iSize <= 0 ) {
-			// 查询全部
-			sqlite3_bind_int64(stmt_magroup_all, 1, iLimit); sqlite3_bind_int64(stmt_magroup_all, 2, iOffset);
-			while ( sqlite3_step(stmt_magroup_all) == SQLITE_ROW ) {
-				xvalue* tblRow = ValueObject(); int64 rowId = sqlite3_column_int64(stmt_magroup_all, 0);
-				ValueSetInt(tblRow, "id", rowId);
-				ValueSetText(tblRow, "name", (str)sqlite3_column_text(stmt_magroup_all, 1));
-				ValueSetText(tblRow, "desc", (str)sqlite3_column_text(stmt_magroup_all, 2));
-				ValueSetInt(tblRow, "sort", sqlite3_column_int64(stmt_magroup_all, 3));
-				xtime iTime = sqlite3_column_int64(stmt_magroup_all, 4);
-				ValueSetOwnedText(tblRow, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				iTime = sqlite3_column_int64(stmt_magroup_all, 5);
-				ValueSetOwnedText(tblRow, "updateTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				sqlite3_bind_int64(stmt_magroup_sum, 1, rowId);
-				if ( sqlite3_step(stmt_magroup_sum) == SQLITE_ROW ) ValueSetInt(tblRow, "authCount", sqlite3_column_int64(stmt_magroup_sum, 0));
-				sqlite3_reset(stmt_magroup_sum);
-				if ( iCount <= 0 ) iCount = sqlite3_column_int64(stmt_magroup_all, 6);
-				ValueArrayOwn(data, tblRow);
-			}
-			sqlite3_reset(stmt_magroup_all);
-		} else {
-			// 筛选查询
-			sqlite3_bind_text(stmt_magroup_sel, 1, sParam, iSize, NULL);
-			sqlite3_bind_int64(stmt_magroup_sel, 2, iLimit); sqlite3_bind_int64(stmt_magroup_sel, 3, iOffset);
-			while ( sqlite3_step(stmt_magroup_sel) == SQLITE_ROW ) {
-				xvalue* tblRow = ValueObject(); int64 rowId = sqlite3_column_int64(stmt_magroup_sel, 0);
-				ValueSetInt(tblRow, "id", rowId);
-				ValueSetText(tblRow, "name", (str)sqlite3_column_text(stmt_magroup_sel, 1));
-				ValueSetText(tblRow, "desc", (str)sqlite3_column_text(stmt_magroup_sel, 2));
-				ValueSetInt(tblRow, "sort", sqlite3_column_int64(stmt_magroup_sel, 3));
-				xtime iTime = sqlite3_column_int64(stmt_magroup_sel, 4);
-				ValueSetOwnedText(tblRow, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				iTime = sqlite3_column_int64(stmt_magroup_sel, 5);
-				ValueSetOwnedText(tblRow, "updateTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				sqlite3_bind_int64(stmt_magroup_sum, 1, rowId);
-				if ( sqlite3_step(stmt_magroup_sum) == SQLITE_ROW ) ValueSetInt(tblRow, "authCount", sqlite3_column_int64(stmt_magroup_sum, 0));
-				sqlite3_reset(stmt_magroup_sum);
-				if ( iCount <= 0 ) iCount = sqlite3_column_int64(stmt_magroup_sel, 6);
-				ValueArrayOwn(data, tblRow);
-			}
-			sqlite3_reset(stmt_magroup_sel);
-		}
-		
-		xvalue* tblRet = ValueObject(); ValueSetBool(tblRet, "result", true); ValueSetInt(tblRet, "code", 0);
-		ValueSetInt(tblRet, "count", iCount); ValueSetOwn(tblRet, "data", data);
-		size_t iRetSize = 0; char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize); xrtFree(sRet); xrtValueRelease(tblRet);
+		char search[64] = {0};
+		xsReqQueryValue(objReq, "search", search, sizeof(search));
+		TableQuery query = {
+			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.sort,"
+			"(SELECT count(*) FROM memberAuth a WHERE a.groupID=m.id AND a.isDelete=0)",
+			*search ? "memberAuthGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)"
+			        : "memberAuthGroup m WHERE m.isDelete=0",
+			"m.sort,m.id", Member_FillAuthGroup, 0, {search}, 10
+		};
+		Table_Page(objReq, objResp, &query);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
@@ -796,61 +705,27 @@ void Request_View_Member_Auth_Edit(XS_ServerObject objServer, XS_HostObject objH
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
+static void Member_FillAuth(xvalue* row, sqlite3_stmt* stmt)
+{
+	Member_FillNamedRow(row, stmt);
+	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 5));
+	ValueSetInt(row, "groupID", sqlite3_column_int64(stmt, 6));
+	ValueSetText(row, "groupName", (str)sqlite3_column_text(stmt, 7));
+}
+
 void Request_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sParam[64]; xsReqQueryValue(objReq, "page", sParam, sizeof(sParam)); int64 iPage = Util_ParseI64(sParam); if ( iPage <= 0 ) iPage = 1;
-		xsReqQueryValue(objReq, "limit", sParam, sizeof(sParam)); int64 iLimit = Util_ParseI64(sParam); if ( iLimit <= 0 ) iLimit = 10;
-		if ( iLimit > 100 ) iLimit = 100;	/* F9 */
-		int64 iOffset = (iPage - 1) * iLimit;
-		int iSize = xsReqQueryValue(objReq, "search", sParam, sizeof(sParam));
-		
-		xvalue* data = ValueArray(); int64 iCount = 0;
-		if ( iSize <= 0 ) {
-			// 查询全部
-			sqlite3_bind_int64(stmt_mauth_all, 1, iLimit); sqlite3_bind_int64(stmt_mauth_all, 2, iOffset);
-			while ( sqlite3_step(stmt_mauth_all) == SQLITE_ROW ) {
-				xvalue* tblRow = ValueObject();
-				ValueSetInt(tblRow, "id", sqlite3_column_int64(stmt_mauth_all, 0));
-				ValueSetInt(tblRow, "groupID", sqlite3_column_int64(stmt_mauth_all, 1));
-				ValueSetText(tblRow, "name", (str)sqlite3_column_text(stmt_mauth_all, 2));
-				ValueSetText(tblRow, "desc", (str)sqlite3_column_text(stmt_mauth_all, 3));
-				ValueSetInt(tblRow, "sort", sqlite3_column_int64(stmt_mauth_all, 4));
-				xtime iTime = sqlite3_column_int64(stmt_mauth_all, 5);
-				ValueSetOwnedText(tblRow, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				iTime = sqlite3_column_int64(stmt_mauth_all, 6);
-				ValueSetOwnedText(tblRow, "updateTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				ValueSetText(tblRow, "groupName", (str)sqlite3_column_text(stmt_mauth_all, 7));
-				if ( iCount <= 0 ) iCount = sqlite3_column_int64(stmt_mauth_all, 8);
-				ValueArrayOwn(data, tblRow);
-			}
-			sqlite3_reset(stmt_mauth_all);
-		} else {
-			// 筛选查询
-			sqlite3_bind_text(stmt_mauth_sel, 1, sParam, iSize, NULL);
-			sqlite3_bind_int64(stmt_mauth_sel, 2, iLimit); sqlite3_bind_int64(stmt_mauth_sel, 3, iOffset);
-			while ( sqlite3_step(stmt_mauth_sel) == SQLITE_ROW ) {
-				xvalue* tblRow = ValueObject();
-				ValueSetInt(tblRow, "id", sqlite3_column_int64(stmt_mauth_sel, 0));
-				ValueSetInt(tblRow, "groupID", sqlite3_column_int64(stmt_mauth_sel, 1));
-				ValueSetText(tblRow, "name", (str)sqlite3_column_text(stmt_mauth_sel, 2));
-				ValueSetText(tblRow, "desc", (str)sqlite3_column_text(stmt_mauth_sel, 3));
-				ValueSetInt(tblRow, "sort", sqlite3_column_int64(stmt_mauth_sel, 4));
-				xtime iTime = sqlite3_column_int64(stmt_mauth_sel, 5);
-				ValueSetOwnedText(tblRow, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				iTime = sqlite3_column_int64(stmt_mauth_sel, 6);
-				ValueSetOwnedText(tblRow, "updateTime", TimeText(iTime, TIME_TEXT_DATETIME));
-				ValueSetText(tblRow, "groupName", (str)sqlite3_column_text(stmt_mauth_sel, 7));
-				if ( iCount <= 0 ) iCount = sqlite3_column_int64(stmt_mauth_sel, 8);
-				ValueArrayOwn(data, tblRow);
-			}
-			sqlite3_reset(stmt_mauth_sel);
-		}
-		
-		xvalue* tblRet = ValueObject(); ValueSetBool(tblRet, "result", true); ValueSetInt(tblRet, "code", 0);
-		ValueSetInt(tblRet, "count", iCount); ValueSetOwn(tblRet, "data", data);
-		size_t iRetSize = 0; char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize); xrtFree(sRet); xrtValueRelease(tblRet);
+		char search[64] = {0};
+		xsReqQueryValue(objReq, "search", search, sizeof(search));
+		TableQuery query = {
+			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.sort,m.groupID,"
+			"(SELECT g.name FROM memberAuthGroup g WHERE g.id=m.groupID)",
+			*search ? "memberAuth m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)"
+			        : "memberAuth m WHERE m.isDelete=0",
+			"m.sort,m.id", Member_FillAuth, 0, {search}, 10
+		};
+		Table_Page(objReq, objResp, &query);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }

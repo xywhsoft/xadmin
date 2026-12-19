@@ -101,8 +101,6 @@ sqlite3_stmt* stmt_member_balance = NULL;		// 修改用户余额
 sqlite3_stmt* stmt_member_profile = NULL;			// 会员自助资料更新（F1：不触碰状态与权限列）
 
 // 预编译的 SQL 语句 - memberGroup
-sqlite3_stmt* stmt_mgroup_all = NULL;			// 分页获取所有前台用户组数据
-sqlite3_stmt* stmt_mgroup_sel = NULL;			// 分页条件查询前台用户组数据
 sqlite3_stmt* stmt_mgroup_get = NULL;			// 根据 ID 获取前台用户组记录
 sqlite3_stmt* stmt_mgroup_add = NULL;			// 添加前台用户组记录
 sqlite3_stmt* stmt_mgroup_put = NULL;			// 修改前台用户组记录
@@ -110,23 +108,17 @@ sqlite3_stmt* stmt_mgroup_del = NULL;			// 删除前台用户组记录（软删�
 sqlite3_stmt* stmt_mgroup_sum = NULL;			// 统计关联的用户数量
 
 // 预编译的 SQL 语句 - memberAuthGroup
-sqlite3_stmt* stmt_magroup_all = NULL;			// 分页获取所有前台权限分类数据
-sqlite3_stmt* stmt_magroup_sel = NULL;			// 分页条件查询前台权限分类数据
 sqlite3_stmt* stmt_magroup_get = NULL;			// 根据 ID 获取前台权限分类记录
 sqlite3_stmt* stmt_magroup_add = NULL;			// 添加前台权限分类记录
 sqlite3_stmt* stmt_magroup_put = NULL;			// 修改前台权限分类记录
 sqlite3_stmt* stmt_magroup_del = NULL;			// 删除前台权限分类记录（软删除）
-sqlite3_stmt* stmt_magroup_sum = NULL;			// 统计关联的权限分组数量
 sqlite3_stmt* stmt_magroup_mov = NULL;			// 移动权限分类下的权限分组到默认分类
 
 // 预编译的 SQL 语句 - memberAuth
-sqlite3_stmt* stmt_mauth_all = NULL;			// 分页获取所有前台权限分组数据
-sqlite3_stmt* stmt_mauth_sel = NULL;			// 分页条件查询前台权限分组数据
 sqlite3_stmt* stmt_mauth_get = NULL;			// 根据 ID 获取前台权限分组记录
 sqlite3_stmt* stmt_mauth_add = NULL;			// 添加前台权限分组记录
 sqlite3_stmt* stmt_mauth_put = NULL;			// 修改前台权限分组记录
 sqlite3_stmt* stmt_mauth_del = NULL;			// 删除前台权限分组记录（软删除）
-sqlite3_stmt* stmt_mauth_sum = NULL;			// 统计关联的 URI 权限数量
 sqlite3_stmt* stmt_mauth_mov = NULL;			// 移动权限分组下的 URI 权限到默认分类
 
 

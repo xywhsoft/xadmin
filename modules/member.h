@@ -18,6 +18,8 @@ void Member_Init()
 {
 	printf("        Member_Init \n");
 	sqlite3* db = G_DB;
+	if (sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_member_group ON member(groupId,isDelete)", NULL, NULL, NULL) != SQLITE_OK)
+		printf("[member] idx_member_group: %s\n", sqlite3_errmsg(db));
 	
 	// member 表 - 分页获取所有前台用户数据
 	sqlite3_prepare_v3(db,
@@ -93,20 +95,6 @@ void Member_Init()
 		"FROM member WHERE username = ? AND isDelete = 0 AND status = 1",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_login, NULL);
 	
-	// memberGroup 表 - 分页获取所有前台用户组数据 (包含 total 计数)
-	sqlite3_prepare_v3(db,
-		"SELECT id, name, desc, authList, authLevel, createTime, updateTime, "
-		"(SELECT COUNT(*) FROM memberGroup WHERE isDelete = 0) AS total "
-		"FROM memberGroup WHERE isDelete = 0 ORDER BY id ASC LIMIT ? OFFSET ?",
-		-1, SQL_PREPARE_DEFAULT, &stmt_mgroup_all, NULL);
-	
-	// memberGroup 表 - 分页条件查询前台用户组数据 (支持搜索名称和描述)
-	sqlite3_prepare_v3(db,
-		"SELECT id, name, desc, authList, authLevel, createTime, updateTime, "
-		"(SELECT COUNT(*) FROM memberGroup WHERE isDelete = 0 AND (name LIKE ?1 OR desc LIKE ?1)) AS total "
-		"FROM memberGroup WHERE isDelete = 0 AND (name LIKE ?1 OR desc LIKE ?1) ORDER BY id ASC LIMIT ?2 OFFSET ?3",
-		-1, SQL_PREPARE_DEFAULT, &stmt_mgroup_sel, NULL);
-	
 	// memberGroup 表 - 根据 ID 获取前台用户组记录
 	sqlite3_prepare_v3(db,
 		"SELECT id, name, desc, authList, authLevel, createTime, updateTime "
@@ -133,20 +121,6 @@ void Member_Init()
 		"SELECT COUNT(*) FROM member WHERE groupId = ? AND isDelete = 0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mgroup_sum, NULL);
 	
-	// memberAuthGroup 表 - 分页获取所有前台权限分类数据 (包含 total 计数)
-	sqlite3_prepare_v3(db,
-		"SELECT id, name, desc, sort, createTime, updateTime, "
-		"(SELECT COUNT(*) FROM memberAuthGroup WHERE isDelete = 0) AS total "
-		"FROM memberAuthGroup WHERE isDelete = 0 ORDER BY sort ASC LIMIT ? OFFSET ?",
-		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_all, NULL);
-	
-	// memberAuthGroup 表 - 分页条件查询前台权限分类数据 (支持搜索名称和描述)
-	sqlite3_prepare_v3(db,
-		"SELECT id, name, desc, sort, createTime, updateTime, "
-		"(SELECT COUNT(*) FROM memberAuthGroup WHERE isDelete = 0 AND (name LIKE ?1 OR desc LIKE ?1)) AS total "
-		"FROM memberAuthGroup WHERE isDelete = 0 AND (name LIKE ?1 OR desc LIKE ?1) ORDER BY sort ASC LIMIT ?2 OFFSET ?3",
-		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_sel, NULL);
-	
 	// memberAuthGroup 表 - 根据 ID 获取前台权限分类记录
 	sqlite3_prepare_v3(db,
 		"SELECT id, name, desc, sort, createTime, updateTime FROM memberAuthGroup WHERE id = ? AND isDelete = 0",
@@ -167,31 +141,10 @@ void Member_Init()
 		"UPDATE memberAuthGroup SET isDelete = 1, updateTime = ? WHERE id = ?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_del, NULL);
 	
-	// memberAuthGroup 表 - 统计关联的权限分组数量
-	sqlite3_prepare_v3(db,
-		"SELECT COUNT(*) FROM memberAuth WHERE groupID = ? AND isDelete = 0",
-		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_sum, NULL);
-	
 	// memberAuthGroup 表 - 移动权限分类下的权限分组到默认分组
 	sqlite3_prepare_v3(db,
 		"UPDATE memberAuth SET groupID = 1, updateTime = ? WHERE groupID = ?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_mov, NULL);
-	
-	// memberAuth 表 - 分页获取所有前台权限分组数据 (JOIN memberAuthGroup 获取分类名称)
-	sqlite3_prepare_v3(db,
-		"SELECT a.id, a.groupID, a.name, a.desc, a.sort, a.createTime, a.updateTime, g.name AS groupName, "
-		"(SELECT COUNT(*) FROM memberAuth WHERE isDelete = 0) AS total "
-		"FROM memberAuth a LEFT JOIN memberAuthGroup g ON a.groupID = g.id "
-		"WHERE a.isDelete = 0 ORDER BY a.sort ASC LIMIT ? OFFSET ?",
-		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_all, NULL);
-	
-	// memberAuth 表 - 分页条件查询前台权限分组数据 (JOIN memberAuthGroup 获取分类名称)
-	sqlite3_prepare_v3(db,
-		"SELECT a.id, a.groupID, a.name, a.desc, a.sort, a.createTime, a.updateTime, g.name AS groupName, "
-		"(SELECT COUNT(*) FROM memberAuth WHERE isDelete = 0 AND (name LIKE ?1 OR desc LIKE ?1)) AS total "
-		"FROM memberAuth a LEFT JOIN memberAuthGroup g ON a.groupID = g.id "
-		"WHERE a.isDelete = 0 AND (a.name LIKE ?1 OR a.desc LIKE ?1) ORDER BY a.sort ASC LIMIT ?2 OFFSET ?3",
-		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_sel, NULL);
 	
 	// memberAuth 表 - 根据 ID 获取前台权限分组记录
 	sqlite3_prepare_v3(db,
@@ -212,11 +165,6 @@ void Member_Init()
 	sqlite3_prepare_v3(db,
 		"UPDATE memberAuth SET isDelete = 1, updateTime = ? WHERE id = ?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_del, NULL);
-	
-	// memberAuth 表 - 统计关联的 URI 权限数量（从 uris 表筛选前台 URI）
-	sqlite3_prepare_v3(db,
-		"SELECT COUNT(*) FROM uris WHERE authID = ? AND isBackend = 0",
-		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_sum, NULL);
 	
 	// memberAuth 表 - 移动权限分组下的 URI 权限到默认分组（仅前台 URI）
 	sqlite3_prepare_v3(db,
@@ -276,8 +224,6 @@ void Member_Unit()
 	if (stmt_member_login) sqlite3_finalize(stmt_member_login);
 	
 	// 释放 memberGroup 表预编译语句
-	if (stmt_mgroup_all) sqlite3_finalize(stmt_mgroup_all);
-	if (stmt_mgroup_sel) sqlite3_finalize(stmt_mgroup_sel);
 	if (stmt_mgroup_get) sqlite3_finalize(stmt_mgroup_get);
 	if (stmt_mgroup_add) sqlite3_finalize(stmt_mgroup_add);
 	if (stmt_mgroup_put) sqlite3_finalize(stmt_mgroup_put);
@@ -285,23 +231,17 @@ void Member_Unit()
 	if (stmt_mgroup_sum) sqlite3_finalize(stmt_mgroup_sum);
 	
 	// 释放 memberAuthGroup 表预编译语句
-	if (stmt_magroup_all) sqlite3_finalize(stmt_magroup_all);
-	if (stmt_magroup_sel) sqlite3_finalize(stmt_magroup_sel);
 	if (stmt_magroup_get) sqlite3_finalize(stmt_magroup_get);
 	if (stmt_magroup_add) sqlite3_finalize(stmt_magroup_add);
 	if (stmt_magroup_put) sqlite3_finalize(stmt_magroup_put);
 	if (stmt_magroup_del) sqlite3_finalize(stmt_magroup_del);
-	if (stmt_magroup_sum) sqlite3_finalize(stmt_magroup_sum);
 	if (stmt_magroup_mov) sqlite3_finalize(stmt_magroup_mov);
 	
 	// 释放 memberAuth 表预编译语句
-	if (stmt_mauth_all) sqlite3_finalize(stmt_mauth_all);
-	if (stmt_mauth_sel) sqlite3_finalize(stmt_mauth_sel);
 	if (stmt_mauth_get) sqlite3_finalize(stmt_mauth_get);
 	if (stmt_mauth_add) sqlite3_finalize(stmt_mauth_add);
 	if (stmt_mauth_put) sqlite3_finalize(stmt_mauth_put);
 	if (stmt_mauth_del) sqlite3_finalize(stmt_mauth_del);
-	if (stmt_mauth_sum) sqlite3_finalize(stmt_mauth_sum);
 	if (stmt_mauth_mov) sqlite3_finalize(stmt_mauth_mov);
 	
 	
