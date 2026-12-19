@@ -271,6 +271,10 @@ def checks(port, target, protected=False, functional_only=False):
     finally:
         conn.close()
     print('PASS chunked body and next keep-alive request')
+    large = bytes(range(256)) * 8192
+    status, headers, body = request(port, 'POST', '/__test/echo', large)
+    assert status == 200 and body == large and headers.get('Connection') == 'close'
+    print('PASS complete binary reply beyond the synchronous write limit')
     with socket.create_connection(('127.0.0.1', port), timeout=5) as conn:
         conn.sendall(b'GET /__test/reply-failure HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'
                      b'GET /__test/method HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
@@ -681,6 +685,14 @@ def checks(port, target, protected=False, functional_only=False):
     assert status == 200 and json.loads(body)['result'] and json.loads(body)['message'] == 'hello-sdk ok', body
     status, _, body = request(port, 'GET', '/api/plugin/hello-sdk/temp')
     assert status == 200 and body == b'temp'
+    asset = target / 'plugin/hello-sdk/static/large.css'
+    asset.write_bytes(large)
+    for method in ('HEAD', 'GET'):
+        status, headers, body = request(port, method, '/plugin-static/hello-sdk/large.css')
+        assert status == 200 and int(headers['Content-Length']) == len(large)
+        assert body == (large if method == 'GET' else b'')
+    asset.unlink()
+    print('PASS large plugin asset and bodyless HEAD')
     # event round-trip
     status, _, body = request(port, 'GET', '/api/plugin/hello-sdk/emit')
     assert json.loads(body)['events'] == 1, body

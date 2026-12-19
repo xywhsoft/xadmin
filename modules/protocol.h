@@ -86,6 +86,7 @@ done:
 
 static XS_RequestResult XAdmin_ResponseResult(const XAdminRequest* req)
 {
+	if (req->delivery) return Http_StartDelivery(req->raw, req->delivery);
 	return req->replied && !req->reply_failed ? XS_OK : XS_HTTP_ERROR;
 }
 

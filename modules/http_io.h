@@ -8,24 +8,24 @@
 
 
 
-/* 根据请求使用的传输层发送数据。tcp 与 tls 在 XS_HttpReq 中二选一。 */
-static bool ConnSend(XS_HttpReq* pReq, const void* pData, size_t iSize)
-{
-	size_t iWritten = 0;
+/* 大响应在回调结束后由有界发送线程接管。动态正文连同响应头一并复制，
+ * 静态文件只转交已打开的句柄。工作线程不借用请求或插件的内存。 */
+typedef struct HttpDelivery {
+	XS_HttpReq raw;
+	xfile file;
+	size_t fileSize, length;
+	unsigned char wire[];
+} HttpDelivery;
 
-	if ( pReq == NULL || pData == NULL ) {
-		return false;
-	}
-	if ( pReq->tls != NULL ) {
-		/* TLS 允许成功短写；只有整段被受理才算本次发送完成。 */
-		return xrtTlsStreamSend(pReq->tls, pData, iSize, &iWritten) == XTLS_OK &&
-		       iWritten == iSize;
-	}
-	return pReq->tcp != NULL &&
-		xrtNetStreamSend(pReq->tcp, pData, iSize) == XNET_RESULT_OK;
+static bool Http_NeedsDrain(XS_HttpReq* raw, size_t size)
+{
+	size_t pending = raw->tls ? xrtTlsStreamPending(raw->tls) : xrtNetStreamPending(raw->tcp);
+	size_t limit = raw->tls ? XTLS_SEND_LIMIT_DEFAULT : xrtNetStreamWriteLimit(raw->tcp);
+	/* 留出响应头及 TLS 记录开销，避免只发出 200 响应头就耗尽发送额度。 */
+	return size >= limit || pending >= limit - size || limit - size - pending < 8192;
 }
 
-
+static bool ReplyText(XS_HttpReq* req, uint16 status, const char* text);
 
 /* 返回一段完整 HTTP 内容，并允许调用方附加少量响应头。
  *
@@ -38,7 +38,9 @@ static bool ReplyRawHeaders(
 	const void* pBody,
 	size_t iBodySize,
 	const xhttpfield* arrExtra,
-	size_t iExtraCount
+	size_t iExtraCount,
+	xfile file,
+	HttpDelivery** pending
 )
 {
 	char arrHead[4096];
@@ -50,9 +52,9 @@ static bool ReplyRawHeaders(
 	xstrview tReason;
 
 	if ( pReq == NULL || pReq->head == NULL ||
-	     (pBody == NULL && iBodySize != 0) || iExtraCount > 10 ) {
-		return false;
-	}
+	     (!pBody && !file && iBodySize) || iExtraCount > 10 ) return false;
+	size_t sendSize = pReq->head->MethodCode == XHTTP_METHOD_HEAD ? 0 : iBodySize;
+	bool drain = pending && sendSize && (file || Http_NeedsDrain(pReq, sendSize));
 
 	snprintf(arrLength, sizeof(arrLength), "%llu",
 		(unsigned long long)iBodySize);
@@ -65,9 +67,10 @@ static bool ReplyRawHeaders(
 		iFieldCount++;
 	}
 	for ( i = 0; i < iExtraCount; i++ ) {
-		arrField[iFieldCount++] = arrExtra[i];
+		if (!drain || !xrtStrCaseEqual(arrExtra[i].Name, XRT_STR_LITERAL("Connection")))
+			arrField[iFieldCount++] = arrExtra[i];
 	}
-	if (pReq->head->Flags & XHTTP1_CONNECTION_CLOSE) {
+	if (drain || (pReq->head->Flags & XHTTP1_CONNECTION_CLOSE)) {
 		arrField[iFieldCount].Name = XRT_STR_LITERAL("Connection");
 		arrField[iFieldCount++].Value = XRT_STR_LITERAL("close");
 	}
@@ -84,36 +87,33 @@ static bool ReplyRawHeaders(
 		arrField, iFieldCount, arrHead, sizeof(arrHead), &iHeadSize) ) {
 		return false;
 	}
-	if ( !ConnSend(pReq, arrHead, iHeadSize) ) {
-		return false;
+	if (drain) {
+		/* 内存副本沿用异步二进制响应的上限，文件按块发送。 */
+		if (!file && sendSize > 32u * 1024u * 1024u)
+			return ReplyText(pReq, 500, "response too large to buffer");
+		size_t length = iHeadSize + (file ? 0 : sendSize);
+		HttpDelivery* job = xrtMalloc(sizeof(*job) + length);
+		if (!job) return ReplyText(pReq, 503, "response buffer unavailable");
+		job->file = file;
+		job->fileSize = file ? sendSize : 0;
+		job->length = length;
+		memcpy(job->wire, arrHead, iHeadSize);
+		if (!file) memcpy(job->wire + iHeadSize, pBody, sendSize);
+		*pending = job;
+		return true;
 	}
-	if ( iBodySize != 0 && pReq->head->MethodCode != XHTTP_METHOD_HEAD ) {
-		return ConnSend(pReq, pBody, iBodySize);
+	xnetspan spans[] = {{(cbytes)arrHead, iHeadSize}, {(cbytes)pBody, sendSize}};
+	if (pReq->tls) {
+		size_t written = 0;
+		return xrtTlsStreamSendVec(pReq->tls, spans, sendSize ? 2 : 1, &written) == XTLS_OK &&
+			written == iHeadSize + sendSize;
 	}
-	return true;
+	return pReq->tcp && xrtNetStreamSendVec(pReq->tcp, spans, sendSize ? 2 : 1) == XNET_RESULT_OK;
 }
 
-
-
-static bool ReplyRaw(
-	XS_HttpReq* pReq,
-	uint16 iStatus,
-	const char* sContentType,
-	const void* pBody,
-	size_t iBodySize
-)
+static bool ReplyText(XS_HttpReq* req, uint16 status, const char* text)
 {
-	return ReplyRawHeaders(pReq, iStatus, sContentType,
-		pBody, iBodySize, NULL, 0);
-}
-
-
-
-static bool ReplyText(XS_HttpReq* pReq, uint16 iStatus, const char* sText)
-{
-	if ( sText == NULL ) sText = "";
-	return ReplyRaw(pReq, iStatus, "text/plain; charset=utf-8",
-		sText, strlen(sText));
+	return ReplyRawHeaders(req, status, "text/plain; charset=utf-8", text, strlen(text), NULL, 0, NULL, NULL);
 }
 
 /* XS 已缓存并校验完整请求，后面可能紧跟下一条请求。一个窗口内可连续

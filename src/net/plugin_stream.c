@@ -2,40 +2,6 @@
  * HTTP framing is decoded incrementally by xrt; no whole-response buffer.
  * Every callback enters the application lock, so plugin DB/config state has
  * the same serialization contract as ordinary routes. */
-static bool PluginStream_PeerOpen(XS_RequestObject req)
-{
-    return req && req->raw && (req->raw->tls ?
-        xrtTlsStreamState(req->raw->tls) < XTLS_STREAM_CLOSING :
-        req->raw->tcp && xrtNetStreamState(req->raw->tcp) < XNET_STREAM_CLOSING);
-}
-static void PluginStream_Abort(XS_RequestObject req)
-{
-    if (req->raw->tls) xrtTlsStreamAbort(req->raw->tls);
-    else xrtNetStreamAbort(req->raw->tcp);
-}
-/* Called without the application lock. Send copies the bytes; drain provides
- * bounded backpressure. Keep this buffer alive through the completed future. */
-static bool PluginStream_Send(XS_RequestObject req, const void* bytes, size_t size)
-{
-    size_t offset = 0;
-    while (offset < size) {
-        size_t n = size-offset; if (n > 16384) n = 16384;
-        if (!PluginStream_PeerOpen(req) || XAdmin_DeadlineExpired(req->stream_deadline)) return false;
-        if (req->raw->tls) {
-            if (!PluginAsync_Future(xrtTlsStreamSendAsync(req->raw->tls,(cbytes)bytes+offset,n),req->stream_deadline) ||
-                !PluginAsync_Future(xrtTlsStreamWaitAsync(req->raw->tls,XTLS_STREAM_WAIT_DRAIN),req->stream_deadline)) return false;
-        } else {
-            size_t limit = xrtNetStreamWriteLimit(req->raw->tcp);
-            if (!limit) return false; if (n > limit) n = limit;
-            xnetresult sent = xrtNetStreamSend(req->raw->tcp,(cbytes)bytes+offset,n);
-            if ((sent != XNET_RESULT_OK && sent != XNET_RESULT_AGAIN) ||
-                !xrtNetStreamWait(req->raw->tcp,XNET_STREAM_WAIT_DRAIN,XAdmin_DeadlineRemainingMs(req->stream_deadline),NULL)) return false;
-            if (sent == XNET_RESULT_AGAIN) continue;
-        }
-        offset += n;
-    }
-    return true;
-}
 static int XAdmin_StreamBegin(XS_RequestObject req, uint16 status,
     const xhttpfield* fields, size_t count, unsigned timeout_ms)
 {

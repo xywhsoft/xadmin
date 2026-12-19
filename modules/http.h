@@ -19,6 +19,7 @@ typedef struct XAdminRequest {
 	bool deferred; /* owned async route; protocol returns XS_TAKEOVER */
 	bool streaming, stream_failed;
 	bool static_dispatch;
+	HttpDelivery* delivery;
 	xfile response_file;
 	size_t response_file_size;
 	char* response_file_headers;
@@ -152,7 +153,8 @@ static int xsHttpReplyAuto(XS_ResponseObject req, int code, const char* headers,
 		 * never fall through to a second response on the same connection. */
 		ok = XAdmin_ReplyBinary(req,(uint16)code,fields,count,body,size,30000) == 0;
 	} else {
-		ok = ReplyRawHeaders(req->raw, (uint16)code, content_type, body, size, fields, count);
+		ok = ReplyRawHeaders(req->raw, (uint16)code, content_type, body, size, fields, count,
+			body ? NULL : req->response_file, &req->delivery);
 		req->replied = true;
 		req->reply_failed = !ok;
 	}
@@ -175,11 +177,12 @@ static void XAdmin_FinishStaticFile(XAdminRequest* req)
 	if (!req->response_file) return;
 	size_t size = req->response_file_size, read = 0;
 	bool head = xsReqMethodID(req) == XHTTP_METHOD_HEAD;
-	void* data = !head && size ? xrtMalloc(size) : NULL;
-	bool ok = head || !size || (data && xrtReadFull(req->response_file, data, size, &read) && read == size);
-	xrtClose(req->response_file);
-	if (ok) xsHttpReplyAuto(req, 200, req->response_file_headers, data ? data : "", size);
+	bool stream = !head && size && Http_NeedsDrain(req->raw, size);
+	void* data = !stream && !head && size ? xrtMalloc(size) : NULL;
+	bool ok = stream || head || !size || (data && xrtReadFull(req->response_file, data, size, &read) && read == size);
+	if (ok) xsHttpReplyAuto(req, 200, req->response_file_headers, stream ? NULL : data ? data : "", size);
 	else xsHttpReplyAuto(req, 500, "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n", "Could not read static file", 0);
+	if (!req->delivery || !req->delivery->file) xrtClose(req->response_file);
 	xrtFree(data);
 	xrtFree(req->response_file_headers);
 }

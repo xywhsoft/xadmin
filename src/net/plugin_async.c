@@ -58,20 +58,28 @@ static int32 PluginAsync_Run(void* data)
     else if (job->raw.tcp) xrtNetStreamClose(job->raw.tcp);
     PluginAsync_Free(job); return 0;
 }
-static int XAdmin_DeferRoute(XAdminPluginHandle handle, XS_RequestObject req,
-    xvalue* session, XAdminAsyncRouteProc proc)
+/* Caller holds G_RequestLock. Large responses and deferred routes share the same limit. */
+static int PluginAsync_Slot(void)
 {
-    PluginInstance* plugin = NULL; size_t i; int slot = -1;
-    for (i = 0; i < G_PluginCount; i++) if (handle == &G_Plugins[i]) plugin = &G_Plugins[i];
-    if (!plugin || !plugin->started || G_PluginRegIdx >= 0 || !req || !req->raw ||
-        !req->raw->head || req->raw->head->FieldCount > 64 || req->body_size > 1048576 ||
-        req->param_count > 8 || req->deferred || req->replied || !proc) return -1;
+    size_t i;
+    int slot = -1;
     for (i = 0; i < PLUGIN_ASYNC_MAX; i++) {
         if (G_PluginThreads[i] && xrtThreadState(G_PluginThreads[i]) == XTHREAD_FINISHED) {
             xrtThreadWait(G_PluginThreads[i]); xrtThreadDestroy(G_PluginThreads[i]); G_PluginThreads[i] = NULL;
         }
         if (!G_PluginThreads[i]) slot = (int)i;
     }
+    return slot;
+}
+static int XAdmin_DeferRoute(XAdminPluginHandle handle, XS_RequestObject req,
+    xvalue* session, XAdminAsyncRouteProc proc)
+{
+    PluginInstance* plugin = NULL; size_t i;
+    for (i = 0; i < G_PluginCount; i++) if (handle == &G_Plugins[i]) plugin = &G_Plugins[i];
+    if (!plugin || !plugin->started || G_PluginRegIdx >= 0 || !req || !req->raw ||
+        !req->raw->head || req->raw->head->FieldCount > 64 || req->body_size > 1048576 ||
+        req->param_count > 8 || req->deferred || req->replied || !proc) return -1;
+    int slot = PluginAsync_Slot();
     if (slot < 0) return -1;
     PluginAsyncJob* job = xrtCalloc(1,sizeof(*job)); if (!job) return -1;
     job->plugin = plugin; job->proc = proc;
@@ -128,6 +136,85 @@ static bool PluginAsync_Future(xfuture* future, XAdminDeadline deadline)
     if (!ok && future) xrtFutureCancel(future);
     xrtFutureDestroy(future); return ok;
 }
+static bool PluginStream_PeerOpen(XS_RequestObject req)
+{
+    return req && req->raw && (req->raw->tls ?
+        xrtTlsStreamState(req->raw->tls) < XTLS_STREAM_CLOSING :
+        req->raw->tcp && xrtNetStreamState(req->raw->tcp) < XNET_STREAM_CLOSING);
+}
+static void PluginStream_Abort(XS_RequestObject req)
+{
+    if (req->raw->tls) xrtTlsStreamAbort(req->raw->tls);
+    else xrtNetStreamAbort(req->raw->tcp);
+}
+/* Called without the application lock. Send copies the bytes; drain provides
+ * bounded backpressure. Keep this buffer alive through the completed future. */
+static bool PluginStream_Send(XS_RequestObject req, const void* bytes, size_t size)
+{
+    size_t offset = 0;
+    while (offset < size) {
+        size_t n = size-offset; if (n > 16384) n = 16384;
+        if (!PluginStream_PeerOpen(req) || XAdmin_DeadlineExpired(req->stream_deadline)) return false;
+        if (req->raw->tls) {
+            if (!PluginAsync_Future(xrtTlsStreamSendAsync(req->raw->tls,(cbytes)bytes+offset,n),req->stream_deadline) ||
+                !PluginAsync_Future(xrtTlsStreamWaitAsync(req->raw->tls,XTLS_STREAM_WAIT_DRAIN),req->stream_deadline)) return false;
+        } else {
+            size_t limit = xrtNetStreamWriteLimit(req->raw->tcp);
+            if (!limit) return false; if (n > limit) n = limit;
+            xnetresult sent = xrtNetStreamSend(req->raw->tcp,(cbytes)bytes+offset,n);
+            if ((sent != XNET_RESULT_OK && sent != XNET_RESULT_AGAIN) ||
+                !xrtNetStreamWait(req->raw->tcp,XNET_STREAM_WAIT_DRAIN,XAdmin_DeadlineRemainingMs(req->stream_deadline),NULL)) return false;
+            if (sent == XNET_RESULT_AGAIN) continue;
+        }
+        offset += n;
+    }
+    return true;
+}
+static void Http_FreeDelivery(HttpDelivery* job)
+{
+    if (job->file) xrtClose(job->file);
+    if (job->raw.tls) xrtTlsStreamDestroy(job->raw.tls);
+    if (job->raw.tcp) xrtNetStreamDestroy(job->raw.tcp);
+    if (job->raw.server) xsServerRelease(job->raw.server);
+    xrtFree(job);
+}
+
+static int32 Http_Deliver(void* data)
+{
+    HttpDelivery* job = data;
+    XAdminRequest req = {0};
+    req.raw = &job->raw;
+    req.stream_deadline = XAdmin_DeadlineAfterMs(30000);
+    bool ok = PluginStream_Send(&req, job->wire, job->length);
+    unsigned char block[16384];
+    while (ok && job->fileSize) {
+        size_t n = job->fileSize < sizeof(block) ? job->fileSize : sizeof(block), read = 0;
+        ok = xrtReadFull(job->file, block, n, &read) && read == n && PluginStream_Send(&req, block, n);
+        job->fileSize -= n;
+    }
+    if (!ok) PluginStream_Abort(&req);
+    else if (job->raw.tls) xrtTlsStreamClose(job->raw.tls);
+    else xrtNetStreamClose(job->raw.tcp);
+    Http_FreeDelivery(job);
+    return 0;
+}
+
+/* Called after dispatch, including parallel reads, outside the application lock. */
+static XS_RequestResult Http_StartDelivery(XS_HttpReq* raw, HttpDelivery* job)
+{
+    job->raw = (XS_HttpReq){0};
+    job->raw.server = xsServerRetain(raw->server);
+    job->raw.tcp = raw->tcp ? xrtNetStreamRef(raw->tcp) : NULL;
+    job->raw.tls = raw->tls ? xrtTlsStreamRef(raw->tls) : NULL;
+    xrtMutexLock(G_RequestLock);
+    int slot = G_Ready && job->raw.server && (job->raw.tcp || job->raw.tls) ? PluginAsync_Slot() : -1;
+    bool started = slot >= 0 && (G_PluginThreads[slot] = xrtThreadCreate(Http_Deliver, job, 0)) != NULL;
+    xrtMutexUnlock(G_RequestLock);
+    if (started) return XS_TAKEOVER;
+    Http_FreeDelivery(job);
+    return ReplyText(raw, 503, "response queue busy") ? XS_OK : XS_HTTP_ERROR;
+}
+
 /* Only a deferred route owns a connection away from its network worker.
  * The plugin remains pinned by PluginAsync_Run until this call returns.
  * Body and headers are borrowed; the caller keeps them alive during the call. */
@@ -152,34 +239,12 @@ static int XAdmin_ReplyBinary(XS_RequestObject req, uint16 status,
     all[count++] = (xhttpfield){XRT_STR_LITERAL("Connection"),XRT_STR_LITERAL("close")};
     if (!xrtHttp1ResponseWrite(XHTTP_VERSION_1_1,status,xrtHttpStatusText(status),
             all,count,head,sizeof(head),&head_size)) return -1;
-    XAdminDeadline deadline = XAdmin_DeadlineAfterMs(timeout_ms);
-    req->replied = true; bool ok = true; size_t offset = 0;
-    const char* bytes = head; size_t total = head_size; int pass;
+    req->stream_deadline = XAdmin_DeadlineAfterMs(timeout_ms);
+    req->replied = true;
     xrtMutexUnlock(G_RequestLock);
-    for (pass = 0; ok && pass < 2; ++pass) {
-        while (ok && offset < total) {
-            size_t chunk = total-offset; if (chunk > 16384) chunk = 16384;
-            if (XAdmin_DeadlineExpired(deadline)) { ok = false; break; }
-            if (req->raw->tls) {
-                ok = PluginAsync_Future(xrtTlsStreamSendAsync(req->raw->tls,bytes+offset,chunk),deadline) &&
-                    PluginAsync_Future(xrtTlsStreamWaitAsync(req->raw->tls,XTLS_STREAM_WAIT_DRAIN),deadline);
-            } else {
-                size_t limit = xrtNetStreamWriteLimit(req->raw->tcp);
-                if (!limit) { ok = false; break; }
-                if (chunk > limit) chunk = limit;
-                xnetresult sent = xrtNetStreamSend(req->raw->tcp,bytes+offset,chunk);
-                ok = (sent == XNET_RESULT_OK || sent == XNET_RESULT_AGAIN) &&
-                    xrtNetStreamWait(req->raw->tcp,XNET_STREAM_WAIT_DRAIN,XAdmin_DeadlineRemainingMs(deadline),NULL);
-                if (ok && sent == XNET_RESULT_AGAIN) continue;
-            }
-            offset += chunk;
-        }
-        bytes = body; offset = 0;
-        total = req->raw->head->MethodCode == XHTTP_METHOD_HEAD ? 0 : size;
-    }
-    if (!ok) {
-        if (req->raw->tls) xrtTlsStreamAbort(req->raw->tls);
-        else xrtNetStreamAbort(req->raw->tcp);
-    }
-    xrtMutexLock(G_RequestLock); return ok ? 0 : -1;
+    bool ok = PluginStream_Send(req, head, head_size) &&
+        (req->raw->head->MethodCode == XHTTP_METHOD_HEAD || PluginStream_Send(req, body, size));
+    if (!ok) PluginStream_Abort(req);
+    xrtMutexLock(G_RequestLock);
+    return ok ? 0 : -1;
 }
