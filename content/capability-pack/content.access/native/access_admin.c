@@ -395,16 +395,58 @@ static int Access_Order(int64 member, int64 id, const char* operation, int64 pri
 	char asset[96];
 	snprintf(asset, sizeof(asset), "read.%s.%lld", AccessStore, (long long)id);
 	int rc = XBILL_UNAVAILABLE;
-	if (service && service->size >= sizeof(*service) && service->version == 1)
+	if (service && service->size >= offsetof(XBillingPurchaseService, scan) && service->version == 1)
 		rc = operation ? service->buy(member, asset, operation, price * 10000, receipt) : service->lookup(member, asset, receipt);
 	XAdmin_ReleaseService(lease);
 	return rc;
 }
 
-bool Access_Owns(int64 member, int64 id)
+void Access_Batch(AccessReader* reader, bool begin)
 {
+	reader->batch = begin;
+	if (!begin) {
+		xrtValueRelease(reader->owned);
+		reader->owned = NULL;
+	}
+}
+
+static int Access_CollectOwned(void* context, const char* model)
+{
+	AccessReader* reader = context;
+	int64_t id;
+	const char* suffix = strrchr(model, '.');
+	if (!suffix || !XP_Positive(suffix + 1, &id)) return 1;
+	/* Bound temporary storage for unusually large subscriber libraries. */
+	if (ValueCount(reader->owned) >= 65536) return 0;
+	return ValueMapSetBool(reader->owned, id, true);
+}
+
+static void Access_LoadOwned(AccessReader* reader)
+{
+	reader->scanned = true;
+	XAdminServiceLease lease = NULL;
+	const void* table = NULL;
+	if (XAdmin_AcquireService(NULL, XADMIN_BILLING_PURCHASE_SERVICE, 1, &lease, &table)) return;
+	const XBillingPurchaseService* service = table;
+	reader->fallback = true;
+	if (service && service->size >= sizeof(*service) && service->version == 1 && service->scan) {
+		char prefix[48];
+		snprintf(prefix, sizeof(prefix), "read.%s.", AccessStore);
+		reader->owned = xrtValueIntMap();
+		if (reader->owned && !service->scan(reader->memberId, prefix, Access_CollectOwned, reader)) reader->fallback = false;
+	}
+	XAdmin_ReleaseService(lease);
+}
+
+bool Access_Owns(AccessReader* reader, int64 id)
+{
+	if (reader->memberId <= 0) return false;
+	if (reader->batch) {
+		if (!reader->scanned) Access_LoadOwned(reader);
+		if (!reader->fallback) return reader->owned && ValueMapBool(reader->owned, id);
+	}
 	XBillingPurchase receipt = {sizeof(receipt)};
-	return Access_Order(member, id, NULL, 0, &receipt) == XBILL_OK;
+	return Access_Order(reader->memberId, id, NULL, 0, &receipt) == XBILL_OK;
 }
 
 void Access_Purchase(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)

@@ -63,7 +63,7 @@ static bool Access_Allowed(AccessReader* reader, int64 content, int64 target, co
 	if (!strcmp(mode, "login")) return reader->member;
 	if (!strcmp(mode, "level")) return reader->level >= level;
 	if (!strcmp(mode, "group")) return reader->member && Access_InGroup(reader, groups);
-	if (!strcmp(mode, "paid")) return Access_Claim(reader, content, target) || Access_Owns(reader->memberId, content);
+	if (!strcmp(mode, "paid")) return Access_Claim(reader, content, target) || Access_Owns(reader, content);
 	if (!strcmp(mode, "password") && reader->password[0]) {
 		/* Count and rows share a snapshot. Adjacent rows often inherit the same rule. */
 		if (reader->lastPasswordTarget != target) {

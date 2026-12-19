@@ -100,6 +100,25 @@ static void Content_PackList(XS_ServerObject server, XS_HostObject host, XS_Requ
 #define CONTENT_ROUTE(path, proc) {path, proc, false, false, 0, 0}
 #define CONTENT_RESTRICTED(path, proc) {path, proc, true, true, 0, 0}
 
+static void Content_ReaderStats(XS_ServerObject server, XS_HostObject host, XS_RequestObject req,
+	XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host; (void)session;
+	if (xsReqMethodID(req) != XHTTP_METHOD_GET) { Core_Reply(resp, 405, Core_Result("GET required")); return; }
+	xvalue* result = Core_Result(NULL);
+	ValueSetInt(result, "poolSize", CONTENT_PARALLEL_LIST ? CONTENT_READER_POOL_SIZE : 0);
+#if CONTENT_PARALLEL_LIST
+	xrtMutexLock(ContentReaders.mutex);
+	ValueSetInt(result, "active", ContentReaders.active);
+	ValueSetInt(result, "peak", ContentReaders.peak);
+	ValueSetInt(result, "borrowed", ContentReaders.borrowed);
+	ValueSetInt(result, "waits", ContentReaders.waits);
+	ValueSetInt(result, "waitMs", ContentReaders.waitMs);
+	xrtMutexUnlock(ContentReaders.mutex);
+#endif
+	Core_Reply(resp, 200, result);
+}
+
 static const XAdminRouteDecl CONTENT_ROUTES[] = {
 	CONTENT_ROUTE(CONTENT_PUBLIC_API "/meta", Content_PublicMeta),
 	CONTENT_ROUTE(CONTENT_PUBLIC_API "/contracts", Content_PublicContracts),
@@ -111,6 +130,7 @@ static const XAdminRouteDecl CONTENT_ROUTES[] = {
 #if CONTENT_DETAIL_PAGE_ENABLED
 	CONTENT_ROUTE("/plugin/" CONTENT_XID "/detail", Content_DetailPage),
 #endif
+	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/reader-stats", Content_ReaderStats),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/list", Content_AdminList),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/drafts", Content_AdminDrafts),
 	CONTENT_RESTRICTED(CONTENT_ADMIN_API "/contracts", Content_Contracts),

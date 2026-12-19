@@ -577,9 +577,10 @@ static bool ContentNative_EmitPublicRead(ContentNativePlan* plan, const ContentN
 		return ContentNative_Error(error, pack->id, "publicRead", "another package already provides public read policy");
 	const char* predicate = ValueText(policy, "predicate"), *reader = ValueText(policy, "reader");
 	const char* initialize = ValueText(policy, "initialize"), *prepare = ValueText(policy, "prepare");
-	const char* describe = ValueText(policy, "describe");
+	const char* describe = ValueText(policy, "describe"), *batch = ValueText(policy, "batch");
 	if (!ContentNative_Symbol(predicate) || !ContentNative_Symbol(reader) ||
 		!ContentNative_Symbol(initialize) || !ContentNative_Symbol(prepare) ||
+		(ValueHas(policy, "batch") && !ContentNative_Symbol(batch)) ||
 		(ValueHas(policy, "describe") && !ContentNative_Symbol(describe)))
 		return ContentNative_Error(error, pack->id, "publicRead", "expected predicate, reader, initialize, prepare and optional describe C symbols");
 	plan->publicReadProvider = true;
@@ -587,6 +588,7 @@ static bool ContentNative_EmitPublicRead(ContentNativePlan* plan, const ContentN
 	return xrtStrBufAppendFormat(out, "#define CONTENT_POLICY_ENABLED 1\n"
 		"#define CONTENT_POLICY_SQL %s\n#define ContentPolicyReader %s\n"
 		"#define ContentPolicy_Init %s\n#define ContentPolicy_Prepare %s\n", predicate, reader, initialize, prepare) &&
+		(!batch || xrtStrBufAppendFormat(out, "#define ContentPolicy_Batch %s\n", batch)) &&
 		(!describe || xrtStrBufAppendFormat(out, "#define ContentPolicy_Describe %s\n", describe));
 }
 

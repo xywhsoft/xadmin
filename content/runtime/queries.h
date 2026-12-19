@@ -16,6 +16,9 @@
 #define CONTENT_PUBLIC_HTML CORE_HTML
 #define CONTENT_POLICY_SQL(parameter) ""
 #endif
+#ifndef ContentPolicy_Batch
+#define ContentPolicy_Batch(reader, begin) ((void)0)
+#endif
 #define CONTENT_LIST_POLICY CONTENT_POLICY_SQL(CONTENT_PARAMETER(CONTENT_LIST_READER_INDEX))
 #define CONTENT_PAGE_SQL(query, key, direction) query " ORDER BY content_item." key " " direction ",content_item.id " direction " LIMIT ?4 OFFSET ?5"
 #define CONTENT_LIST_SQL(query, key) {CONTENT_PAGE_SQL(query, key, "DESC"), CONTENT_PAGE_SQL(query, key, "ASC")}
@@ -310,6 +313,7 @@ bool Content_RunPublicQuery(ContentPublicQuery* query, XS_RequestObject request,
 	ContentPolicyReader reader;
 	if (query->readerIndex > 0) {
 		ContentPolicy_Init(&reader, request, session);
+		ContentPolicy_Batch(&reader, true);
 		bound = sqlite3_bind_pointer(stmt, query->readerIndex, &reader, CONTENT_PUBLIC_READER_TYPE, NULL) == SQLITE_OK;
 	}
 #else
@@ -317,6 +321,9 @@ bool Content_RunPublicQuery(ContentPublicQuery* query, XS_RequestObject request,
 #endif
 	bool ok = bound && read(stmt, data);
 	Core_Reset(stmt);
+#if CONTENT_POLICY_ENABLED
+	if (query->readerIndex > 0) ContentPolicy_Batch(&reader, false);
+#endif
 	return ok;
 }
 
@@ -474,6 +481,7 @@ xvalue* Content_ReadPublicCategory(int64 category, int64 limit, XS_RequestObject
 #if CONTENT_POLICY_ENABLED
 	ContentPolicyReader reader;
 	ContentPolicy_Init(&reader, request, session);
+	ContentPolicy_Batch(&reader, true);
 	ok = ok && sqlite3_bind_pointer(stmt, 3, &reader, CONTENT_PUBLIC_READER_TYPE, NULL) == SQLITE_OK;
 #else
 	(void)request; (void)session;
@@ -484,6 +492,7 @@ xvalue* Content_ReadPublicCategory(int64 category, int64 limit, XS_RequestObject
 		ok = item && ValueArrayOwn(rows, item);
 	}
 	Core_Reset(stmt);
+	ContentPolicy_Batch(&reader, false);
 	if (ok && rc == SQLITE_DONE) return rows;
 	xrtValueRelease(rows);
 	return NULL;

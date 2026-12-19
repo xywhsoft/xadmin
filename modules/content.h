@@ -596,6 +596,10 @@ static xvalue* Content_GetModelByXid(const char* xid);
 
 static bool Content_ValidateSite(xvalue* pages, const char* xid, str* error)
 {
+	if (ValueHas(pages, "readerPoolSize") && (ValueInt(pages, "readerPoolSize") < 1 || ValueInt(pages, "readerPoolSize") > 16)) {
+		if (error) *error = xrtStrDup("pages.readerPoolSize must be between 1 and 16");
+		return false;
+	}
 	const char* theme = ValueText(pages, "theme");
 	if (ValueHas(pages, "theme") && (!theme || (*theme && strcmp(theme, "default") && strcmp(theme, "ink") && strcmp(theme, "grove")))) {
 		if (error) *error = xrtStrDup("pages.theme: expected default, ink or grove");

@@ -107,8 +107,9 @@ static struct {
 	xmutex* mutex;
 	xcond* available;
 	const char* database;
-	bool busy[4];
-	ContentStatements readers[4];
+	bool busy[CONTENT_READER_POOL_SIZE];
+	ContentStatements readers[CONTENT_READER_POOL_SIZE];
+	int64 borrowed, waits, waitMs, active, peak;
 } ContentReaders;
 
 static bool Content_OpenReaders(const char* database)
@@ -134,13 +135,21 @@ static void Content_CloseReaders(void)
 static ContentStatements* Content_BorrowReader(void)
 {
 	xrtMutexLock(ContentReaders.mutex);
+	int64 waiting = 0;
 	for (;;) {
 		for (size_t i = 0; i < sizeof(ContentReaders.busy) / sizeof(*ContentReaders.busy); i++) {
 			if (ContentReaders.busy[i]) continue;
 			ContentReaders.busy[i] = true;
+			ContentReaders.borrowed++;
+			if (++ContentReaders.active > ContentReaders.peak) ContentReaders.peak = ContentReaders.active;
+			if (waiting) {
+				int64 elapsed = xrtNow() - waiting;
+				if (elapsed > 0) ContentReaders.waitMs += elapsed;
+			}
 			xrtMutexUnlock(ContentReaders.mutex);
 			return &ContentReaders.readers[i];
 		}
+		if (!waiting) { waiting = xrtNow(); ContentReaders.waits++; }
 		xrtCondWait(ContentReaders.available, ContentReaders.mutex);
 	}
 }
@@ -149,6 +158,7 @@ static void Content_ReturnReader(ContentStatements* reader)
 {
 	xrtMutexLock(ContentReaders.mutex);
 	ContentReaders.busy[reader - ContentReaders.readers] = false;
+	ContentReaders.active--;
 	xrtCondSignal(ContentReaders.available);
 	xrtMutexUnlock(ContentReaders.mutex);
 }

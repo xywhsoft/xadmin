@@ -25,7 +25,7 @@ def main():
 
         models = ['qa.counts', 'qa.labels']
         for xid, packs in zip(models + ['qa.guarded'], [('like','comment','view-stat'), ('tag','topic'), ('access','comment')]):
-            call('/admin/content/save', dict(xid=xid, title='Items', fields=[dict(name='title',type='text')],
+            call('/admin/content/save', dict(xid=xid, title='Items', pages={'readerPoolSize':2}, fields=[dict(name='title',type='text')],
                                              capabilities=[dict(key='content.' + p) for p in packs]))
             call('/admin/content/generate', dict(xid=xid))
             text = (site / 'plugin' / xid / 'generated/model.inc').read_text('utf8')
@@ -59,6 +59,10 @@ def main():
         with ThreadPoolExecutor(max_workers=8) as pool:
             elapsed = sorted(pool.map(exercise, range(108)))
         for xid in models:
+            code, _, raw = request(port, 'GET', '/admin/api/plugin/' + xid + '/reader-stats', cookie=cookie)
+            stats = json.loads(raw)
+            assert code == 200 and stats['poolSize'] == 2 and stats['active'] == 0 and stats['borrowed'] >= 40, stats
+            assert 1 <= stats['peak'] <= 2 and stats['waitMs'] >= 0
             with closing(sqlite3.connect(site / 'data/db/plugin' / xid / 'plugin.db')) as db:
                 assert db.execute('SELECT count(*) FROM content_item').fetchone() == (rows+6,)
         print(f'PASS two models, {rows} rows each, 8 clients, mixed operations p50 {elapsed[54]:.1f} ms p95 {elapsed[102]:.1f} ms')

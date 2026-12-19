@@ -43,6 +43,8 @@ def main():
             data = call(public + f'/access/check?contentId={item}', None, None, bearer)['data']
             assert data['inherited'] and data['orderValidated'] == data['allowed'] == allowed, data
             assert call(public + '/list', None, None, bearer)['count'] == int(allowed)
+            rows = call(public + '/list?limit=5&cursor=start&sortBy=id', None, None, bearer)
+            assert bool(rows['data']) == allowed and 'count' not in rows
             assert not call(public + '/list', None, None)['count']
 
         check(False)

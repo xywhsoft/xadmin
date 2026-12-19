@@ -9,7 +9,7 @@
     hint.textContent = '加载中…';
     block.append(heading, hint, list);
     feeds.append(block);
-    fetch('/api/plugin/' + link.dataset.siteModel + '/list?limit=5&sortBy=id&sortDir=desc',
+    fetch('/api/plugin/' + link.dataset.siteModel + '/list?limit=5&cursor=start&sortBy=id&sortDir=desc',
       {cache:'no-store', credentials:'same-origin', signal:globalThis.AbortSignal?.timeout?.(8000)})
       .then(response => response.json()).then(result => {
         if (!result.result || !Array.isArray(result.data)) throw Error();

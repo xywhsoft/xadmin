@@ -120,3 +120,21 @@ static int Billing_Buy(int64_t member,const char* asset,const char* operation,in
     Billing_Notify(operation);
     return 0;
 }
+
+/* purchase_active is ordered by owner and asset, so this never scans other members. */
+static int Billing_ScanAssets(int64_t member,const char* prefix,int (*visit)(void*,const char*),void* context)
+{
+    if(member<=0 || !XP_Id(prefix,96) || !visit)return XBILL_INVALID;
+    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT model FROM reservation WHERE member_id=?1 AND model>=?2 "
+        "AND model<?2||char(1114111) AND service='asset.purchase' AND state='settled'");
+    if(!s)return XBILL_UNAVAILABLE;
+    sqlite3_bind_int64(s,1,member);
+    XP_Bind(s,2,prefix);
+    int rc;
+    while((rc=sqlite3_step(s))==SQLITE_ROW){
+        const char* model=(const char*)sqlite3_column_text(s,0);
+        if(!model || !visit(context,model))break;
+    }
+    sqlite3_finalize(s);
+    return rc==SQLITE_DONE?XBILL_OK:XBILL_UNAVAILABLE;
+}

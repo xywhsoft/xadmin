@@ -571,6 +571,9 @@ static char* ContentCore_BuildModel(xvalue* spec, const char* plugin, const char
 		!ValueHas(pages, "admin") || ValueBool(pages, "admin"),
 		!ValueHas(pages, "public") || ValueBool(pages, "public"),
 		!ValueHas(pages, "detail") || ValueBool(pages, "detail"));
+	int64 poolSize = ValueInt(pages, "readerPoolSize");
+	if (ok) ok = xrtStrBufAppendFormat(&output, "#define CONTENT_READER_POOL_SIZE %d\n",
+		poolSize >= 1 && poolSize <= 16 ? (int)poolSize : 4);
 	if (ok && filterCount) ok = xrtStrBufAppendFormat(&output,
 		"static bool Content_BindFilters(sqlite3_stmt* stmt, XS_RequestObject req, bool publicOnly)\n{\n"
 		"\t(void)publicOnly;\n\treturn\n%s\t\ttrue;\n}\n", bindFilters.Data);

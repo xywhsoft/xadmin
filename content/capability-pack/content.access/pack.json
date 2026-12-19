@@ -35,6 +35,7 @@
       "predicate": "ACCESS_PUBLIC_SQL",
       "reader": "AccessReader",
       "initialize": "Access_InitReader",
+      "batch": "Access_Batch",
       "prepare": "Access_Prepare",
       "describe": "Access_Describe"
     },

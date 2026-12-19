@@ -78,6 +78,7 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 	ContentPolicyReader reader;
 	if (publicOnly) {
 		ContentPolicy_Init(&reader, req, session);
+		ContentPolicy_Batch(&reader, true);
 		bound = (!count || sqlite3_bind_pointer(count, CONTENT_LIST_READER_INDEX, &reader, CONTENT_PUBLIC_READER_TYPE, NULL) == SQLITE_OK) &&
 			sqlite3_bind_pointer(rows, CONTENT_LIST_READER_INDEX, &reader, CONTENT_PUBLIC_READER_TYPE, NULL) == SQLITE_OK;
 	}
@@ -118,6 +119,7 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 		}
 	}
 	if (count) Core_Reset(count);
+	if (publicOnly) ContentPolicy_Batch(&reader, false);
 	xrtValueRelease(items);
 	*statusCode = result ? 200 : 500;
 	return result ? result : Core_Result("content query failed");

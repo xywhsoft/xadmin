@@ -11,6 +11,8 @@ typedef struct AccessReader {
 	int64 lastPasswordTarget;
 	bool member;
 	bool paidAll;
+	bool batch, scanned, fallback;
+	xvalue* owned;
 	bool lastPasswordAllowed;
 	char group[32];
 	char password[514];
@@ -42,6 +44,7 @@ bool Access_Prepare(sqlite3* db);
 bool Access_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid);
 void Access_Stop(void);
 void Access_InitReader(AccessReader* reader, XS_RequestObject request, xvalue* session);
+void Access_Batch(AccessReader* reader, bool begin);
 bool Access_Describe(xvalue* item, AccessReader* reader);
 
 void Access_Checkout(XS_ServerObject, XS_HostObject, XS_RequestObject, XS_ResponseObject, xvalue*);
