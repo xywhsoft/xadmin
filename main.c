@@ -266,7 +266,7 @@ void ServiceUnit(XS_HostInfo* host)
 	if (G_StartupPhase >= XA_START_MAIL) Mail_Unit();
 #endif
 	if (G_StartupPhase >= XA_START_STANDALONE) {
-		StandalonePage_Unit(); Attachment_Unit(); MemberAuth_Unit(); Member_Unit();
+		StandalonePage_Unit(); Attachment_Unit(); Notify_Unit(); MemberAuth_Unit(); Member_Unit();
 	}
 	if (G_StartupPhase >= XA_START_AUTH) Auth_Unit();
 	XA_OAuthUnit();

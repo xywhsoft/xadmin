@@ -155,64 +155,7 @@ cleanup:
 	return ok;
 }
 
-static xvalue* Notify_AdminList(int64 page, int64 limit, const char* search, int64* outCount)
-{
-	sqlite3_stmt* stmt = NULL, * stmtCount = NULL;
-	int64 offset;
-	xvalue* data = xrtValueArray();
-	bool hasSearch = search && search[0];
-
-	if (outCount) *outCount = 0;
-	if (page <= 0) page = 1;
-	if (limit <= 0) limit = 20;
-	offset = (page - 1) * limit;
-
-	if (hasSearch) {
-		sqlite3_prepare_v3(G_DB,
-			"SELECT m.id, m.title, m.type, m.sendType, m.createTime, "
-			"(SELECT COUNT(*) FROM notify_recipient r WHERE r.messageId = m.id) "
-			"FROM notify_message m WHERE m.title LIKE ? OR m.content LIKE ? ORDER BY m.id DESC LIMIT ? OFFSET ?",
-			-1, 0, &stmt, NULL);
-		sqlite3_bind_text(stmt, 1, search, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 2, search, -1, SQLITE_TRANSIENT);
-		sqlite3_prepare_v3(G_DB,
-			"SELECT COUNT(*) FROM notify_message WHERE title LIKE ? OR content LIKE ?",
-			-1, 0, &stmtCount, NULL);
-		sqlite3_bind_text(stmtCount, 1, search, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmtCount, 2, search, -1, SQLITE_TRANSIENT);
-	} else {
-		sqlite3_prepare_v3(G_DB,
-			"SELECT m.id, m.title, m.type, m.sendType, m.createTime, "
-			"(SELECT COUNT(*) FROM notify_recipient r WHERE r.messageId = m.id) "
-			"FROM notify_message m ORDER BY m.id DESC LIMIT ? OFFSET ?",
-			-1, 0, &stmt, NULL);
-		sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM notify_message", -1, 0, &stmtCount, NULL);
-	}
-	if (stmt) {
-		int bindBase = hasSearch ? 3 : 1;
-		sqlite3_bind_int64(stmt, bindBase, limit);
-		sqlite3_bind_int64(stmt, bindBase + 1, offset);
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			xvalue* row = xrtValueObject();
-			ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-			ValueSetOwnedText(row, "title", Notify_EscapeHtml(Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 1))));
-			ValueSetText(row, "type", Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 2)));
-			ValueSetText(row, "sendType", Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 3)));
-			ValueSetInt(row, "recipientCount", sqlite3_column_int64(stmt, 5));
-			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
-			xrtValueArrayAppendNew(data, row);
-		}
-		sqlite3_finalize(stmt);
-	}
-	if (stmtCount) {
-		if (sqlite3_step(stmtCount) == SQLITE_ROW && outCount)
-			*outCount = sqlite3_column_int64(stmtCount, 0);
-		sqlite3_finalize(stmtCount);
-	}
-	return data;
-}
-
-static xvalue* Notify_FillRow(xvalue* row, sqlite3_stmt* stmt)
+static void Notify_FillRow(xvalue* row, sqlite3_stmt* stmt)
 {
 	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
 	ValueSetInt(row, "messageId", sqlite3_column_int64(stmt, 1));
@@ -223,41 +166,6 @@ static xvalue* Notify_FillRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "type", Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 6)));
 	ValueSetText(row, "actionUrl", Notify_SafeActionUrl(Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 7))));
 	ValueSetInt(row, "createTime", sqlite3_column_int64(stmt, 8));
-	return row;
-}
-
-static xvalue* Notify_MemberList(int64 memberId, int64 page, int64 limit, int64* outCount)
-{
-	sqlite3_stmt* stmt = NULL, * stmtCount = NULL;
-	xvalue* data = xrtValueArray();
-	int64 offset;
-
-	if (outCount) *outCount = 0;
-	if (page <= 0) page = 1;
-	if (limit <= 0) limit = 20;
-	offset = (page - 1) * limit;
-
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT r.id, r.messageId, r.isRead, r.readTime, m.title, m.content, m.type, m.actionUrl, m.createTime "
-		"FROM notify_recipient r INNER JOIN notify_message m ON r.messageId = m.id "
-		"WHERE r.memberId = ? AND r.isDelete = 0 ORDER BY r.id DESC LIMIT ? OFFSET ?",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, memberId);
-		sqlite3_bind_int64(stmt, 2, limit);
-		sqlite3_bind_int64(stmt, 3, offset);
-		while (sqlite3_step(stmt) == SQLITE_ROW)
-			xrtValueArrayAppendNew(data, Notify_FillRow(xrtValueObject(), stmt));
-		sqlite3_finalize(stmt);
-	}
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT COUNT(*) FROM notify_recipient WHERE memberId = ? AND isDelete = 0",
-		-1, 0, &stmtCount, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmtCount, 1, memberId);
-		if (sqlite3_step(stmtCount) == SQLITE_ROW && outCount)
-			*outCount = sqlite3_column_int64(stmtCount, 0);
-		sqlite3_finalize(stmtCount);
-	}
-	return data;
 }
 
 static int64 Notify_MemberUnreadCount(int64 memberId)
@@ -266,7 +174,7 @@ static int64 Notify_MemberUnreadCount(int64 memberId)
 	int64 count = 0;
 
 	if (sqlite3_prepare_v3(G_DB,
-		"SELECT COUNT(*) FROM notify_recipient WHERE memberId = ? AND isDelete = 0 AND isRead = 0",
+		"SELECT COUNT(*) FROM notify_recipient WHERE memberId = ? AND isDelete = 0 AND (isRead IS 0) = 1",
 		-1, 0, &stmt, NULL) == SQLITE_OK) {
 		sqlite3_bind_int64(stmt, 1, memberId);
 		if (sqlite3_step(stmt) == SQLITE_ROW) count = sqlite3_column_int64(stmt, 0);
@@ -287,8 +195,10 @@ static xvalue* Notify_MemberDetail(int64 memberId, int64 recipientId)
 		-1, 0, &stmt, NULL) != SQLITE_OK) return NULL;
 	sqlite3_bind_int64(stmt, 1, recipientId);
 	sqlite3_bind_int64(stmt, 2, memberId);
-	if (sqlite3_step(stmt) == SQLITE_ROW)
-		row = Notify_FillRow(xrtValueObject(), stmt);
+	if (sqlite3_step(stmt) == SQLITE_ROW) {
+		row = xrtValueObject();
+		if (row) Notify_FillRow(row, stmt);
+	}
 	sqlite3_finalize(stmt);
 	return row;
 }
@@ -301,7 +211,7 @@ static bool Notify_MarkRead(int64 memberId, xvalue* ids, bool readAll)
 
 	if (readAll) {
 		if (sqlite3_prepare_v3(G_DB,
-			"UPDATE notify_recipient SET isRead = 1, readTime = ? WHERE memberId = ? AND isDelete = 0 AND isRead = 0",
+			"UPDATE notify_recipient SET isRead = 1, readTime = ? WHERE memberId = ? AND isDelete = 0 AND (isRead IS 0) = 1",
 			-1, 0, &stmt, NULL) != SQLITE_OK) return false;
 		sqlite3_bind_int64(stmt, 1, now);
 		sqlite3_bind_int64(stmt, 2, memberId);
@@ -460,14 +370,38 @@ static void Notify_EnsureMenuItem(const char* title, const char* icon, const cha
 	}
 }
 
+static DBPage notifyInbox;
+
+static void Notify_Unit(void)
+{
+	sqlite3_finalize(notifyInbox.total);
+	sqlite3_finalize(notifyInbox.rows);
+}
+
 void Notify_Init(void)
 {
 	printf("        Notify_Init \n");
 	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS notify_message (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT DEFAULT '', content TEXT DEFAULT '', type TEXT DEFAULT 'manual', sourcePlugin TEXT DEFAULT '', bizType TEXT DEFAULT '', bizId INTEGER DEFAULT 0, actionUrl TEXT DEFAULT '', payloadJson TEXT DEFAULT '', senderAdminId INTEGER DEFAULT 0, sendType TEXT DEFAULT 'users', createTime INTEGER DEFAULT 0)");
 	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS notify_recipient (id INTEGER PRIMARY KEY AUTOINCREMENT, messageId INTEGER DEFAULT 0, memberId INTEGER DEFAULT 0, isRead INTEGER DEFAULT 0, readTime INTEGER DEFAULT 0, isDelete INTEGER DEFAULT 0, deleteTime INTEGER DEFAULT 0, createTime INTEGER DEFAULT 0)");
 	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS member_notify_setting (memberId INTEGER PRIMARY KEY, siteInboxEnabled INTEGER DEFAULT 1, emailEnabled INTEGER DEFAULT 1, updateTime INTEGER DEFAULT 0)");
-	Notify_ExecSQLIgnore("CREATE INDEX IF NOT EXISTS idx_notify_recipient_member ON notify_recipient(memberId, isDelete, isRead)");
+	/* 一个索引同时支持未读统计和收件箱。IS 0 将旧数据中的 NULL 也归入非未读一组。 */
+	if (sqlite3_exec(G_DB,
+		"CREATE INDEX IF NOT EXISTS idx_notify_inbox ON notify_recipient(memberId,(isRead IS 0)) WHERE isDelete=0;"
+		"DROP INDEX IF EXISTS idx_notify_recipient_member;", NULL, NULL, NULL) != SQLITE_OK)
+		printf("[notify] inbox indexes: %s\n", sqlite3_errmsg(G_DB));
 	Notify_ExecSQLIgnore("CREATE INDEX IF NOT EXISTS idx_notify_recipient_message ON notify_recipient(messageId)");
+	/* 按 id 合并索引中的两组记录，只为当前页加载收件信息和正文。 */
+	notifyInbox.total = DB_PageSQL("COUNT(*)", "notify_recipient WHERE memberId=? AND isDelete=0",
+		"", NULL, SQL_PREPARE_DEFAULT);
+	if (sqlite3_prepare_v3(G_DB,
+		"SELECT r.id,r.messageId,r.isRead,r.readTime,m.title,m.content,m.type,m.actionUrl,m.createTime "
+		"FROM (SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=1 "
+		"UNION ALL SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=0 "
+		"ORDER BY id DESC LIMIT ? OFFSET ?) page "
+		"JOIN notify_recipient r ON r.id=page.id JOIN notify_message m ON m.id=r.messageId ORDER BY r.id DESC",
+		-1, SQL_PREPARE_DEFAULT, &notifyInbox.rows, NULL) != SQLITE_OK || !notifyInbox.total)
+		printf("[notify] inbox query: %s\n", sqlite3_errmsg(G_DB));
+
 	Notify_EnsureURIItem("/api/v1/notify/list", true);
 	Notify_EnsureURIItem("/api/v1/notify/unread_count", true);
 	Notify_EnsureURIItem("/api/v1/notify/detail", true);

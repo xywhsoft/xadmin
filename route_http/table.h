@@ -83,7 +83,7 @@ static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, i
 	return count && page - 1 <= (count - 1) / limit ? (page - 1) * limit : -1;
 }
 
-static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query)
+static xvalue* Table_Read(XS_RequestObject req, const TableQuery* query, int64* outCount)
 {
 	/* 取数前保留计数语句的读快照。 */
 	xvalue* data = xrtValueArray();
@@ -106,13 +106,21 @@ static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const Table
 		Table_Close(query, stmt);
 	}
 	Table_Close(query, total);
-	Table_Send(resp, data, count, query);
-	return;
+	*outCount = count;
+	return data;
 failed:
 	Table_Close(query, stmt);
 	Table_Close(query, total);
 	xrtValueRelease(data);
-	Table_Error(resp);
+	return NULL;
+}
+
+static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query)
+{
+	int64 count;
+	xvalue* data = Table_Read(req, query, &count);
+	if (data) Table_Send(resp, data, count, query);
+	else Table_Error(resp);
 }
 
 /* 预编译的后台列表。可选的范围参数排在搜索模式之前，LIKE 模式由前端传入。 */

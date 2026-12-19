@@ -29,7 +29,10 @@ def main():
         with closing(sqlite3.connect(target / 'data/db/main.db')) as db, db:
             return db.execute(statement, params).fetchall()
 
+    sql('CREATE INDEX IF NOT EXISTS idx_notify_recipient_member ON notify_recipient(memberId,isDelete,isRead)')
     with server(target, port):
+        indexes = {row[1] for row in sql('PRAGMA index_list(notify_recipient)')}
+        assert 'idx_notify_inbox' in indexes and 'idx_notify_recipient_member' not in indexes
         r = smoke.request
         # 管理员登录
         s, h, b = r(port, 'POST', '/admin/login', {'username': smoke.USER,
@@ -83,6 +86,22 @@ def main():
             'sendType': 'users', 'memberIds': str(mid),
             'title': '第二条', 'content': '内容2'}, cookie=ck)
         assert json.loads(b)['result'], b
+        # Mixed read/unread rows page by receipt id, regardless of read state.
+        def page(url, args):
+            auth = {'cookie': ck} if url.startswith('/admin/') else {'extra_headers': bearer}
+            status, _, body = r(port, 'GET', url + '?' + args, **auth)
+            result = json.loads(body)
+            assert status == 200 and result['code'] == 0
+            return result['count'], [row['title'] for row in result['data']]
+
+        for url in ('/api/v1/notify/list', '/admin/member/notify'):
+            assert page(url, 'limit=1') == (2, ['第二条'])
+            assert page(url, 'limit=1&page=2') == (2, ['探针标题'])
+            assert page(url, 'limit=100&page=9223372036854775807') == (2, [])
+        assert page('/admin/member/notify', 'search=%252%25') == (1, ['第二条'])
+        sql('UPDATE notify_recipient SET isRead=NULL WHERE id=?', (rid,))
+        assert page('/api/v1/notify/list', 'limit=2') == (2, ['第二条', '探针标题'])
+        assert json.loads(r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)[2])['data']['unread'] == 1
         s, _, b = r(port, 'POST', '/api/v1/notify/read_all', {}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b
         s, _, b = r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)

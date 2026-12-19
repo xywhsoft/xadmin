@@ -44,26 +44,32 @@ void Request_View_Member_Notify_Send(XS_ServerObject objServer, XS_HostObject ob
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
+static void Notify_FillAdminRow(xvalue* row, sqlite3_stmt* stmt)
+{
+	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
+	ValueSetOwnedText(row, "title", Notify_EscapeHtml(Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 1))));
+	ValueSetText(row, "type", Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 2)));
+	ValueSetText(row, "sendType", Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 3)));
+	ValueSetInt(row, "recipientCount", sqlite3_column_int64(stmt, 5));
+	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
+}
+
 // 站内信管理接口（GET 列表 / POST 发送）
 void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer; (void)objHost;
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
-		char param[128];
-		int64 page = 1, limit = 20, count = 0;
-		const char* search = NULL;
-		xvalue* data;
-
-		if (xsReqQueryValue(objReq, "page", param, sizeof(param)) > 0)
-			page = Util_ParseI64(param);
-		if (xsReqQueryValue(objReq, "limit", param, sizeof(param)) > 0)
-			limit = Util_ParseI64(param);
-		if (xsReqQueryValue(objReq, "search", param, sizeof(param)) > 0)
-			search = param;
-
-		data = Notify_AdminList(page, limit, search, &count);
-		Table_Reply(objResp, data, count);
+		char search[128] = {0};
+		xsReqQueryValue(objReq, "search", search, sizeof(search));
+		TableQuery query = {
+			"m.id,m.title,m.type,m.sendType,m.createTime,"
+			"(SELECT COUNT(*) FROM notify_recipient r WHERE r.messageId=m.id)",
+			*search ? "notify_message m WHERE m.title LIKE ?1 OR m.content LIKE ?1" : "notify_message m",
+			"m.id DESC", Notify_FillAdminRow, 0, {search}
+		};
+		query.maxLimit = INT64_MAX;
+		Table_Page(objReq, objResp, &query);
 		return;
 	}
 
@@ -108,28 +114,33 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 void API_Notify_List(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char param[64];
-	int64 page = 1, limit = 20, count = 0;
-	xvalue* data;
-	size_t size = 0;
-	char* json;
-
 	(void)objServer; (void)objHost;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) {
 		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
 		return;
 	}
-	if (xsReqQueryValue(objReq, "page", param, sizeof(param)) > 0)
-		page = Util_ParseI64(param);
-	if (xsReqQueryValue(objReq, "limit", param, sizeof(param)) > 0)
-		limit = Util_ParseI64(param);
-
-	data = Notify_MemberList(ValueInt(objSession, "id"), page, limit, &count);
-	json = xrtJsonStringify(data, false, &size);
-	xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"code\":0,\"msg\":\"success\",\"count\":%lld,\"data\":%s}",
-		(long long)count, json ? json : "[]");
+	TableQuery query = {0};
+	query.fill = Notify_FillRow;
+	query.id = ValueInt(objSession, "id");
+	query.prepared = &notifyInbox;
+	query.maxLimit = INT64_MAX;
+	int64 count;
+	xvalue* data = Table_Read(objReq, &query, &count);
+	if (!data) {
+		XA_Reply(objResp, 500, "Inbox query failed", NULL, NULL);
+		return;
+	}
+	xvalue* result = ValueObject();
+	bool ok = result && ValueSetInt(result, "code", 0) && ValueSetText(result, "msg", "success")
+		&& ValueSetInt(result, "count", count);
+	if (ok) ok = ValueSetOwn(result, "data", data);
+	else xrtValueRelease(data);
+	size_t size = 0;
+	char* json = ok ? xrtJsonStringify(result, false, &size) : NULL;
+	if (json) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, size);
+	else XA_Reply(objResp, 500, "Inbox reply failed", NULL, NULL);
 	xrtFree(json);
-	xrtValueRelease(data);
+	xrtValueRelease(result);
 }
 
 void API_Notify_UnreadCount(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
