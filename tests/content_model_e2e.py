@@ -51,12 +51,34 @@ def main():
         for path in ('/plugin/' + xid, '/plugin/' + xid + '/detail?id=1', '/admin/view/plugin/' + xid):
             assert request(port, 'GET', path, cookie=cookie)[0] == 404, path
         assert request(port, 'GET', '/api/plugin/' + xid + '/list')[0] == 200
+        current = call('content/revisions?xid=' + xid + '&revision=2')
+        assert current['title'] == 'Library'
+        added = dict(spec, fields=spec['fields'] + [dict(name='stars',type='integer')])
+        preview = call('content/advisor', added)
+        assert preview['engine'] == 'native-core' and preview['columns'][0]['action'] == 'add', preview
+        assert call('content/save', added)['revision'] == 4
+        call('content/generate', dict(xid=xid, expectedRevision=4))
+        call('plugin/reload', dict(name=xid))
+        assert call('content/advisor', added)['columns'][0]['action'] == 'keep'
+        added['fields'][1]['type'] = 'text'
+        assert call('content/advisor', added)['columns'][0]['action'] == 'conflict'
+        restore = dict(spec=dict(xid=xid), expectedRevision=3, restoreRevision=2)
+        call('content/save', restore, False)
+        restore['expectedRevision'] = 4
+        assert call('content/save', restore)['revision'] == 5
+        restored = call('content/type?xid=' + xid)
+        assert restored['title'] == 'Library' and restored['appliedRevision'] == 4
         sql("CREATE TRIGGER reject_cleanup BEFORE DELETE ON content_model_pack BEGIN SELECT RAISE(ABORT,'fixture'); END")
         call('content/delete', {'xid': xid}, False)
         assert sql('SELECT status FROM content_model') == [('active',)]
         sql('DROP TRIGGER reject_cleanup')
         call('content/delete', {'xid': xid})
         assert not sql('SELECT * FROM content_model_pack')
+        assert call('content/revisions?deleted=1') == [dict(xid=xid,revision=5)]
+        call('content/save', dict(xid=xid,undeleteRevision=1),False)
+        assert call('content/save', dict(xid=xid,undeleteRevision=5))['currentRevision'] == 5
+        assert sql('SELECT pack_id FROM content_model_pack') == [('content.category',)]
+        print('PASS schema preview, historical restore, undelete and stale revision rejection')
     print('PASS model preflight, revision conflicts, busy commit rollback, deletion atomicity and retry')
 
 

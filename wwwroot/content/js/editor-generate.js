@@ -67,6 +67,8 @@ function runPreflightForSpec(spec) {
 		}
 		var data = ret && ret.data ? ret.data : {};
 		renderAdvisorItems(data, pluginXid);
+		contentState.preview = {spec:spec, result:data};
+		renderMigration(contentState.preview);
 		return {ok:data.status === 'ok', message:'', data:data};
 	});
 }

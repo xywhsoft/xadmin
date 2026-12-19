@@ -1,3 +1,4 @@
+#include "../modules/content_history.h"
 static void Content_SendData(XS_ResponseObject objResp, bool result, const char* message, xvalue* data)
 {
 	xvalue* ret = ValueObject();
@@ -75,6 +76,13 @@ void Request_Content_Save(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		PluginRoute_SendResult(objResp, false, "请求体不是有效的 JSON 对象");
 		return;
 	}
+	if (ValueHas(spec, "undeleteRevision")) {
+		data = Content_Undelete(ValueText(spec, "xid"), ValueInt(spec, "undeleteRevision"), &error);
+		xrtValueRelease(spec);
+		Content_SendData(objResp, data != NULL, data ? "模型已恢复" : error ? error : "修订无效或目标插件已占用", data);
+		xrtFree(error);
+		return;
+	}
 	xvalue* input = ValueHas(spec, "expectedRevision") ? ValueGet(spec, "spec") : spec;
 	const char* xid = ValueText(input, "xid");
 	if (!Content_RevisionMatches(xid, spec)) {
@@ -82,7 +90,21 @@ void Request_Content_Save(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		PluginRoute_SendResult(objResp, false, "模型修订已变化，请重新加载后再保存");
 		return;
 	}
+	xvalue* prior = NULL;
+	if (ValueHas(spec, "restoreRevision")) {
+		if (ValueHas(spec, "expectedRevision")) prior = Content_RevisionSpec(xid, ValueInt(spec, "restoreRevision"), false);
+		if (!prior) {
+			xrtValueRelease(spec);
+			PluginRoute_SendResult(objResp, false, "找不到指定修订");
+			return;
+		}
+		char* note = xrtFormat("恢复修订 %lld", (long long)ValueInt(spec, "restoreRevision"));
+		ValueSetText(prior, "note", note ? note : "恢复历史修订");
+		xrtFree(note);
+		input = prior;
+	}
 	data = Content_SaveModelSpec(input, &error);
+	xrtValueRelease(prior);
 	if (data) {
 		xvalue* model = Content_GetModelByXid(xid);
 		if (model) ValueSetInt(data, "appliedRevision", ValueInt(model, "appliedRevision"));
@@ -114,12 +136,24 @@ void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost,
 	int modelId = 0;
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
+	char deleted[8] = {0};
+	xsReqQueryValue(objReq, "deleted", deleted, sizeof(deleted));
+	if (!strcmp(deleted, "1")) {
+		xvalue* rows = Content_DeletedModels();
+		Content_SendData(objResp, rows != NULL, rows ? NULL : "读取已删除模型失败", rows);
+		return;
+	}
 	xsReqQueryValue(objReq, "xid", xid, sizeof(xid));
 	if (!Content_FindModelIdAndRevision(xid, &modelId, NULL)) {
 		PluginRoute_SendResult(objResp, false, "模型不存在");
 		return;
 	}
-	Content_SendData(objResp, true, NULL, Content_ListRevisions(modelId));
+	char version[32] = {0};
+	xsReqQueryValue(objReq, "revision", version, sizeof(version));
+	int64 requested = 0;
+	if (version[0] && !xrtIntParse(xrtStrView(version), 10, XNUMBER_PARSE_SPACE, &requested)) requested = 0;
+	xvalue* result = version[0] ? Content_RevisionSpec(xid, requested, false) : Content_ListRevisions(modelId);
+	Content_SendData(objResp, result != NULL, result ? NULL : "找不到指定修订", result);
 }
 
 void Request_Content_Generations(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -143,6 +177,7 @@ void Request_Content_Advisor(XS_ServerObject objServer, XS_HostObject objHost, X
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
 	spec = Content_ReadBodyJson(objReq);
 	advisor = Content_BuildAdvisor(spec);
+	Content_PreviewModel(spec, advisor);
 	xrtValueRelease(spec);
 	Content_SendData(objResp, true, NULL, advisor);
 }

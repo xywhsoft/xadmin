@@ -6,13 +6,13 @@ function setTab(tab) {
 		capabilities: '能力',
 		policies: '策略',
 		generate: '生成',
-		advanced: '高级'
+		history: '修订与迁移', advanced: '高级'
 	};
 	contentState.tab = tab;
 	Array.prototype.forEach.call(document.querySelectorAll('.tab-btn'), function(btn) {
 		btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
 	});
-	['overview','fields','pages','capabilities','policies','generate','advanced'].forEach(function(name) {
+	['overview','fields','pages','capabilities','policies','generate','history','advanced'].forEach(function(name) {
 		$('tab_' + name).classList.toggle('hidden', name !== tab);
 	});
 	$('side_overview').classList.toggle('hidden', tab !== 'overview');
@@ -23,6 +23,7 @@ function setTab(tab) {
 	$('side_title').innerText = tabTitles[tab] || tab;
 	if (tab === 'advanced' && $('advanced_spec').readOnly) resetSpec();
 	if (tab === 'generate') updateGeneratePanel();
+	if (tab === 'history') loadModelHistory();
 }
 
 function readPageControls() {
@@ -101,8 +102,9 @@ function updateGeneratePanel() {
 	var caps = spec.capabilities.map(function(item) { return item.key; });
 	readPageControls();
 	readPolicyControls();
+	if (contentState.preview) return renderMigration(contentState.preview);
 	$('generate_preflight').innerText = '生成前将检查 ' + contentState.fields.length + ' 个字段及已选择的页面、能力。';
-	$('generate_output').innerText = '插件：' + pluginXid + '\n文件：plugin.json, main.c, page/admin.html, page/public.html, static/css/admin.css, option/runtime.json, src/model.h, src/db.h。';
+	$('generate_output').innerText = '目标插件：' + pluginXid + '，请运行预检查看本次计划。';
 	$('generate_resources').innerText = '使用标准插件目录：page, template, option, static, src, inc, lib, data。';
 	$('generate_database').innerText = '业务记录写入插件私有数据库；xadmin 主库只保存模型、修订和生成历史。';
 	$('generate_capabilities').innerText = caps.length ? caps.join(', ') : '未选择能力。';

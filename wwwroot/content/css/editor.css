@@ -46,3 +46,9 @@ body { margin: 0; background: #f2f2f2; color: #1f2937; }
 #cap_form_host { min-height: 120px; }
 #cap_form_host.cap-form-disabled { opacity: .45; pointer-events: none; }
 .cap-form-empty { color: #98a2b3; padding: 24px 0; text-align: center; }
+
+.model-tools { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0; }
+#tab_history select { padding:5px; max-width:100%; }
+#tab_history pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:380px; overflow:auto; margin:12px 0; }
+#tab_history details { margin:16px 0; }
+#generate_database, #generate_output { white-space:pre-wrap; overflow-wrap:anywhere; }

@@ -38,6 +38,12 @@ const url = 'http://127.0.0.1:' + port;
         assert.equal(response.data.revision, 1);
         const saved = await (await ctx.request.get(url+'/admin/content/type?xid=site.blog')).json();
         assert.ok(JSON.parse(saved.data.specJson).fields.some(f => f.name === 'rating'));
+        await page.click('[data-tab=history]');
+        await page.waitForFunction(() => document.querySelector('#model_versions').value === '1');
+        await page.click('#model_compare');
+        await page.waitForFunction(() => document.querySelector('#model_prior').textContent.includes('rating'));
+        await page.click('[data-tab=generate]');
+        assert.match(await page.innerText('#generate_database'), /f_rating/);
         assert.deepEqual(errors, []);
         console.log('PASS Chrome preset switching, JSON roundtrip and revision-bound generation');
     } finally { await browser.close(); }

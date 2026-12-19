@@ -391,6 +391,7 @@ modules/auth.h
 modules/content.h
 modules/content_core_generator.h
 modules/content_generator.h
+modules/content_history.h
 modules/content_native_packs.h
 modules/database.h
 modules/define.h
@@ -648,6 +649,7 @@ wwwroot/content/js/editor-capability.js
 wwwroot/content/js/editor-display.js
 wwwroot/content/js/editor-fields.js
 wwwroot/content/js/editor-generate.js
+wwwroot/content/js/editor-history.js
 wwwroot/content/js/editor-main.js
 wwwroot/content/js/editor-state.js
 wwwroot/content/js/taxonomy-workbench.js
