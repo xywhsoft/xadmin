@@ -394,8 +394,7 @@ void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost,
 	int uploaderType, allowHotlink, accessType, accessLevel, priceType;
 	int64 price;
 	char* fullPath;
-	bytes fileData;
-	size_t fileSize = 0;
+	xfileinfo info;
 	const AttachmentMime* mimeInfo;
 	char header[512];
 
@@ -454,27 +453,31 @@ void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost,
 	}
 
 	fullPath = xrtPathJoin(AttachmentPath, path);
-	if (!fullPath || !xrtFileExists(fullPath)) {
-		xrtFree(fullPath);
+	const xfileoptions options = {.Flags = XFILE_READ, .Share = XFILE_SHARE_READ | XFILE_SHARE_DELETE};
+	xfile file = fullPath ? xrtFileOpen(fullPath, &options) : NULL;
+	bool missing = !file && (!fullPath || !xrtFileExists(fullPath));
+	xrtFree(fullPath);
+	if (missing) {
 		xsHttpReplyAuto(objResp, 404, HTTP_CT_JSON, "{\"error\":\"File not found\"}", 0);
 		goto done;
 	}
-	fileData = xrtFileReadAll(fullPath, &fileSize);
-	xrtFree(fullPath);
-	if (!fileData) {
-		xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"error\":\"Failed to read file\"}", 0);
-		goto done;
-	}
+	if (!file || !xrtFileStat(file, &info) || info.Type != XFILE_TYPE_FILE || info.Size > (size_t)-1)
+		goto read_failed;
 	mimeInfo = Attachment_GetMime(ext);
-	if (!mimeInfo || !mimeInfo->isInline) {
-		Attachment_UpdateDownloadCount(xid);
+	bool download = !mimeInfo || !mimeInfo->isInline;
+	if (download) {
 		snprintf(header, sizeof(header), "Content-Type: %s\r\nContent-Disposition: attachment; filename=\"%s\"\r\n",
 			mime ? mime : "application/octet-stream", filename ? filename : "file");
 	} else {
 		snprintf(header, sizeof(header), "Content-Type: %s\r\n", mime ? mime : "application/octet-stream");
 	}
-	xsHttpReplyAuto(objResp, 200, header, fileData, fileSize);
-	xrtFree(fileData);
+	if (XAdmin_QueueFile(objResp, file, (size_t)info.Size, header) != 0) goto read_failed;
+	if (download) Attachment_UpdateDownloadCount(xid);
+	goto done;
+
+read_failed:
+	if (file) xrtClose(file);
+	xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"error\":\"Failed to read file\"}", 0);
 
 done:
 	xrtFree(filename);

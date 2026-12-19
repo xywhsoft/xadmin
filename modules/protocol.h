@@ -146,16 +146,15 @@ XS_RequestResult RequestProc(XS_HttpReq* raw)
 	found = RouteHTTP_Match(lookup, &req);
 	if (found) {
 		route = *found; XAdmin_Dispatch(&req, &route, alias);
-		if (!req.replied && !req.deferred) xsHttpReplyAuto(&req, 500, HTTP_CT_TEXT, "handler did not produce a response", 0);
+		if (!req.replied && !req.deferred && !req.response_file) xsHttpReplyAuto(&req, 500, HTTP_CT_TEXT, "handler did not produce a response", 0);
 	}
 	bool handled = false;
 	if (!found) {
 		req.static_dispatch = true;
 		handled = StandalonePage_Dispatch(req.path, &req) || Plugin_TryServeStatic(req.path, &req);
-		req.static_dispatch = false;
 	}
 	xrtMutexUnlock(G_RequestLock);
-	XAdmin_FinishStaticFile(&req);
+	XAdmin_FinishFile(&req);
 	XAdmin_RequestHeadersRelease(&req);
 	xrtFree(req.body);
 	xrtFree(target);

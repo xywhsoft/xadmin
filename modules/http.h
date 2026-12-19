@@ -161,9 +161,10 @@ static int xsHttpReplyAuto(XS_ResponseObject req, int code, const char* headers,
 	xrtFree(copy);
 	return ok ? 0 : -1;
 }
-int XAdmin_ReplyStaticFile(XS_ResponseObject req, xfile file, size_t size, const char* headers)
+/* 分发期间完成授权和打开。成功时接管文件句柄并复制响应头，锁外读取。 */
+static int XAdmin_QueueFile(XS_ResponseObject req, xfile file, size_t size, const char* headers)
 {
-	if (!req || !req->static_dispatch || req->replied || req->response_file || !file || !headers) return -1;
+	if (!req || req->deferred || req->replied || req->response_file || !file || !headers) return -1;
 	char* copy = xrtStrDup(headers);
 	if (!copy) return -1;
 	req->response_file = file;
@@ -172,7 +173,12 @@ int XAdmin_ReplyStaticFile(XS_ResponseObject req, xfile file, size_t size, const
 	return 0;
 }
 
-static void XAdmin_FinishStaticFile(XAdminRequest* req)
+int XAdmin_ReplyStaticFile(XS_ResponseObject req, xfile file, size_t size, const char* headers)
+{
+	return req && req->static_dispatch ? XAdmin_QueueFile(req, file, size, headers) : -1;
+}
+
+static void XAdmin_FinishFile(XAdminRequest* req)
 {
 	if (!req->response_file) return;
 	size_t size = req->response_file_size, read = 0;
@@ -181,6 +187,7 @@ static void XAdmin_FinishStaticFile(XAdminRequest* req)
 	void* data = !stream && !head && size ? xrtMalloc(size) : NULL;
 	bool ok = stream || head || !size || (data && xrtReadFull(req->response_file, data, size, &read) && read == size);
 	if (ok) xsHttpReplyAuto(req, 200, req->response_file_headers, stream ? NULL : data ? data : "", size);
+	else if (!req->static_dispatch) xsHttpReplyAuto(req, 500, "Content-Type: application/json; charset=utf-8\r\n", "{\"error\":\"Failed to read file\"}", 0);
 	else xsHttpReplyAuto(req, 500, "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n", "Could not read static file", 0);
 	if (!req->delivery || !req->delivery->file) xrtClose(req->response_file);
 	xrtFree(data);

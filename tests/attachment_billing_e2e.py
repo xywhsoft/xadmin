@@ -213,6 +213,21 @@ def main():
         status, _, body = request(args.port, 'GET', '/attachment?xid=free', extra_headers=bearer)
         assert status == 200 and body == b'paid attachment fixture'
         assert balances() == paid
+        # Read from the authorized file handle, including when the saved size is stale.
+        payload = bytes(range(256)) * 8192
+        file = target / 'data/uploads/free.txt'
+        file.write_bytes(payload)
+        sql(main_db, "UPDATE attachment SET filename='free.zip',ext='zip',mime='application/zip' WHERE xid='free'")
+        url = '/attachment?xid=free'
+        assert request(args.port, 'GET', url)[0] == 401
+        status, headers, body = request(args.port, 'GET', url, extra_headers=bearer)
+        assert status == 200 and body == payload and int(headers['Content-Length']) == len(payload)
+        assert headers['Content-Disposition'] == 'attachment; filename="free.zip"'
+        file.unlink()
+        assert request(args.port, 'GET', url, extra_headers=bearer)[0] == 404
+        assert sql(main_db, "SELECT downloadCount FROM attachment WHERE xid='free'") == [(1,)]
+        assert balances() == paid
+        print('PASS large paid attachment, correct length, disposition, download count and missing file')
         asset('disabled')
         manage('disable', 'billing')
         member_balances(True, None)
