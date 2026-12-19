@@ -120,6 +120,22 @@ def main():
         assert send('groups', f'{group},2,2', mail=True) == {'created': 2, 'skipped': 1}
         assert sql('SELECT memberId,status FROM mail_task ORDER BY id') == [(mid, 'pending'), (9101, 'pending')]
 
+        def tasks(query):
+            status, _, raw = r(port, 'GET', '/admin/member/mail?' + query, cookie=ck)
+            page = json.loads(raw)
+            assert status == 200 and page['result'], page
+            return page['count'], [row['memberId'] for row in page['data']]
+
+        sql("UPDATE mail_task SET errorMessage=? WHERE memberId=9101", ("recipient's inbox full",))
+        assert tasks('search=one@') == (1, [mid])
+        assert tasks('search=%25queue%25') == (2, [9101, mid])
+        assert tasks('search=recipient%27s') == (1, [9101])
+        assert tasks('search=absent') == (0, [])
+        first = sql('SELECT id FROM mail_task WHERE memberId=?', (mid,))[0][0]
+        assert tasks(f'search=absent&taskId={first}') == (1, [mid])
+        assert tasks('limit=100&page=21474838') == (2, [])
+        assert tasks('limit=100&page=9223372036854775807') == (2, [])
+
         def counts():
             return sql('SELECT (SELECT count(*) FROM notify_message), (SELECT count(*) FROM notify_recipient), '
                        '(SELECT count(*) FROM mail_task)')

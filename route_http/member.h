@@ -125,7 +125,7 @@ static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)
 	if (*search && sqlite3_bind_text(total, 1, search, -1, SQLITE_STATIC) != SQLITE_OK) goto done;
 	if (sqlite3_step(total) != SQLITE_ROW) goto done;
 	count = sqlite3_column_int64(total, 0);
-	int64 limit, offset = Table_Offset(req, count, 10, &limit);
+	int64 limit, offset = Table_Offset(req, count, 10, 100, &limit);
 	if (offset >= 0) {
 		int pos = 1, rc;
 		if (*search && sqlite3_bind_text(stmt, pos++, search, -1, SQLITE_STATIC) != SQLITE_OK) goto done;

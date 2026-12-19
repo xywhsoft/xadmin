@@ -44,7 +44,7 @@ void API_BalanceLog(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 	}
 	
 	/* 流水接口不返回总数，以 SQLite 行数上限检查偏移，避免额外的 COUNT。 */
-	int64 limit, offset = Table_Offset(objReq, INT64_MAX, 20, &limit);
+	int64 limit, offset = Table_Offset(objReq, INT64_MAX, 20, 100, &limit);
 	xvalue* rows = Member_Transactions(ValueInt(objSession, "id"), offset, (int)limit);
 	XA_Reply(objResp, rows ? 200 : 503, rows ? "success" : "Balance provider unavailable", rows, NULL);
 	xrtValueRelease(rows);

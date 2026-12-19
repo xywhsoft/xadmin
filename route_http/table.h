@@ -10,6 +10,7 @@ typedef struct TableQuery {
 	DBPage* prepared;
 	const char* message;
 	bool (*extra)(xvalue*);
+	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
 } TableQuery;
 
 static void Table_Error(XS_ResponseObject resp)
@@ -68,7 +69,7 @@ failed:
 }
 
 /* 先判断页码范围再乘，超出范围返回 -1，避免偏移溢出。 */
-static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, int64* pageSize)
+static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, int64 maxLimit, int64* pageSize)
 {
 	char pageText[24] = {0}, limitText[24] = {0};
 	xsReqQueryValue(req, "page", pageText, sizeof(pageText));
@@ -76,7 +77,8 @@ static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, i
 	int64 page = Util_ParseI64(pageText), limit = Util_ParseI64(limitText);
 	if (page < 1) page = 1;
 	if (limit < 1) limit = defaultLimit > 0 ? defaultLimit : 20;
-	if (limit > 100) limit = 100;
+	if (maxLimit <= 0) maxLimit = 100;
+	if (limit > maxLimit) limit = maxLimit;
 	*pageSize = limit;
 	return count && page - 1 <= (count - 1) / limit ? (page - 1) * limit : -1;
 }
@@ -89,7 +91,7 @@ static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const Table
 	sqlite3_stmt* stmt = NULL;
 	if (!data || !total || sqlite3_step(total) != SQLITE_ROW) goto failed;
 	int64 count = sqlite3_column_int64(total, 0);
-	int64 limit, offset = Table_Offset(req, count, query->defaultLimit, &limit);
+	int64 limit, offset = Table_Offset(req, count, query->defaultLimit, query->maxLimit, &limit);
 	if (offset >= 0) {
 		stmt = Table_Prepare(query, limit, offset);
 		if (!stmt) goto failed;

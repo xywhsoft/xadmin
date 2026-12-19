@@ -541,66 +541,6 @@ static int32 Mail_ThreadProc(ptr param)
 
 /* ---- 路由支撑（CRUD） ---- */
 
-static xvalue* Mail_AdminList(int64 page, int64 limit, const char* search, int64 taskId, int64* outCount)
-{
-	sqlite3_stmt* stmt = NULL, * stmtCount = NULL;
-	int64 offset;
-	xvalue* data = ValueArray();
-	int64 count = 0;
-	int base = 1;
-	char tail[256] = {0};
-
-	if (outCount) *outCount = 0;
-	if (page <= 0) page = 1;
-	if (limit <= 0) limit = 20;
-	offset = (page - 1) * limit;
-
-	if (taskId > 0) {
-		snprintf(tail, sizeof(tail), " AND id = %lld", (long long)taskId);
-	} else if (search && search[0]) {
-		snprintf(tail, sizeof(tail), " AND (toEmail LIKE '%%%s%%' OR subject LIKE '%%%s%%' OR errorMessage LIKE '%%%s%%')",
-			search, search, search);
-	}
-	{
-		char sql[1024];
-		snprintf(sql, sizeof(sql),
-			"SELECT id, memberId, toEmail, subject, status, retryCount, maxRetryCount, createTime, sendTime, errorMessage "
-			"FROM mail_task WHERE 1=1%s ORDER BY id DESC LIMIT ? OFFSET ?", tail);
-		if (sqlite3_prepare_v3(G_DB, sql, -1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int(stmt, base++, (int)limit);
-			sqlite3_bind_int(stmt, base++, (int)offset);
-			while (sqlite3_step(stmt) == SQLITE_ROW) {
-				xvalue* row = ValueObject();
-				ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-				ValueSetInt(row, "memberId", sqlite3_column_int64(stmt, 1));
-				ValueSetText(row, "toEmail", (const char*)sqlite3_column_text(stmt, 2));
-				ValueSetText(row, "subject", (const char*)sqlite3_column_text(stmt, 3));
-				ValueSetText(row, "status", (const char*)sqlite3_column_text(stmt, 4));
-				ValueSetInt(row, "retryCount", sqlite3_column_int64(stmt, 5));
-				ValueSetInt(row, "maxRetryCount", sqlite3_column_int64(stmt, 6));
-				ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
-				{
-					int64 sendTime = sqlite3_column_int64(stmt, 8);
-					if (sendTime > 0)
-						ValueSetOwnedText(row, "sendTime", TimeText(sendTime, TIME_TEXT_DATETIME));
-					else
-						ValueSetText(row, "sendTime", "-");
-				}
-				ValueSetText(row, "errorMessage", (const char*)sqlite3_column_text(stmt, 9));
-				ValueArrayOwn(data, row);
-			}
-			sqlite3_finalize(stmt);
-		}
-		snprintf(sql, sizeof(sql), "SELECT COUNT(*) FROM mail_task WHERE 1=1%s", tail);
-		if (sqlite3_prepare_v3(G_DB, sql, -1, 0, &stmtCount, NULL) == SQLITE_OK) {
-			if (sqlite3_step(stmtCount) == SQLITE_ROW) count = sqlite3_column_int64(stmtCount, 0);
-			sqlite3_finalize(stmtCount);
-		}
-	}
-	if (outCount) *outCount = count;
-	return data;
-}
-
 static xvalue* Mail_QueueStatus(void)
 {
 	xvalue* status = ValueObject();

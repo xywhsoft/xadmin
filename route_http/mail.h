@@ -3,28 +3,41 @@
 
 #if XADMIN_WITH_SMTP
 
+static void Mail_FillTask(xvalue* row, sqlite3_stmt* stmt)
+{
+	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
+	ValueSetInt(row, "memberId", sqlite3_column_int64(stmt, 1));
+	ValueSetText(row, "toEmail", (str)sqlite3_column_text(stmt, 2));
+	ValueSetText(row, "subject", (str)sqlite3_column_text(stmt, 3));
+	ValueSetText(row, "status", (str)sqlite3_column_text(stmt, 4));
+	ValueSetInt(row, "retryCount", sqlite3_column_int64(stmt, 5));
+	ValueSetInt(row, "maxRetryCount", sqlite3_column_int64(stmt, 6));
+	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
+	int64 sent = sqlite3_column_int64(stmt, 8);
+	if (sent > 0) ValueSetOwnedText(row, "sendTime", TimeText(sent, TIME_TEXT_DATETIME));
+	else ValueSetText(row, "sendTime", "-");
+	ValueSetText(row, "errorMessage", (str)sqlite3_column_text(stmt, 9));
+}
+
 // 邮件任务管理接口（GET 列表 / POST 创建发送任务）
 void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer; (void)objHost;
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
-		char param[128];
-		int64 page = 1, limit = 20, count = 0, taskId = 0;
-		const char* search = NULL;
-		xvalue* data;
-
-		if (xsReqQueryValue(objReq, "page", param, sizeof(param)) > 0)
-			page = Util_ParseI64(param);
-		if (xsReqQueryValue(objReq, "limit", param, sizeof(param)) > 0)
-			limit = Util_ParseI64(param);
-		if (xsReqQueryValue(objReq, "search", param, sizeof(param)) > 0)
-			search = param;
-		if (xsReqQueryValue(objReq, "taskId", param, sizeof(param)) > 0)
-			taskId = Util_ParseI64(param);
-
-		data = Mail_AdminList(page, limit, search, taskId, &count);
-		Table_Reply(objResp, data, count);
+		char param[128], pattern[sizeof(param) + 2] = {0};
+		xsReqQueryValue(objReq, "taskId", param, sizeof(param));
+		int64 taskId = Util_ParseI64(param);
+		if (taskId <= 0 && xsReqQueryValue(objReq, "search", param, sizeof(param)) > 0)
+			snprintf(pattern, sizeof(pattern), "%%%s%%", param);
+		TableQuery query = {
+			"id,memberId,toEmail,subject,status,retryCount,maxRetryCount,createTime,sendTime,errorMessage",
+			taskId > 0 ? "mail_task WHERE id=?1" :
+				*pattern ? "mail_task WHERE toEmail LIKE ?1 OR subject LIKE ?1 OR errorMessage LIKE ?1" : "mail_task",
+			"id DESC", Mail_FillTask, taskId, {pattern}
+		};
+		query.maxLimit = INT32_MAX;
+		Table_Page(objReq, objResp, &query);
 		return;
 	}
 
