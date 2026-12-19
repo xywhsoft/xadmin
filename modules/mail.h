@@ -644,53 +644,35 @@ cleanup:
 static bool Mail_RetryTask(int64 taskId, str* outMessage)
 {
 	sqlite3_stmt* stmt = NULL;
-	char status[24] = {0};
-
-	if (outMessage) *outMessage = NULL;
-	if (taskId <= 0) {
-		if (outMessage) *outMessage = xrtStrDup("邮件任务 ID 无效");
-		return false;
-	}
-	if (sqlite3_prepare_v3(G_DB, "SELECT status FROM mail_task WHERE id = ? LIMIT 1",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, taskId);
-		if (sqlite3_step(stmt) == SQLITE_ROW) {
-			const char* s = (const char*)sqlite3_column_text(stmt, 0);
-			if (s) snprintf(status, sizeof(status), "%s", s);
-		}
-		sqlite3_finalize(stmt);
-	}
-	if (!status[0]) {
-		if (outMessage) *outMessage = xrtStrDup("邮件任务不存在");
-		return false;
-	}
-	if (strcmp(status, "sending") == 0) {
-		if (outMessage) *outMessage = xrtStrDup("邮件任务正在发送中，暂时不能重试");
-		return false;
-	}
-	if (strcmp(status, "fail") != 0 && strcmp(status, "pending") != 0) {
-		if (outMessage) *outMessage = xrtStrDup("仅失败任务支持手动重试");
-		return false;
-	}
-	if (sqlite3_prepare_v3(G_DB,
-		"UPDATE mail_task SET status = 'pending', nextRetryAt = 0, updateTime = ?, errorMessage = '' WHERE id = ?",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		if (outMessage) *outMessage = xrtStrDup(sqlite3_errmsg(G_DB));
-		return false;
-	}
-	sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
-	sqlite3_bind_int64(stmt, 2, taskId);
-	{
-		bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(G_DB) > 0;
+	const char* message = "邮件任务重试失败";
+	bool ok = false;
+	if (taskId <= 0) message = "邮件任务 ID 无效";
+	else {
+		/* 领取任务使用独立连接，重试条件必须和写入在同一条语句里判断。 */
+		ok = sqlite3_prepare_v2(G_DB,
+			"UPDATE mail_task SET status='pending',nextRetryAt=0,updateTime=?,errorMessage='' "
+			"WHERE id=? AND status IN ('fail','pending')", -1, &stmt, NULL) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs()) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 2, taskId) == SQLITE_OK && DB_Write(stmt, true);
 		sqlite3_finalize(stmt);
 		if (ok) {
-			if (outMessage) *outMessage = xrtStrDup("邮件任务已重新加入待发送队列");
+			message = "邮件任务已重新加入待发送队列";
 			Mail_RequestRun();
-			return true;
+		} else if (sqlite3_prepare_v2(G_DB, "SELECT status FROM mail_task WHERE id=?", -1, &stmt, NULL) == SQLITE_OK) {
+			sqlite3_bind_int64(stmt, 1, taskId);
+			int rc = sqlite3_step(stmt);
+			if (rc == SQLITE_DONE) message = "邮件任务不存在";
+			if (rc == SQLITE_ROW) {
+				const char* status = Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 0));
+				if (!*status) message = "邮件任务不存在";
+				else if (!strcmp(status, "sending")) message = "邮件任务正在发送中，暂时不能重试";
+				else if (strcmp(status, "fail") && strcmp(status, "pending")) message = "仅失败任务支持手动重试";
+			}
+			sqlite3_finalize(stmt);
 		}
-		if (outMessage) *outMessage = xrtStrDup("邮件任务重试失败");
-		return false;
 	}
+	if (outMessage) *outMessage = xrtStrDup(message);
+	return ok;
 }
 
 static bool Mail_DeleteTask(int64 taskId, str* outMessage)

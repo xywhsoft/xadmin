@@ -2,6 +2,8 @@
 """notify 家族功能探针：管理员发送 → 会员列表/未读/详情/已读/删除 + 管理列表。"""
 import json
 import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from mainline_recovery_e2e import server, spare_port
 import smoke
@@ -10,7 +12,7 @@ import smoke
 def main():
     port = spare_port()
     target = smoke.fixture(port)
-    # Only exercise queue creation. Never start the SMTP worker in this site.
+    # Only exercise local queue operations. Never start the SMTP worker in this site.
     mail = target / 'modules/mail.h'
     worker = 'G_MailThread = xrtThreadCreate(Mail_ThreadProc, NULL, 0);'
     source = mail.read_text(encoding='utf-8')
@@ -154,6 +156,26 @@ def main():
         assert tasks(f'search=absent&taskId={first}') == (1, [mid])
         assert tasks('limit=100&page=21474838') == (2, [])
         assert tasks('limit=100&page=9223372036854775807') == (2, [])
+
+        def mail_action(action, task=first):
+            status, _, raw = r(port, 'POST', '/admin/member/mail/' + action, {'id': task}, cookie=ck)
+            assert status == 200, raw
+            return json.loads(raw)['result']
+
+        # Hold the worker's uncommitted claim while a retry arrives on the HTTP connection.
+        with closing(sqlite3.connect(target / 'data/db/main.db')) as worker_db, ThreadPoolExecutor(1) as pool:
+            for state in ('sending', 'success'):
+                sql("UPDATE mail_task SET status='pending' WHERE id=?", (first,))
+                worker_db.execute("UPDATE mail_task SET status=? WHERE id=?", (state, first))
+                retry = pool.submit(mail_action, 'retry')
+                time.sleep(0.2)
+                worker_db.commit()
+                assert not retry.result()
+                assert sql('SELECT status FROM mail_task WHERE id=?', (first,)) == [(state,)]
+        sql("UPDATE mail_task SET status='fail',nextRetryAt=99,errorMessage='fail' WHERE id=?", (first,))
+        assert mail_action('retry') and mail_action('retry')
+        assert sql('SELECT status,nextRetryAt,errorMessage FROM mail_task WHERE id=?', (first,)) == [('pending', 0, '')]
+        assert not mail_action('retry', 999999)
 
         def update(name, payload, expected=(200, 0)):
             status, _, raw = r(port, 'POST', '/api/v1/notify/' + name, payload, extra_headers=bearer)
