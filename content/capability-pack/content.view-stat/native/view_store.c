@@ -53,6 +53,8 @@ bool View_FoldDays(int* processed)
 
 bool View_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 {
+	/* The compatibility schema can recreate this index. Both daily lists use idx_view_daily_order. */
+	if (!Pack_Exec(db, "DROP INDEX IF EXISTS idx_view_daily_date")) return false;
 	Views.db = db;
 	for (size_t i = 0; i < VIEW_STMT_COUNT; i++) {
 		Views.stmt[i] = XP_SQL(db, ViewSql[i]);

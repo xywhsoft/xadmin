@@ -89,6 +89,9 @@ def main():
             api('POST', '/admin/plugin/reload', {'name': xid})
             assert listed('like/list', article, moderator)[0]['id'] == previous
             assert len(listed('view/log/list', article, moderator)) == 2
+            with closing(sqlite3.connect(database)) as db:
+                assert not db.execute('PRAGMA index_info(idx_view_daily_date)').fetchall()
+                assert db.execute('PRAGMA index_info(idx_view_daily_order)').fetchall()
             assert request(port, 'GET', admin + '/list', cookie=moderator)[0] == 403
 
             detail = api('GET', public + f'/detail?id={article}', who=None)['data']
@@ -196,6 +199,8 @@ def main():
             build('native-core')
             api('POST', '/admin/plugin/reload', {'name': xid})
             assert not record(second, 'visitor_during_compat')['unique']
+            with closing(sqlite3.connect(database)) as db:
+                assert not db.execute('PRAGMA index_info(idx_view_daily_date)').fetchall()
             assert stats(second, 'view')['viewCount'] == 3
             assert all('-' in row['statDate'] for row in listed('view/daily/list', second))
 
