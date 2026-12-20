@@ -16,6 +16,28 @@ def main():
     path = site / 'data/options' / 'plugin' / (xid + '.json')
     assert not path.exists()
 
+    # Hold an isolated callback in the disposable plugin until the test releases it.
+    hold, entered = site / 'hold', site / 'entered'
+    source = site / 'plugin' / xid / 'main.c'
+    poll = f"""static void HelloSdk_Poll(int64 now)
+{{
+    if (!xrtFileExists("{hold.as_posix()}")) return;
+    xrtFileWriteAtomic("{entered.as_posix()}", (xbytesview){{(cbytes)"1", 1}});
+    for (int i = 0; i < 800 && xrtFileExists("{hold.as_posix()}"); i++) xrtSleep(10);
+    xrtFileDelete("{entered.as_posix()}");
+}}
+"""
+    code = source.read_text(encoding='utf-8').replace('static int HelloSdk_OnStart(', poll + 'static int HelloSdk_OnStart(')
+    source.write_text(code.replace('G_Handle = handle;', 'G_Handle = handle;\n'
+                                   '    if (XAdmin_RegisterIsolatedPeriodicTask(handle, 1, HelloSdk_Poll)) return -1;'),
+                      encoding='utf-8')
+
+    def wait_for(check, message):
+        deadline = time.monotonic() + 5
+        while not check():
+            assert time.monotonic() < deadline, message
+            time.sleep(.025)
+
     def login():
         status, headers, body = request(port, 'POST', '/admin/login',
                                        {'username': USER, 'password': client_hash(USER, PASSWORD)})
@@ -50,7 +72,23 @@ def main():
             status, _, raw = request(port, 'POST', uri, data, cookie)
             assert status == 200 and json.loads(raw)['result'] is success, (status, raw)
 
+        def check_dispatch(name):
+            hold.touch()
+            try:
+                wait_for(entered.exists, 'periodic callback did not start')
+                submit('/admin/plugin/disable', {'name': xid}, False)
+                submit('/admin/sched/task/save', {'name': name, 'enabled': True, 'scheduleType': 'once',
+                       'onceAt': time.time_ns() // 1000 + 250000, 'execType': 'shell',
+                       'shellType': 'cmd', 'codeText': '@echo ok'})
+                wait_for(lambda: sql('SELECT status FROM sched_run_log WHERE taskName=?', (name,)) == [('success',)],
+                         'isolated callback stalled the scheduler')
+                assert entered.exists(), 'callback timed out before the task ran'
+            finally:
+                hold.unlink()
+            wait_for(lambda: not entered.exists(), 'callback did not finish')
+
         submit('/admin/plugin/enable', {'name': xid})
+        check_dispatch('runtime-registration')
         label = 'release config test'
         submit('/admin/plugin/settings', {'name': xid, 'config': {'welcomeMessage': label}})
         assert json.loads(path.read_bytes())['welcomeMessage'] == label
@@ -80,9 +118,10 @@ def main():
             assert sql(f'SELECT count(*) FROM {table} WHERE plugin_xid=? AND isDelete=0', (xid,)) == [(1,)], table
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND generation=? AND status='active'", (xid, old))
         cookie = login()
+        check_dispatch('startup-registration')
         assert request(port, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)[0] == 200
         assert json.loads(request(port, 'GET', '/api/plugin/hello-sdk/ping')[2])['message'] == label
-    print('PASS catalog path rebinding, settings persistence and live plugin ownership after XS host reload')
+    print('PASS isolated periodic dispatch, catalog path rebinding, settings persistence and live plugin ownership after XS host reload')
 
 
 if __name__ == '__main__':

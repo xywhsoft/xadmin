@@ -806,7 +806,6 @@ static void Sched_FreeWorkerContext(SchedWorkerContext* ctx)
 }
 
 static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool allowDisabled, bool due, str* outMessage);
-static void Plugin_RunPeriodicTasks(int64 now);
 void Sched_NotifyChanged(void);
 
 /* 工作线程已有执行配置。只读完成时可能变化的状态，旧配置不能改写新计划。 */
@@ -1122,7 +1121,7 @@ static int32 Sched_ThreadProc(ptr param)
 {
 	sqlite3* db = Sched_OpenStandaloneDB();
 	sqlite3_stmt* due = NULL;
-	int64 pluginTick = 0, skipped = 0;
+	int64 retryAt = 0, skipped = 0;
 	(void)param;
 
 	if (!db) return 1;
@@ -1135,12 +1134,11 @@ static int32 Sched_ThreadProc(ptr param)
 		xrtMutexUnlock(G_SchedLock);
 
 		now = XAdmin_UnixNowUs();
-		if (now >= pluginTick) {
+		if (cutoff && now >= retryAt) {
 			/* 恢复失败时仍可处理启动后到期的任务，重试时不移动启动时间。 */
-			if (cutoff && Sched_ApplyMisfirePolicies(db, cutoff)) cutoff = 0;
-			else if (cutoff && !pluginTick) printf("[sched][error] overdue tasks deferred until recovery succeeds\n");
-			Plugin_RunPeriodicTasks(now);
-			pluginTick = now + 1000000;
+			if (Sched_ApplyMisfirePolicies(db, cutoff)) cutoff = 0;
+			else if (!retryAt) printf("[sched][error] overdue tasks deferred until recovery succeeds\n");
+			retryAt = now + 1000000;
 		}
 		/* 领取失败的行仍在队首。本轮先让后续到期任务运行，扫完后重试。 */
 		int64 id = Sched_FetchDueTaskId(db, &due, now, cutoff, skipped);

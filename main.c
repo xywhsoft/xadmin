@@ -196,6 +196,7 @@ static bool XAdmin_BusinessStart(XS_HostInfo* host)
 	PluginHost_ContextInit(host);
 	if (!PluginHost_Init()) return false;
 	Auth_SyncURIS(); MemberAuth_ReloadCache();
+	if (!Plugin_StartPeriodic()) return false;
 	G_Ready = true;
 #if XADMIN_WITH_SMTP
 	Mail_Start();
@@ -259,10 +260,10 @@ void ServiceUnit(XS_HostInfo* host)
 {
 	(void)host;
 	G_Ready = false;
+	if (G_StartupPhase >= XA_START_PLUGINS) Plugin_StopPeriodic();
 #if XADMIN_WITH_SMTP
 	if (G_StartupPhase >= XA_START_MAIL) Mail_Unit();
 #endif
-	/* The scheduler can call plugins/logging, so join it before freeing those modules. */
 	if (G_StartupPhase >= XA_START_STANDALONE) Sched_Unit();
 	if (G_StartupPhase >= XA_START_PLUGINS) PluginHost_Unit();
 	if (G_StartupPhase >= XA_START_FORM) { Form_Unit(); Option_Unit(); }

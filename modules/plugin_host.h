@@ -90,6 +90,8 @@ typedef struct PluginInstance {
 
 static XAdminHostContext G_PluginHostContextTemplate; /* 宿主公共段，业务启动时填充一次 */
 static xcond* G_PluginPeriodicIdle;
+static xthread* G_PluginPeriodicThread;
+static bool G_PluginPeriodicStop;
 
 static PluginInstance G_Plugins[PLUGIN_MAX];
 static size_t G_PluginCount;
@@ -1557,6 +1559,23 @@ int XAdmin_EmitEvent(XAdminPluginHandle plugin_handle, const char* event_name, v
 	return 0;
 }
 
+static int32 Plugin_PeriodicProc(ptr param);
+
+/* 启动时统一检查，运行中首次注册时再按需创建。每个宿主代际最多一个线程。 */
+static bool Plugin_StartPeriodic(void)
+{
+	if (G_PluginPeriodicThread) {
+		xrtCondBroadcast(G_PluginPeriodicIdle);
+		return true;
+	}
+	for (size_t i = 0; i < G_PluginCount; ++i) {
+		if (!G_Plugins[i].periodicCount) continue;
+		G_PluginPeriodicThread = xrtThreadCreate(Plugin_PeriodicProc, NULL, 0);
+		return G_PluginPeriodicThread != NULL;
+	}
+	return true;
+}
+
 static int Plugin_RegisterPeriodic(XAdminPluginHandle handle, uint32 seconds, XAdminPeriodicTaskProc proc, bool isolated)
 {
 	PluginInstance* inst = Plugin_Caller();
@@ -1566,6 +1585,7 @@ static int Plugin_RegisterPeriodic(XAdminPluginHandle handle, uint32 seconds, XA
 	int64 interval = (int64)seconds * 1000000;
 	if (isolated && !inst->periodicGate && !(inst->periodicGate = xrtMutexCreate())) return -1;
 	inst->periodic[inst->periodicCount++] = (PluginPeriodicTask){proc, interval, XAdmin_UnixNowUs() + interval, isolated};
+	if (G_Ready && !Plugin_StartPeriodic()) { inst->periodicCount--; return -1; }
 	return 0;
 }
 
@@ -1579,11 +1599,13 @@ int XAdmin_RegisterIsolatedPeriodicTask(XAdminPluginHandle handle, uint32 second
 	return Plugin_RegisterPeriodic(handle, seconds, proc, true);
 }
 
-static void Plugin_RunPeriodicTasks(int64 now)
+static bool Plugin_RunPeriodicTasks(int64 now)
 {
-	xrtMutexLock(G_RequestLock);
+	bool active = false;
 	for (size_t i = 0; i < G_PluginCount; i++) {
 		PluginInstance* inst = &G_Plugins[i];
+		if (!inst->periodicCount) continue;
+		active = true;
 		if (!inst->started || inst->stopping || inst->periodicPaused) continue;
 		for (size_t j = 0; j < inst->periodicCount; j++) {
 			PluginPeriodicTask* task = &inst->periodic[j];
@@ -1596,10 +1618,40 @@ static void Plugin_RunPeriodicTasks(int64 now)
 			if (task->isolated) xrtMutexLock(G_RequestLock);
 			if (inst->periodicGate) Plugin_UnlockPeriodicGate(inst);
 			else inst->activeIo--;
+			if (G_PluginPeriodicStop) return false;
+			now = XAdmin_UnixNowUs();
 			if (inst->periodicPaused) break;
 		}
 	}
+	return active;
+}
+
+static int32 Plugin_PeriodicProc(ptr param)
+{
+	(void)param;
+	xrtMutexLock(G_RequestLock);
+	while (!G_PluginPeriodicStop) {
+		XAdminDeadline tick = XAdmin_DeadlineAfterMs(1000);
+		bool active = Plugin_RunPeriodicTasks(XAdmin_UnixNowUs());
+		if (G_PluginPeriodicStop) break;
+		int64 remaining = XAdmin_DeadlineRemainingMs(tick);
+		if (active) xrtCondWaitFor(G_PluginPeriodicIdle, G_RequestLock, remaining > 0 ? remaining : 1);
+		else xrtCondWait(G_PluginPeriodicIdle, G_RequestLock);
+	}
 	xrtMutexUnlock(G_RequestLock);
+	return 0;
+}
+
+static void Plugin_StopPeriodic(void)
+{
+	if (!G_PluginPeriodicThread) return;
+	xrtMutexLock(G_RequestLock);
+	G_PluginPeriodicStop = true;
+	xrtCondBroadcast(G_PluginPeriodicIdle);
+	xrtMutexUnlock(G_RequestLock);
+	xrtThreadWait(G_PluginPeriodicThread);
+	xrtThreadDestroy(G_PluginPeriodicThread);
+	G_PluginPeriodicThread = NULL;
 }
 
 int XAdmin_RegisterHook(XAdminPluginHandle plugin_handle, const XAdminHookDecl* decl, XAdminHookToken* token)
@@ -2847,6 +2899,7 @@ static bool PluginHost_Init(void)
 {
 	char* sPluginRoot;
 	printf("        PluginHost_Init \n");
+	G_PluginPeriodicStop = false;
 	G_PluginPeriodicIdle = xrtCondCreate();
 	memset(G_PluginEvents, 0, sizeof(G_PluginEvents));
 	memset(G_PluginHooks, 0, sizeof(G_PluginHooks));
