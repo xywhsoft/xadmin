@@ -16,7 +16,8 @@ def main():
     db_path = site / 'data/db/plugin' / xid / 'plugin.db'
     admin, public = f'/admin/api/plugin/{xid}', f'/api/plugin/{xid}'
     model = {'xid': xid, 'title': 'Taxonomy upgrade',
-             'fields': [{'name': 'title', 'type': 'text'}, {'name': 'score', 'type': 'integer', 'filterable': True}],
+             'fields': [{'name': 'title', 'type': 'text'}, {'name': 'score', 'type': 'integer', 'filterable': True, 'sortable': True},
+                        {'name': 'kind', 'type': 'text', 'sortable': True}],
              'capabilities': [{'key': 'content.tag', 'config': {'maxTags': 3, 'maxDetailTags': 1}},
                               {'key': 'content.topic', 'config': {'mode': 'single', 'maxBindContents': 5}},
                               {'key': 'content.category'}, {'key': 'content.access'}, {'key': 'content.audit-log'},
@@ -44,7 +45,8 @@ def main():
                 return api('POST', admin + f'/{kind}/save', {'title' if kind == 'topic' else 'name': label, 'slug': label, 'status': status})['id']
 
             def article(title, category, score=3):
-                return api('POST', admin + '/save', {'categoryId': category, 'data': {'title': title, 'score': score}})['id']
+                data = {'title': title, 'score': score, 'kind': 'Z' if title == 'Visible' else 'a'}
+                return api('POST', admin + '/save', {'categoryId': category, 'data': data})['id']
 
             def tag(id_, tags, **kwargs):
                 return api('POST', admin + '/tag/bind', {'contentId': id_, 'tagIds': tags, **kwargs})
@@ -74,6 +76,11 @@ def main():
             assert selected['count'] == 1 and selected['data'][0]['id'] == second
             ordered = api('GET', public + '/list?sortBy=title&sortDir=asc', who=None)
             assert [row['id'] for row in ordered['data']] == [second, visible]
+            # SQL scans private, second, visible. The old exchange sort puts second before private on this tie.
+            for page_no, expected in enumerate([visible, second, private], 1):
+                ranked = api('GET', admin + f'/list?sortBy=kind&limit=1&page={page_no}')
+                assert ranked['count'] == 3 and [row['id'] for row in ranked['data']] == [expected]
+            assert api('GET', public + '/list?sortBy=score&limit=1', who=None)['data'][0]['id'] == second
             assert not api('GET', public + '/list?page=1073741825&limit=4', who=None)['data']
             old_link_ids = {row['id'] for row in links('tag')}
             with closing(sqlite3.connect(db_path)) as db, db:

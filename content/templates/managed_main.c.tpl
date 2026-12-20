@@ -3825,108 +3825,57 @@ bool Managed_ObjectMatchesFilterValue(xvalue* objValue, const char* sFilterValue
 	}
 }
 
-int64 Managed_GetSystemSortInt(xvalue* tblItem, const char* sSortField)
+typedef struct {
+	xvalue* item;
+	str text;
+	int64 number;
+	bool numeric;
+} ManagedSortRow;
+
+static const char* Managed_SortText(ManagedSortRow* row, xvalue* field)
 {
-	if ( strcmp(sSortField, "id") == 0 ) return ValueInt(tblItem, "id");
-	if ( strcmp(sSortField, "status") == 0 ) return ValueInt(tblItem, "status");
-	if ( strcmp(sSortField, "createTime") == 0 ) return ValueInt(tblItem, "createTime");
-	if ( strcmp(sSortField, "updateTime") == 0 ) return ValueInt(tblItem, "updateTime");
-	if ( strcmp(sSortField, "publishedAt") == 0 ) return ValueInt(tblItem, "publishedAt");
-	return 0;
+	if (field && !row->text) {
+		row->text = Managed_BuildListFieldSummary(field, ValueGet(row->item, "data"));
+		if (!row->text) row->text = xrtStrDup("");
+	}
+	return row->text;
 }
 
-const char* Managed_GetSystemSortText(xvalue* tblItem, const char* sSortField)
+/* The old exchange sort compared (i,j) in increasing i, then j. Visiting
+ * j first only reorders disjoint comparisons, preserving even the old tie
+ * order. Positions beyond the requested page cannot affect its prefix. */
+static bool Managed_KeepSorted(xarray* rows, size_t limit, xvalue* item, xvalue* field, const char* name, bool asc)
 {
-	if ( strcmp(sSortField, "title") == 0 ) return ValueText(tblItem, "title");
-	if ( strcmp(sSortField, "slug") == 0 ) return ValueText(tblItem, "slug");
-	if ( strcmp(sSortField, "summary") == 0 ) return ValueText(tblItem, "summary");
-	return "";
-}
-
-int Managed_CompareItemsBySortField(xvalue* tblLeft, xvalue* tblRight, xvalue* tblSpec, const char* sSortField)
-{
-	xvalue* tblField;
-
-	if ( Managed_IsBlank(sSortField) ) {
-		return Managed_CompareInt64(
-			ValueInt(tblLeft, "updateTime"),
-			ValueInt(tblRight, "updateTime"));
-	}
-	if ( strcmp(sSortField, "id") == 0
-		|| strcmp(sSortField, "status") == 0
-		|| strcmp(sSortField, "createTime") == 0
-		|| strcmp(sSortField, "updateTime") == 0
-		|| strcmp(sSortField, "publishedAt") == 0 ) {
-		return Managed_CompareInt64(
-			Managed_GetSystemSortInt(tblLeft, sSortField),
-			Managed_GetSystemSortInt(tblRight, sSortField));
-	}
-	if ( strcmp(sSortField, "title") == 0
-		|| strcmp(sSortField, "slug") == 0
-		|| strcmp(sSortField, "summary") == 0 ) {
-		return Managed_CompareTextIgnoreCase(
-			Managed_GetSystemSortText(tblLeft, sSortField),
-			Managed_GetSystemSortText(tblRight, sSortField));
-	}
-
-	tblField = Managed_FindFieldByName(tblSpec, sSortField);
-	if ( Managed_FieldIsSortable(tblField) ) {
-		xvalue* tblLeftData = ValueGet(tblLeft, "data");
-		xvalue* tblRightData = ValueGet(tblRight, "data");
-		xvalue* objLeft = tblLeftData ? ValueGet(tblLeftData, sSortField) : NULL;
-		xvalue* objRight = tblRightData ? ValueGet(tblRightData, sSortField) : NULL;
-
-		if ( objLeft && objRight ) {
-			bool bNumericLeft = (xrtValueType(objLeft) == XVALUE_BOOL) || (xrtValueType(objLeft) == XVALUE_INT) || (xrtValueType(objLeft) == XVALUE_FLOAT);
-			bool bNumericRight = (xrtValueType(objRight) == XVALUE_BOOL) || (xrtValueType(objRight) == XVALUE_INT) || (xrtValueType(objRight) == XVALUE_FLOAT);
-			if ( bNumericLeft && bNumericRight ) {
-				return Managed_CompareInt64(Managed_ValueToInt64(objLeft), Managed_ValueToInt64(objRight));
-			}
+	ManagedSortRow next = {0};
+	next.item = item;
+	if (field) {
+		xvalue* value = ValueGet(ValueGet(item, "data"), name);
+		if (value) {
+			int type = xrtValueType(value);
+			next.numeric = type == XVALUE_BOOL || type == XVALUE_INT || type == XVALUE_FLOAT;
+			if (next.numeric) next.number = Managed_ValueToInt64(value);
 		}
-		{
-			str sLeft = tblLeftData ? Managed_BuildListFieldSummary(tblField, tblLeftData) : NULL;
-			str sRight = tblRightData ? Managed_BuildListFieldSummary(tblField, tblRightData) : NULL;
-			int iCmp = Managed_CompareTextIgnoreCase(
-				sLeft ? (const char*)sLeft : "",
-				sRight ? (const char*)sRight : "");
-			if ( sLeft ) xrtFree(sLeft);
-			if ( sRight ) xrtFree(sRight);
-			return iCmp;
+	} else if (strcmp(name, "publishedAt") == 0) {
+		next.numeric = true;
+		next.number = ValueInt(item, name);
+	} else {
+		next.text = ValueText(item, name);
+	}
+	ManagedSortRow* kept = (ManagedSortRow*)rows->Data;
+	for (size_t i = 0; i < rows->Count; i++) {
+		int cmp = kept[i].numeric && next.numeric
+			? Managed_CompareInt64(kept[i].number, next.number)
+			: Managed_CompareTextIgnoreCase(Managed_SortText(&kept[i], field), Managed_SortText(&next, field));
+		if (asc ? cmp > 0 : cmp < 0) {
+			ManagedSortRow swap = kept[i];
+			kept[i] = next;
+			next = swap;
 		}
 	}
-	return Managed_CompareInt64(
-		ValueInt(tblLeft, "updateTime"),
-		ValueInt(tblRight, "updateTime"));
-}
-
-void Managed_SortItems(xvalue* arrItems, xvalue* tblSpec, const char* sSortField, bool bAsc)
-{
-	uint32 iCount;
-
-	if ( (arrItems == NULL) || (xrtValueType(arrItems) != XVALUE_ARRAY) ) {
-		return;
-	}
-	iCount = ValueCount(arrItems);
-	if ( iCount <= 1 ) {
-		return;
-	}
-	for ( uint32 i = 0; i < iCount; i++ ) {
-		for ( uint32 j = i + 1; j < iCount; j++ ) {
-			xvalue* tblLeft = xrtValueArrayGet(arrItems, i);
-			xvalue* tblRight = xrtValueArrayGet(arrItems, j);
-			int iCmp = Managed_CompareItemsBySortField(tblLeft, tblRight, tblSpec, sSortField);
-			bool bSwap = bAsc ? (iCmp > 0) : (iCmp < 0);
-			if ( (!bSwap) && (iCmp == 0) ) {
-				int iTimeCmp = Managed_CompareInt64(
-					ValueInt(tblLeft, "updateTime"),
-					ValueInt(tblRight, "updateTime"));
-				bSwap = bAsc ? (iTimeCmp > 0) : (iTimeCmp < 0);
-			}
-			if ( bSwap ) {
-				xrtValueArraySwap(arrItems, i, j);
-			}
-		}
-	}
+	if (rows->Count < limit && xrtArrayPush(rows, &next)) return true;
+	if (field) xrtFree(next.text);
+	xrtValueRelease(next.item);
+	return rows->Count == limit;
 }
 
 bool Managed_RowMatchesQuery(xvalue* tblItem, xvalue* tblSpec, const char* sQuery)
@@ -14011,7 +13960,7 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 	sqlite3_stmt* stmt = NULL;
 	xvalue* tblRet = NULL;
 	xvalue* arrList = NULL;
-	xvalue* arrMatched = NULL;
+	xarray sorted = {0};
 	xvalue* tblSpec = Managed_LoadSpec();
 	char sQuery[160];
 	char sStatus[32];
@@ -14073,11 +14022,18 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 	bAttachMedia = Managed_AbilityPackMounted("content.media");
 	bAttachSeo = Managed_AbilityPackMounted("content.seo");
 	bAccessPack = Managed_AbilityPackMounted("content.access");
-	/* SQLite already orders numeric columns. Titles use a case-insensitive
-	 * comparison here, and a sortable custom field may share a SQL alias. */
-	bool bSort = !Managed_IsBlank(sRequestedSortField) &&
-		(!sSqlSortField || strcmp(sSqlSortField, "title") == 0 ||
-		 (strchr(sRequestedSortField, '_') && Managed_FieldIsSortable(Managed_FindFieldByName(tblSpec, sRequestedSortField))));
+	/* List rows expose formatted times only. The fallback order is the
+	 * original SQL order, including ties on the numeric columns. */
+	xvalue* sortField = NULL;
+	bool bSort = false;
+	if (iOffset < iScanLimit && !Managed_IsBlank(sRequestedSortField)) {
+		const char* name = sRequestedSortField;
+		bSort = !strcmp(name, "title") || !strcmp(name, "slug") || !strcmp(name, "summary") || !strcmp(name, "publishedAt");
+		if (!bSort && (!sSqlSortField || strchr(name, '_'))) {
+			sortField = Managed_FindFieldByName(tblSpec, name);
+			bSort = Managed_FieldIsSortable(sortField);
+		}
+	}
 	sSql = Managed_SelectListSql(tblSpec, bAdmin, sSqlSortField, bSortAsc);
 
 	if ( (sSql == NULL) || !Managed_OpenReadyDb(&pDb) ) {
@@ -14090,12 +14046,16 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 	iCount = 0;
 	tblRet = Managed_CreateResult(true, NULL);
 	arrList = ValueArray();
-	if ( bSort ) arrMatched = ValueArray();
+	bool enrich = bAttachTag || bAttachTopic || bAttachComment || bAttachLike || bAttachView || bAttachMedia || bAttachSeo;
+	bool ok = !bSort || xrtArrayInit(&sorted, sizeof(ManagedSortRow));
 	xvalue* filters = Managed_ListFieldFilters(tblSpec, objReq);
 	bool bFilterItem = iTagId > 0 || iTopicId > 0 || ValueCount(filters) || !Managed_IsBlank(sQuery);
-	if ( sqlite3_prepare_v2(pDb, sSql, -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int(stmt, 1, iScanLimit + 1);
-		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
+	/* Read the selected rows and their attached fields from the same snapshot. */
+	ok = ok && (!enrich || Managed_ExecSql(pDb, "BEGIN")) &&
+		sqlite3_prepare_v2(pDb, sSql, -1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int(stmt, 1, iScanLimit + 1) == SQLITE_OK;
+	if (ok) {
+		int rc;
+		while ( (rc = sqlite3_step(stmt)) == SQLITE_ROW ) {
 			if ( ++iScanned > iScanLimit ) {
 				bScanLimitReached = true;
 				break;
@@ -14110,7 +14070,7 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 			bool keep = bSort || (iCount >= iOffset && ValueCount(arrList) < (uint32)iLimit);
 			if ( keep || bFilterItem ) {
 				xvalue* item = Managed_ReadItem(stmt, tblSpec, false);
-				if ( !item ) continue;
+				if ( !item ) { ok = false; break; }
 				if ( bAttachTag && iTagId > 0 ) Managed_AttachTagFields(pDb, item, true);
 				if ( bAttachTopic && iTopicId > 0 ) Managed_AttachTopicFields(pDb, item, true);
 				if ( bFilterItem && (!Managed_RowMatchesFilters(item, filters, iTagId, iTopicId) ||
@@ -14119,30 +14079,46 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 					continue;
 				}
 				if ( keep ) {
-					Managed_AttachAbilityListFields(pDb, item, bAttachTag && iTagId <= 0, bAttachTopic && iTopicId <= 0,
-						bAttachComment, bAttachLike, bAttachView, bAttachMedia);
-					ValueArrayOwn(bSort ? arrMatched : arrList, item);
+					ok = bSort ? Managed_KeepSorted(&sorted, (size_t)iOffset + iLimit, item, sortField, sRequestedSortField, bSortAsc)
+						: ValueArrayOwn(arrList, item);
+					if (!ok) break;
 				} else xrtValueRelease(item);
 			}
 			iCount++;
 		}
+		ok = ok && (rc == SQLITE_DONE || bScanLimitReached);
 	}
 	xrtValueRelease(filters);
 	if ( stmt ) sqlite3_finalize(stmt);
 	if ( sSql ) xrtFree(sSql);
-	if ( bSort ) {
-		Managed_SortItems(arrMatched, tblSpec, sRequestedSortField, bSortAsc);
-		for ( int64 i = iOffset; i < (int64)ValueCount(arrMatched) && ValueCount(arrList) < (uint32)iLimit; i++ )
-			ValueArrayRef(arrList, xrtValueArrayGet(arrMatched, i));
-		xrtValueRelease(arrMatched);
+	if (bSort) {
+		ManagedSortRow* rows = (ManagedSortRow*)sorted.Data;
+		for (size_t i = 0; i < sorted.Count; i++) {
+			if (sortField) xrtFree(rows[i].text);
+			if (ok && i >= (size_t)iOffset) ok = ValueArrayOwn(arrList, rows[i].item);
+			else xrtValueRelease(rows[i].item);
+		}
+		xrtArrayUnit(&sorted);
 	}
-	if ( bAttachSeo ) {
-		for ( uint32 i = 0; i < ValueCount(arrList); i++ )
-			Managed_AttachSeoMetaField(pDb, xrtValueArrayEdit(arrList, i));
+	if (ok && enrich) {
+		for (uint32 i = 0; i < ValueCount(arrList); i++) {
+			xvalue* item = xrtValueArrayEdit(arrList, i);
+			if (!item) { ok = false; break; }
+			Managed_AttachAbilityListFields(pDb, item, bAttachTag && iTagId <= 0, bAttachTopic && iTopicId <= 0,
+				bAttachComment, bAttachLike, bAttachView, bAttachMedia);
+			if (bAttachSeo) Managed_AttachSeoMetaField(pDb, item);
+		}
+		ok = ok && Managed_ExecSql(pDb, "COMMIT");
 	}
 	Managed_CloseDb(pDb);
 	if ( tblSpec ) xrtValueRelease(tblSpec);
 
+	if (!ok) {
+		xrtValueRelease(arrList);
+		xrtValueRelease(tblRet);
+		Managed_SendError(objResp, "failed to build content page");
+		return;
+	}
 	ValueSetInt(tblRet, "count", iCount);
 	ValueSetInt(tblRet, "page", iPage);
 	ValueSetInt(tblRet, "pageSize", iLimit);
