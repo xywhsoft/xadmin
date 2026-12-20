@@ -153,8 +153,12 @@ def main():
         assert found['count'] == 2 and len(found['data']) == 2
         code, _, raw = request(port, 'GET', logs + '/export?' + query, cookie=cookie)
         assert code == 200 and [row['id'] for row in json.loads(raw)] == [row['id'] for row in found['data']]
+        log_id = found['data'][0]['id']
+        assert 'stdoutText' not in found['data'][0]
+        code, _, raw = request(port, 'GET', logs + f'/export?logId={log_id}', cookie=cookie)
+        assert code == 200 and [(r['id'], r['stdout']) for r in json.loads(raw)] == [(log_id, 'job 50%_OK')]
         before = sql('SELECT id FROM sched_run_log ORDER BY id')
-        for invalid in ({'taskId': 'missing'}, {'taskId': None}, {'startTo': 'bad'}, {'taskID': once},
+        for invalid in ({'taskId': 'missing'}, {'taskId': None}, {'startTo': 'bad'}, {'taskID': once}, {'logId': -1},
                         {'startFrom': start, 'startTo': '2025-06-07 12:30:40'}, {'keyword': 'x' * 513}):
             admin('POST', logs + '/clear', invalid, False)
         for invalid in ('?taskId=bad', '?taskId=1&taskId=2', '?status=%00'):

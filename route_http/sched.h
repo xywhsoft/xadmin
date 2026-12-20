@@ -446,16 +446,16 @@ static void Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt)
 
 typedef struct {
 	TableQuery query;
-	char source[512], task[24], status[32], from[24], to[24], keyword[514];
+	char source[512], task[24], status[32], from[24], to[24], keyword[514], logId[24];
 } SchedLogFilter;
 
 /* The page reads with query parameters and clears with a JSON object. Do not
  * silently drop a malformed, duplicate or unknown condition on a delete. */
 static bool Sched_LogQuery(XS_RequestObject req, SchedLogFilter* f, bool clear, xvalue* body)
 {
-	const char* keys[] = {"taskId", "status", "startFrom", "startTo", "keyword"};
-	char* values[] = {f->task, f->status, f->from, f->to, f->keyword};
-	size_t capacity[] = {sizeof(f->task), sizeof(f->status), sizeof(f->from), sizeof(f->to), sizeof(f->keyword)};
+	const char* keys[] = {"taskId", "status", "startFrom", "startTo", "keyword", "logId"};
+	char* values[] = {f->task, f->status, f->from, f->to, f->keyword, f->logId};
+	size_t capacity[] = {sizeof(f->task), sizeof(f->status), sizeof(f->from), sizeof(f->to), sizeof(f->keyword), sizeof(f->logId)};
 	size_t fields = 0, params = 0;
 	if (clear && xsReqBodyLen(req) && (!body || xrtValueType(body) != XVALUE_OBJECT)) return false;
 	for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
@@ -468,13 +468,14 @@ static bool Sched_LogQuery(XS_RequestObject req, SchedLogFilter* f, bool clear, 
 		if (!value) continue;
 		if (n >= 0) return false;
 		fields++;
-		if (!i && xrtValueType(value) == XVALUE_INT) {
-			snprintf(f->task, sizeof(f->task), "%lld", (long long)ValueIntOf(value));
+		bool id = values[i] == f->task || values[i] == f->logId;
+		if (id && xrtValueType(value) == XVALUE_INT) {
+			snprintf(values[i], capacity[i], "%lld", (long long)ValueIntOf(value));
 		} else {
 			xstrview text;
 			if (!xrtValueGetString(value, &text) || text.Size >= capacity[i] - 1 ||
-				memchr(text.Data, 0, text.Size) || (!i && !text.Size)) return false;
-			memcpy(values[i], text.Data, text.Size);
+				(text.Size && memchr(text.Data, 0, text.Size)) || (id && !text.Size)) return false;
+			if (text.Size) memcpy(values[i], text.Data, text.Size);
 			values[i][text.Size] = 0;
 		}
 	}
@@ -495,14 +496,17 @@ static bool Sched_LogQuery(XS_RequestObject req, SchedLogFilter* f, bool clear, 
 	q->filters[1] = f->from;
 	q->filters[2] = f->to;
 	q->filters[3] = f->keyword;
+	int64 logId;
+	if (*f->logId && (!xrtIntParse(xrtStrView(f->logId), 10, 0, &logId) || logId <= 0)) return false;
+	q->filters[4] = f->logId;
 	q->order = "id DESC";
 	q->source = "sched_run_log";
-	if (q->id <= 0 && !*f->status && !*f->from && !*f->to && !*f->keyword) return true;
-	int size = snprintf(f->source, sizeof(f->source), "sched_run_log WHERE 1%s%s%s%s%s",
+	if (q->id <= 0 && !*f->status && !*f->from && !*f->to && !*f->keyword && !*f->logId) return true;
+	int size = snprintf(f->source, sizeof(f->source), "sched_run_log WHERE 1%s%s%s%s%s%s",
 		q->id > 0 ? " AND taskId=?" : "", *f->status ? " AND status=?" : "",
 		*f->from ? " AND startTime>=?" : "", *f->to ? " AND startTime<?" : "",
 		*f->keyword ? " AND (instr(lower(taskName),lower(:kw)) OR instr(lower(message),lower(:kw))"
-			" OR instr(lower(stdoutText),lower(:kw)) OR instr(lower(stderrText),lower(:kw)))" : "");
+			" OR instr(lower(stdoutText),lower(:kw)) OR instr(lower(stderrText),lower(:kw)))" : "", *f->logId ? " AND id=?" : "");
 	q->source = f->source;
 	return size > 0 && size < (int)sizeof(f->source);
 }

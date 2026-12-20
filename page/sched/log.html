@@ -64,7 +64,11 @@ layui.use(['table', 'layer', 'form', 'laydate'], function(){
 	var laydate = layui.laydate;
 	var $ = layui.$;
 	var search = new URLSearchParams(location.search);
-	var taskId = Number(search.get('taskId') || 0);
+	var taskId = search.get('taskId') || '0';
+	if ( !/^\d+$/.test(taskId) ) {
+		layer.msg('任务编号无效');
+		return;
+	}
 	var filters = {
 		status: 'all',
 		keyword: '',
@@ -128,7 +132,7 @@ layui.use(['table', 'layer', 'form', 'laydate'], function(){
 		var content = [
 			'<div style="padding:16px;">',
 			'<div style="margin-bottom:10px;color:#666;">将当前筛选结果导出为 JSON，便于留档或后续分析。</div>',
-			'<textarea id="sched_log_export_json" class="layui-textarea" style="min-height:460px;font-family:Consolas,monospace;">' + JSON.stringify(payload, null, 2) + '</textarea>',
+			'<textarea id="sched_log_export_json" class="layui-textarea" style="min-height:460px;font-family:Consolas,monospace;">' + escapeHtml(JSON.stringify(payload, null, 2)) + '</textarea>',
 			'</div>'
 		].join('');
 		layer.open({
@@ -169,8 +173,8 @@ layui.use(['table', 'layer', 'form', 'laydate'], function(){
 			{field: 'taskName', title: '任务', minWidth: 180},
 			{field: 'triggerSourceText', title: '触发方式', width: 120},
 			{field: 'status', title: '状态', width: 100, align: 'center', templet: '#Tpl_Sched_Log_Status'},
-			{field: 'startText', title: '开始时间', width: 180},
-			{field: 'finishText', title: '结束时间', width: 180},
+			{field: 'startTimeText', title: '开始时间', width: 180},
+			{field: 'finishTimeText', title: '结束时间', width: 180},
 			{field: 'durationMs', title: '耗时(ms)', width: 120},
 			{field: 'exitCode', title: '退出码', width: 90},
 			{field: 'message', title: '结果说明', minWidth: 240},
@@ -205,11 +209,11 @@ layui.use(['table', 'layer', 'form', 'laydate'], function(){
 		fetch('/admin/sched/logs/export?' + buildParams().toString())
 		.then(function(response){ return response.json(); })
 		.then(function(result){
-			if ( !result.result ) {
+			if ( !Array.isArray(result) ) {
 				layer.msg(result.message || '日志导出失败', {icon: 2});
 				return;
 			}
-			showExportDialog(result.data || []);
+			showExportDialog(result);
 		})
 		.catch(function(error){
 			layer.msg('日志导出失败', {icon: 2});
@@ -226,7 +230,12 @@ layui.use(['table', 'layer', 'form', 'laydate'], function(){
 			startFrom: filters.startFrom,
 			startTo: filters.startTo
 		};
-		var tips = taskId > 0 ? '将清空当前任务下符合筛选条件的执行日志，是否继续？' : '将清空当前筛选结果中的执行日志，是否继续？';
+		var scope = [taskId > 0 ? '任务 #' + taskId : '所有任务'];
+		if ( filters.status !== 'all' ) scope.push($('#sched_log_status option:selected').text());
+		if ( filters.keyword ) scope.push('包含「' + filters.keyword + '」');
+		if ( filters.startFrom ) scope.push('从 ' + filters.startFrom);
+		if ( filters.startTo ) scope.push('至 ' + filters.startTo);
+		var tips = '将清空以下范围的全部执行日志，是否继续？<br>' + escapeHtml(scope.join('，'));
 		layer.confirm(tips, {icon: 3, title: '清空确认'}, function(index){
 			fetch('/admin/sched/logs/clear', {
 				method: 'POST',
@@ -255,14 +264,21 @@ layui.use(['table', 'layer', 'form', 'laydate'], function(){
 	});
 
 	table.on('tool(Table_Sched_Log)', function(obj){
-		var data = obj.data;
-		if ( obj.event === 'detail' ) {
+		if ( obj.event !== 'detail' ) return;
+		fetch('/admin/sched/logs/export?logId=' + encodeURIComponent(obj.data.id))
+		.then(function(response){ return response.json(); })
+		.then(function(rows){
+			if ( !Array.isArray(rows) || rows.length !== 1 || rows[0].id !== obj.data.id ) {
+				layer.msg('执行记录不可用', {icon: 2});
+				return;
+			}
+			var data = rows[0];
 			var html = '';
 			html += '<div style="padding:16px;">';
 			html += '<h3 style="margin-bottom:12px;">执行记录 #' + escapeHtml(data.id) + '</h3>';
 			html += '<div style="margin-bottom:12px;"><strong>结果说明：</strong><div style="margin-top:6px;color:#666;">' + escapeHtml(data.message || '-') + '</div></div>';
-			html += '<div style="margin-bottom:12px;"><strong>标准输出：</strong><pre style="white-space:pre-wrap;background:#f7f7f7;padding:12px;border-radius:4px;max-height:220px;overflow:auto;">' + escapeHtml(data.stdoutText || '') + '</pre></div>';
-			html += '<div><strong>标准错误：</strong><pre style="white-space:pre-wrap;background:#fff5f5;padding:12px;border-radius:4px;max-height:220px;overflow:auto;">' + escapeHtml(data.stderrText || '') + '</pre></div>';
+			html += '<div style="margin-bottom:12px;"><strong>标准输出：</strong><pre style="white-space:pre-wrap;background:#f7f7f7;padding:12px;border-radius:4px;max-height:220px;overflow:auto;">' + escapeHtml(data.stdout || '') + '</pre></div>';
+			html += '<div><strong>标准错误：</strong><pre style="white-space:pre-wrap;background:#fff5f5;padding:12px;border-radius:4px;max-height:220px;overflow:auto;">' + escapeHtml(data.stderr || '') + '</pre></div>';
 			html += '</div>';
 			layer.open({
 				title: '执行详情',
@@ -271,7 +287,8 @@ layui.use(['table', 'layer', 'form', 'laydate'], function(){
 				area: ['860px', '700px'],
 				content: html
 			});
-		}
+		})
+		.catch(function(){ layer.msg('日志详情加载失败', {icon: 2}); });
 	});
 });
 </script>

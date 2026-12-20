@@ -5,7 +5,7 @@ typedef struct TableQuery {
 	const char* order;
 	void (*fill)(xvalue*, sqlite3_stmt*);
 	int64 id;
-	const char* filters[4];
+	const char* filters[5];
 	int defaultLimit;
 	DBPage* prepared;
 	const char* message;
