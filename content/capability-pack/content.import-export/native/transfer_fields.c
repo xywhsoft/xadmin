@@ -193,7 +193,8 @@ xvalue* Transfer_ExportFields(const TransferSelection* selection, TransferPage* 
 	Pack_Reset(count);
 	sqlite3_stmt* stmt = projection->stmt;
 	xvalue* rows = ValueArray();
-	ok = ok && rows && Pack_BindInt(stmt, 1, page->limit) && Pack_BindInt(stmt, 2, page->offset);
+	ok = ok && rows && Pack_BindInt(stmt, 1, page->offset >= page->total ? 0 : page->limit) &&
+		Pack_BindInt(stmt, 2, page->offset);
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = ValueObject();

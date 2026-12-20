@@ -211,6 +211,10 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
                                      'categoryId': category, 'status': 1, 'isDraft': False}
         later = api('POST', transfer + '/export/json', {'fields': ['score'], 'offset': export['nextOffset']})
         assert later['data'][0]['id'] == gamma and later['data'][0]['score'] == 7 and 'title' not in later['data'][0]
+        end = api('POST', transfer + '/export/json', {'offset': export['totalCount']})
+        assert end['data'] == [] and end['exportedCount'] == 0 and not end['hasMore']
+        assert end['nextOffset'] == export['totalCount'] and end['limit'] == 2
+        assert json.loads(request(port, 'GET', transfer + f'/export/download?id={end["jobId"]}', cookie=cookie)[2]) == []
         assert 'hidden' not in api('GET', public + f'/detail?id={beta}', who=None)['data']['data']
         baseline = [rows('SELECT COUNT(*) FROM ' + table) for table in
                     ('content_item', 'content_import_job', 'content_export_job', 'content_import_payload', 'transfer_probe')]
