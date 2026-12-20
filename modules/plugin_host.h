@@ -799,7 +799,7 @@ static void Plugin_ConvertLegacyPaths(void)
 		return;
 	while (sqlite3_step(stmt) == SQLITE_ROW) {
 		const char* sXid = (const char*)sqlite3_column_text(stmt, 0);
-		if (!Plugin_XidValid(sXid)) continue;
+		if (!Plugin_XidValid(sXid) || Plugin_Find(sXid)) continue;
 		char* sRoot = xrtPathJoin(AppPath, "plugin");
 		char* sInstall = xrtPathJoin(sRoot, sXid);
 		char* sData; char* sDb;
@@ -2830,69 +2830,86 @@ static int Plugin_ScanProc(const char* sPath, size_t iSize, bool bDir, void* pPa
 	return 0;
 }
 
-static void Plugin_SyncDatabase(void)
+/* 按 xid 匹配旧台账，保留原 package_id、启用状态和代际。
+ * 两个子查询分别返回 NULL（缺失）、0（需刷新）或 1（全部一致）。 */
+static bool Plugin_SyncDatabase(void)
 {
-	size_t i;
-	sqlite3_stmt* stmt = NULL;
-	for (i = 0; i < G_PluginCount; i++) {
+	sqlite3_stmt *check = NULL, *addPackage = NULL, *addRuntime = NULL, *updatePackage = NULL, *updateRuntime = NULL;
+	if (!G_PluginCount) return true;
+	/* 在读快照前取得写权限，避免宿主换代时与旧代写入相互等待。 */
+	if (!Plugin_Exec("BEGIN IMMEDIATE")) return false;
+	bool ok = sqlite3_prepare_v2(G_DB,
+		"SELECT (SELECT min(install_path IS ?2 AND manifest_json IS ?3) FROM plugin_package WHERE xid=?1),"
+		"(SELECT min(data_path IS ?4 AND private_db_path IS ?5) FROM plugin_runtime WHERE xid=?1)",
+		-1, &check, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB, "INSERT INTO plugin_package(package_id,plugin_id,version,source_type,install_path,"
+		"checksum,signature,trust_level,manifest_json,install_time,xid) VALUES(?1,?1,?4,'local',?2,'','','system',?3,?5,?1)",
+		-1, &addPackage, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB, "INSERT INTO plugin_runtime(package_id,xid,mount_path,data_path,private_db_path,"
+		"enabled,installed,config_json,status,active_generation,create_time,update_time) "
+		"VALUES(?1,?1,'',?2,?3,0,0,'','discovered',0,?4,?4)", -1, &addRuntime, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB, "UPDATE plugin_package SET install_path=?2,manifest_json=?3 WHERE xid=?1",
+			-1, &updatePackage, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB, "UPDATE plugin_runtime SET data_path=?2,private_db_path=?3 WHERE xid=?1",
+			-1, &updateRuntime, NULL) == SQLITE_OK;
+	for (size_t i = 0; ok && i < G_PluginCount; ) {
 		PluginInstance* inst = &G_Plugins[i];
-		char* sManifestText = NULL;
-		bool bExists = false;
-		if (sqlite3_prepare_v2(G_DB, "SELECT 1 FROM plugin_runtime WHERE xid=?;", -1, &stmt, NULL) == SQLITE_OK) {
-			Plugin_BindText(stmt, 1, inst->xid);
-			if (sqlite3_step(stmt) == SQLITE_ROW) bExists = true;
-			sqlite3_finalize(stmt);
+		char* path = xrtPathJoin(inst->rootPath, "plugin.json");
+		size_t size = 0;
+		char* text = path ? (char*)xrtFileReadAll(path, &size) : NULL;
+		xrtFree(path);
+		Plugin_BindText(check, 1, inst->xid);
+		Plugin_BindText(check, 2, inst->rootPath);
+		Plugin_BindText(check, 4, inst->dataPath);
+		Plugin_BindText(check, 5, inst->dbPath);
+		bool read = text && size <= INT_MAX && sqlite3_bind_text(check, 3, text, (int)size, SQLITE_STATIC) == SQLITE_OK &&
+			sqlite3_step(check) == SQLITE_ROW;
+		sqlite3_stmt *package = NULL, *runtime = NULL;
+		if (read) {
+			if (sqlite3_column_type(check, 0) == SQLITE_NULL) package = addPackage;
+			else if (!sqlite3_column_int(check, 0)) package = updatePackage;
+			if (sqlite3_column_type(check, 1) == SQLITE_NULL) runtime = addRuntime;
+			else if (!sqlite3_column_int(check, 1)) runtime = updateRuntime;
 		}
-		{
-			size_t size = 0;
-			char* sPath = xrtPathJoin(inst->rootPath, "plugin.json");
-			bytes data = (bytes)xrtFileReadAll(sPath, &size);
-			if (data) {
-				sManifestText = xrtMalloc(size + 1);
-				memcpy(sManifestText, data, size);
-				sManifestText[size] = '\0';
-				xrtFree(data);
+		DB_ResetStatement(check);
+		bool changed = package || runtime;
+		if (changed && !DB_BeginWrite()) { xrtFree(text); ok = false; break; }
+		bool saved = read;
+		if (saved && package) {
+			Plugin_BindText(package, 1, inst->xid);
+			Plugin_BindText(package, 2, inst->rootPath);
+			sqlite3_bind_text(package, 3, text, (int)size, SQLITE_STATIC);
+			if (package == addPackage) {
+				Plugin_BindText(package, 4, ValueText(inst->manifest, "version"));
+				sqlite3_bind_int64(package, 5, XAdmin_UnixNowUs());
 			}
-			xrtFree(sPath);
+			saved = DB_Write(package, true);
 		}
-		if (!bExists) {
-			if (sqlite3_prepare_v2(G_DB,
-				"INSERT INTO plugin_package (package_id, plugin_id, version, source_type, install_path, checksum, signature, trust_level, manifest_json, install_time, xid) "
-				"VALUES (?, ?, ?, 'local', ?, '', '', 'system', ?, ?, ?);", -1, &stmt, NULL) == SQLITE_OK) {
-				str sVersion = ValueText(inst->manifest, "version");
-				Plugin_BindText(stmt, 1, inst->xid);
-				Plugin_BindText(stmt, 2, inst->xid);
-				Plugin_BindText(stmt, 3, sVersion ? sVersion : "0.0.0");
-				Plugin_BindText(stmt, 4, inst->rootPath);
-				Plugin_BindText(stmt, 5, sManifestText ? sManifestText : "");
-				sqlite3_bind_int64(stmt, 6, XAdmin_UnixNowUs());
-				Plugin_BindText(stmt, 7, inst->xid);
-				sqlite3_step(stmt);
-				sqlite3_finalize(stmt);
-			}
-			if (sqlite3_prepare_v2(G_DB,
-				"INSERT INTO plugin_runtime (package_id, xid, mount_path, data_path, private_db_path, enabled, installed, config_json, status, active_generation, create_time, update_time) "
-				"VALUES (?, ?, '', ?, ?, 0, 0, '', 'discovered', 0, ?, ?);", -1, &stmt, NULL) == SQLITE_OK) {
-				Plugin_BindText(stmt, 1, inst->xid);
-				Plugin_BindText(stmt, 2, inst->xid);
-				Plugin_BindText(stmt, 3, inst->dataPath);
-				Plugin_BindText(stmt, 4, inst->dbPath);
-				sqlite3_bind_int64(stmt, 5, XAdmin_UnixNowUs());
-				sqlite3_bind_int64(stmt, 6, XAdmin_UnixNowUs());
-				sqlite3_step(stmt);
-				sqlite3_finalize(stmt);
-			}
-			printf("[plugin] discovered %s\n", inst->xid);
-		} else {
-			/* 路径与 manifest 刷新（幂等） */
-			if (sManifestText)
-				Plugin_Exec(xrtFormat("UPDATE plugin_package SET install_path='%s', manifest_json='%s' WHERE xid='%s';",
-					inst->rootPath, sManifestText, inst->xid));
-			Plugin_Exec(xrtFormat("UPDATE plugin_runtime SET data_path='%s', private_db_path='%s' WHERE xid='%s';",
-				inst->dataPath, inst->dbPath, inst->xid));
+		if (saved && runtime) {
+			Plugin_BindText(runtime, 1, inst->xid);
+			Plugin_BindText(runtime, 2, inst->dataPath);
+			Plugin_BindText(runtime, 3, inst->dbPath);
+			if (runtime == addRuntime) sqlite3_bind_int64(runtime, 4, XAdmin_UnixNowUs());
+			saved = DB_Write(runtime, true);
 		}
-		if (sManifestText) xrtFree(sManifestText);
+		if (changed) saved = DB_EndWrite(saved);
+		xrtFree(text);
+		if (saved) { ++i; continue; }
+		/* 单个包写入失败时，回滚这对记录，仅跳过该插件。启动前实例尚未对外发布。 */
+		printf("[plugin][error] catalog sync failed for %s, skipped\n", inst->xid);
+		xrtValueRelease(inst->manifest);
+		--G_PluginCount;
+		memmove(inst, inst + 1, (G_PluginCount - i) * sizeof(*inst));
+		ok = !sqlite3_get_autocommit(G_DB);
 	}
+	sqlite3_finalize(check);
+	sqlite3_finalize(addPackage);
+	sqlite3_finalize(addRuntime);
+	sqlite3_finalize(updatePackage);
+	sqlite3_finalize(updateRuntime);
+	if (ok && Plugin_Exec("COMMIT")) return true;
+	Plugin_Exec("ROLLBACK");
+	return false;
 }
 
 static bool PluginHost_Init(void)
@@ -2907,7 +2924,6 @@ static bool PluginHost_Init(void)
 
 	if (!G_PluginPeriodicIdle || !Plugin_Exec("CREATE TABLE IF NOT EXISTS plugin_content_activation("
 		"xid TEXT PRIMARY KEY,approved INTEGER NOT NULL,pending INTEGER NOT NULL);")) return false;
-	Plugin_ConvertLegacyPaths();
 	sPluginRoot = xrtPathJoin(AppPath, "plugin");
 	if (sPluginRoot && xrtDirExists(sPluginRoot))
 		DirScan(sPluginRoot, false, Plugin_ScanProc, NULL);
@@ -2925,7 +2941,8 @@ static bool PluginHost_Init(void)
 		}
 	}
 	sqlite3_finalize(approved);
-	Plugin_SyncDatabase();
+	Plugin_ConvertLegacyPaths();
+	if (!Plugin_SyncDatabase()) return false;
 	for (size_t i = 0; i < G_PluginCount; i++) {
 		PluginInstance* inst = &G_Plugins[i];
 		if (PluginContent_IsManaged(inst->manifest)) PluginContent_RecoverAtBoot(inst);

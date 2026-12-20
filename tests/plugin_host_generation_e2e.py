@@ -59,7 +59,20 @@ def main():
         'VALUES (?,?,?,?,0,1)',
         (legacy, legacy, str(site / 'plugin_data' / legacy), str(site / 'db/plugin' / legacy / 'plugin.db')))
 
+    # Skip one runtime insert without an SQL error. Its package must roll back independently.
+    retry = 'catalog-retry'
+    manifest = site / 'plugin' / xid / 'plugin.json'
+    candidate = site / 'plugin' / retry
+    candidate.mkdir()
+    (candidate / 'plugin.json').write_text(json.dumps(dict(json.loads(manifest.read_bytes()), xid=retry, name=retry)),
+                                            encoding='utf-8')
+    sql(f"CREATE TRIGGER skip_runtime BEFORE INSERT ON plugin_runtime WHEN NEW.xid='{retry}' "
+        "BEGIN SELECT RAISE(IGNORE); END")
+
     with server(site, port):
+        for table in ('plugin_runtime', 'plugin_package'):
+            assert not sql(f'SELECT 1 FROM {table} WHERE xid=?', (retry,))
+        sql('DROP TRIGGER skip_runtime')
         data_path, private_db, enabled, installed = sql(
             'SELECT data_path,private_db_path,enabled,installed FROM plugin_runtime WHERE xid=?', (legacy,))[0]
         assert Path(data_path) == site / 'data/plugin_data' / legacy
@@ -79,6 +92,7 @@ def main():
             return rows
 
         original = listing()
+        assert retry not in original
         status = 'pending-' + 'x' * 36
         sql('UPDATE plugin_runtime SET status=?,active_generation=3000000000 WHERE xid=?', (status, xid))
         assert listing()[xid] == dict(original[xid], status=status, generation=3000000000)
@@ -122,6 +136,8 @@ def main():
 
         enabled, state, old = ownership()
         assert enabled and state == 'running' and old > 0
+        title = "Editor's demo"
+        manifest.write_text(json.dumps(dict(json.loads(manifest.read_bytes()), title=title)), encoding='utf-8')
         submit('/admin/tool/reload/host', {})
         deadline = time.monotonic() + 15
         log = site / 'mainline-recovery.log'
@@ -134,7 +150,11 @@ def main():
             assert sql(f'SELECT count(*) FROM {table} WHERE plugin_xid=? AND isDelete=0', (xid,)) == [(1,)], table
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND generation=? AND status='active'", (xid, old))
         cookie = login()
-        row = listing()[xid]
+        refreshed = listing()
+        assert refreshed[retry]['status'] == 'discovered'
+        assert sql('SELECT manifest_json FROM plugin_package WHERE xid=?', (xid,)) == [(manifest.read_text(encoding='utf-8'),)]
+        row = refreshed[xid]
+        assert row['title'] == title
         assert row['loaded'] and row['enabled'] and row['generation'] == new
         check_dispatch('startup-registration')
         assert request(port, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)[0] == 200
