@@ -179,6 +179,7 @@ static XAdminPluginHandle G_Handle = NULL;
 static const char* G_RootPath = NULL;
 static const XAdminHostContext* G_ManagedHost;
 static const char* G_PrivateDbPath = NULL;
+static xvalue* G_PackConfigs;
 static const char* G_PluginDataPath = NULL;
 static ManagedConfigState G_Config = {
 	20
@@ -2877,7 +2878,11 @@ const char* Managed_ItemTextOrEmpty(xvalue* tblItem, const char* sKey)
 }
 
 bool Managed_AbilityPackMounted(const char* sPackId);
-xvalue* Managed_AbilityPackConfig(xvalue* tblContracts, const char* sPackId);
+static xvalue* Managed_AbilityPackConfig(const char* sPackId)
+{
+	xvalue* config = ValueGet(G_PackConfigs, sPackId);
+	return config && xrtValueType(config) == XVALUE_OBJECT ? config : NULL;
+}
 
 const char* Managed_SeoConfigText(xvalue* tblConfig, const char* sName)
 {
@@ -2966,8 +2971,7 @@ xvalue* Managed_BuildSeoTemplateVariables(xvalue* tblItem, const char* sTitle, c
 xvalue* Managed_BuildSeoMeta(xvalue* tblItem)
 {
 	xvalue* tblMeta = ValueObject();
-	xvalue* tblContracts = Managed_LoadContractsMeta();
-	xvalue* tblConfig = Managed_AbilityPackConfig(tblContracts, "content.seo");
+	xvalue* tblConfig = Managed_AbilityPackConfig("content.seo");
 	xvalue* tblData = tblItem ? ValueGet(tblItem, "data") : NULL;
 	const char* sTitle = Managed_TableTextOrEmpty(tblData, "seo_title");
 	const char* sKeywords = Managed_TableTextOrEmpty(tblData, "seo_keywords");
@@ -3021,7 +3025,6 @@ xvalue* Managed_BuildSeoMeta(xvalue* tblItem)
 	if ( sTemplatedDescription ) xrtFree(sTemplatedDescription);
 	if ( sTemplatedCanonical ) xrtFree(sTemplatedCanonical);
 	if ( sCanonical ) xrtFree(sCanonical);
-	if ( tblContracts ) xrtValueRelease(tblContracts);
 	return tblMeta;
 }
 
@@ -4818,17 +4821,28 @@ xvalue* Managed_FindAbilityPackContract(xvalue* tblContracts, const char* sPackI
 	return NULL;
 }
 
-xvalue* Managed_AbilityPackConfig(xvalue* tblContracts, const char* sPackId)
+/* The approved image fixes pack membership and settings until reload.
+ * Retain only instance configs, keeping a null entry for packs without one. */
+static bool Managed_LoadPackConfigs(void)
 {
-	xvalue* tblPack = Managed_FindAbilityPackContract(tblContracts, sPackId);
-	xvalue* tblConfig = tblPack ? ValueGet(tblPack, "instanceConfig") : NULL;
-	return (tblConfig && (xrtValueType(tblConfig) == XVALUE_OBJECT)) ? tblConfig : NULL;
+	xvalue* contracts = Managed_LoadContractsMeta();
+	xvalue* packs = contracts ? ValueGet(contracts, "abilityPacks") : NULL;
+	G_PackConfigs = ValueObject();
+	bool ok = G_PackConfigs && packs && xrtValueType(packs) == XVALUE_ARRAY;
+	for ( size_t i = 0; ok && i < ValueCount(packs); i++ ) {
+		xvalue* pack = xrtValueArrayGet(packs, i);
+		const char* id = ValueText(pack, "packId");
+		if ( !id || ValueHas(G_PackConfigs, id) ) continue;
+		xvalue* config = ValueGet(pack, "instanceConfig");
+		ok = config ? ValueSetRef(G_PackConfigs, id, config) : ValueSetOwn(G_PackConfigs, id, xrtValueNull());
+	}
+	xrtValueRelease(contracts);
+	return ok;
 }
 
 bool Managed_AbilityPackConfigBool(const char* sPackId, const char* sName, bool bDefault)
 {
-	xvalue* tblContracts = Managed_LoadContractsMeta();
-	xvalue* tblConfig = Managed_AbilityPackConfig(tblContracts, sPackId);
+	xvalue* tblConfig = Managed_AbilityPackConfig(sPackId);
 	xvalue* objValue = (tblConfig && sName) ? ValueGet(tblConfig, sName) : NULL;
 	bool bRet = bDefault;
 	if ( objValue != NULL ) {
@@ -4841,14 +4855,12 @@ bool Managed_AbilityPackConfigBool(const char* sPackId, const char* sName, bool 
 			bRet = Managed_TextEqualsIgnoreCase(sText, "true") || (sText && strcmp(sText, "1") == 0) || Managed_TextEqualsIgnoreCase(sText, "on");
 		}
 	}
-	if ( tblContracts ) xrtValueRelease(tblContracts);
 	return bRet;
 }
 
 str Managed_AbilityPackConfigTextDup(const char* sPackId, const char* sName, const char* sDefault)
 {
-	xvalue* tblContracts = Managed_LoadContractsMeta();
-	xvalue* tblConfig = Managed_AbilityPackConfig(tblContracts, sPackId);
+	xvalue* tblConfig = Managed_AbilityPackConfig(sPackId);
 	xvalue* objValue = (tblConfig && sName) ? ValueGet(tblConfig, sName) : NULL;
 	const char* sText = NULL;
 	str sRet;
@@ -4860,14 +4872,12 @@ str Managed_AbilityPackConfigTextDup(const char* sPackId, const char* sName, con
 		}
 	}
 	sRet = xrtStrDup((str)(Managed_IsBlank(sText) ? (sDefault ? sDefault : "") : sText));
-	if ( tblContracts ) xrtValueRelease(tblContracts);
 	return sRet;
 }
 
 int Managed_AbilityPackConfigInt(const char* sPackId, const char* sName, int iDefault)
 {
-	xvalue* tblContracts = Managed_LoadContractsMeta();
-	xvalue* tblConfig = Managed_AbilityPackConfig(tblContracts, sPackId);
+	xvalue* tblConfig = Managed_AbilityPackConfig(sPackId);
 	xvalue* objValue = (tblConfig && sName) ? ValueGet(tblConfig, sName) : NULL;
 	int iRet = iDefault;
 	if ( objValue != NULL ) {
@@ -4879,20 +4889,17 @@ int Managed_AbilityPackConfigInt(const char* sPackId, const char* sName, int iDe
 			iRet = atoi(ValueTextOf(objValue));
 		}
 	}
-	if ( tblContracts ) xrtValueRelease(tblContracts);
 	return iRet;
 }
 
 xvalue* Managed_AbilityPackConfigArrayDup(const char* sPackId, const char* sName)
 {
-	xvalue* tblContracts = Managed_LoadContractsMeta();
-	xvalue* tblConfig = Managed_AbilityPackConfig(tblContracts, sPackId);
+	xvalue* tblConfig = Managed_AbilityPackConfig(sPackId);
 	xvalue* objValue = (tblConfig && sName) ? ValueGet(tblConfig, sName) : NULL;
 	xvalue* arrRet = NULL;
 	if ( objValue && (xrtValueType(objValue) == XVALUE_ARRAY) ) {
 		arrRet = xrtValueDeepClone(objValue);
 	}
-	if ( tblContracts ) xrtValueRelease(tblContracts);
 	return arrRet;
 }
 
@@ -5100,11 +5107,7 @@ void Managed_RequestAbilityPackListAdmin(XS_ServerObject objServer, XS_HostObjec
 
 bool Managed_AbilityPackMounted(const char* sPackId)
 {
-	xvalue* tblContracts = Managed_LoadContractsMeta();
-	xvalue* tblPack = Managed_FindAbilityPackContract(tblContracts, sPackId);
-	bool bMounted = tblPack != NULL;
-	if ( tblContracts ) xrtValueRelease(tblContracts);
-	return bMounted;
+	return ValueHas(G_PackConfigs, sPackId);
 }
 
 void Managed_AppendCommentRow(xvalue* arrList, sqlite3_stmt* stmt)
@@ -25488,8 +25491,7 @@ static str Managed_CategoryApplyTemplate(xvalue* tblConfig, const char* sCfgKey,
 
 static void Managed_ApplyCategorySeoTemplates(xvalue* tblRow)
 {
-	xvalue* tblContracts = Managed_LoadContractsMeta();
-	xvalue* tblConfig = tblContracts ? Managed_AbilityPackConfig(tblContracts, "content.seo") : NULL;
+	xvalue* tblConfig = Managed_AbilityPackConfig("content.seo");
 	str sTitle = NULL;
 	str sKeywords = NULL;
 	str sDescription = NULL;
@@ -25497,7 +25499,6 @@ static void Managed_ApplyCategorySeoTemplates(xvalue* tblRow)
 	xvalue* tblSeo;
 	str own;
 	if (!tblConfig || !tblRow || xrtValueType(tblRow) != XVALUE_OBJECT) {
-		if (tblContracts) xrtValueRelease(tblContracts);
 		return;
 	}
 	own = ValueText(tblRow, "seoTitle");
@@ -25520,7 +25521,6 @@ static void Managed_ApplyCategorySeoTemplates(xvalue* tblRow)
 	if (sKeywords) xrtFree(sKeywords);
 	if (sDescription) xrtFree(sDescription);
 	if (sCanonical) xrtFree(sCanonical);
-	if (tblContracts) xrtValueRelease(tblContracts);
 }
 
 void Managed_RequestCategoryDetailPublic(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -26409,6 +26409,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 	int auth_content_static = 0;
 	int auth_content_like = 0;
 	int auth_content_view_stat = 0;
+	if ( !Managed_LoadPackConfigs() ) return -1;
 	xvalue* tblSpec = Managed_LoadSpec();
 	bool bAdminCrud = Managed_AdminCrudEnabled(tblSpec);
 	bool bPublicApi = Managed_PublicApiEnabled(tblSpec);
@@ -28886,6 +28887,8 @@ void Managed_OnStop(XAdminPluginHandle handle)
 #ifdef XADMIN_CAP_CONTENT_STATIC
 	StaticCompat_Stop();
 #endif
+	xrtValueRelease(G_PackConfigs);
+	G_PackConfigs = NULL;
 }
 
 void Managed_OnUnload(XAdminPluginHandle handle)

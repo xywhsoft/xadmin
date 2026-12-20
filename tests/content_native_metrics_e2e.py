@@ -79,6 +79,14 @@ def main():
             assert record(private, 'counter_boundary')['unique']
             assert stats(private, 'view')['viewCount'] == 2147483648
             assert api('GET', public + '/view/rank?limit=1', who=None)['data'][0]['viewCount'] == 2147483648
+            # Regeneration alone must not replace the active instance settings.
+            rank = public + '/view/rank?limit=100'
+            model['capabilities'][1]['config']['maxRankRows'] = 2
+            build('managed-compat')
+            assert api('GET', rank, who=None)['limit'] == 3
+            api('POST', '/admin/plugin/reload', {'name': xid})
+            assert api('GET', rank, who=None)['limit'] == 2
+            model['capabilities'][1]['config']['maxRankRows'] = 3
             api('POST', admin + '/access/rule/save', {'contentId': private, 'accessMode': 'private', 'status': 1})
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute('UPDATE like_counter SET like_count=999 WHERE content_id=?', (article,))
