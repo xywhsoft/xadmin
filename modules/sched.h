@@ -1295,140 +1295,105 @@ static int64 Sched_ReadTime(xvalue* body, const char* numeric, const char* textK
 	return Sched_LocalTime(ValueText(body, textKey));
 }
 
-static void Sched_ReadTaskFieldFromBody(xvalue* body, SchedTaskSnapshot* task)
+/* 表单和预览中的文本借用请求对象，写入语句必须先解除绑定再释放表单。 */
+static str Sched_Field(xvalue* body, const char* key, str fallback)
 {
-	str text;
-	task->sName = Sched_CopyText(ValueText(body, "name"));
-	text = ValueText(body, "scheduleType");
-	task->sScheduleType = Sched_CopyText(text ? text : "once");
-	text = ValueText(body, "execType");
-	task->sExecType = Sched_CopyText(text ? text : "shell");
-	text = ValueText(body, "shellType");
-	task->sShellType = Sched_CopyText(text ? text : "cmd");
-	task->sCodeText = Sched_CopyText(ValueText(body, "codeText"));
-	task->sCustomText = Sched_CopyText(ValueText(body, "customText"));
-	task->sCronExpr = Sched_CopyText(ValueText(body, "cronExpr"));
+	str value = ValueText(body, key);
+	return value ? value : fallback;
+}
+
+static void Sched_BorrowTask(xvalue* body, SchedTaskSnapshot* task)
+{
+	task->sName = Sched_Field(body, "name", "");
+	task->enabled = ValueBool(body, "enabled") || ValueInt(body, "enabled") == 1;
+	task->sScheduleType = Sched_Field(body, "scheduleType", "once");
+	task->sExecType = Sched_Field(body, "execType", "shell");
+	task->sShellType = Sched_Field(body, "shellType", "cmd");
+	task->sCodeText = Sched_Field(body, "codeText", "");
+	task->sCustomText = Sched_Field(body, "customText", "");
+	task->sCronExpr = Sched_Field(body, "cronExpr", "");
 	task->onceAt = Sched_ReadTime(body, "onceAt", "onceAtText");
 	task->intervalValue = ValueInt(body, "intervalValue");
-	text = ValueText(body, "intervalUnit");
-	task->sIntervalUnit = Sched_CopyText(text ? text : "second");
+	task->sIntervalUnit = Sched_Field(body, "intervalUnit", "second");
 	task->startAt = Sched_ReadTime(body, "startAt", "startAtText");
 	task->timeoutSec = (int)ValueInt(body, "timeoutSec");
-	text = ValueText(body, "overlapPolicy");
-	task->sOverlapPolicy = Sched_CopyText(text ? text : "skip");
-	text = ValueText(body, "misfirePolicy");
-	task->sMisfirePolicy = Sched_CopyText(text ? text : "skip");
-	task->sWorkDir = Sched_CopyText(ValueText(body, "workDir"));
+	task->sOverlapPolicy = Sched_Field(body, "overlapPolicy", "skip");
+	task->sMisfirePolicy = Sched_Field(body, "misfirePolicy", "skip");
+	task->sWorkDir = Sched_Field(body, "workDir", "");
 	task->parallelLimit = (int)ValueInt(body, "parallelLimit");
 	task->retryCount = (int)ValueInt(body, "retryCount");
 	task->retryDelaySec = (int)ValueInt(body, "retryDelaySec");
 }
 
-static bool Sched_SaveTaskRequest(xvalue* body, bool update, str* outMessage, int64* outTaskId)
+static bool Sched_WriteTask(sqlite3_stmt** statement, const SchedTaskSnapshot* task, int64 id, bool keepEnabled)
 {
-	SchedTaskSnapshot task;
-	sqlite3_stmt* stmt = NULL;
-	int64 id = 0;
+	const char* sql = id ?
+		"UPDATE sched_task SET name=?1,enabled=coalesce(?2,enabled),scheduleType=?3,execType=?4,shellType=?5,"
+		"codeText=?6,customText=?7,cronExpr=?8,onceAt=?9,intervalValue=?10,intervalUnit=?11,startAt=?12,"
+		"nextRunAt=CASE WHEN coalesce(?2,enabled) THEN ?13 ELSE 0 END,timeoutSec=?14,overlapPolicy=?15,"
+		"misfirePolicy=?16,workDir=?17,parallelLimit=?18,retryCount=?19,retryDelaySec=?20,retryState=0,"
+		"pendingRun=CASE WHEN coalesce(?2,enabled) AND ?15='queue_one' AND ?3<>'once' THEN pendingRun ELSE 0 END,"
+		"updateTime=?21,configRevision=configRevision+1 WHERE id=?22 AND isDelete=0 AND systemKey IS NULL" :
+		"INSERT INTO sched_task(name,enabled,scheduleType,execType,shellType,codeText,customText,cronExpr,onceAt,"
+		"intervalValue,intervalUnit,startAt,nextRunAt,timeoutSec,overlapPolicy,misfirePolicy,workDir,parallelLimit,"
+		"retryCount,retryDelaySec,createTime,updateTime) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?21,?21)";
+	if (!*statement && sqlite3_prepare_v2(G_DB, sql, -1, statement, NULL) != SQLITE_OK) return false;
+	sqlite3_stmt* stmt = *statement;
 	int64 now = XAdmin_UnixNowUs();
-	bool ok = false;
+	int64 next = task->enabled || keepEnabled ? Sched_CalcNextTime(task, now) : 0;
+	bool ok = sqlite3_bind_text(stmt, 1, task->sName, -1, SQLITE_STATIC) == SQLITE_OK &&
+		(keepEnabled ? sqlite3_bind_null(stmt, 2) : sqlite3_bind_int(stmt, 2, task->enabled)) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, task->sScheduleType, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 4, task->sExecType, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, task->sShellType, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 6, task->sCodeText, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 7, task->sCustomText, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 8, task->sCronExpr, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 9, task->onceAt) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 10, task->intervalValue) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 11, task->sIntervalUnit, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 12, task->startAt) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 13, next) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 14, task->timeoutSec) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 15, task->sOverlapPolicy, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 16, task->sMisfirePolicy, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 17, task->sWorkDir, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 18, task->parallelLimit) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 19, task->retryCount) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 20, task->retryDelaySec) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 21, now) == SQLITE_OK &&
+		(!id || sqlite3_bind_int64(stmt, 22, id) == SQLITE_OK);
+	if (ok) return DB_Write(stmt, true);
+	DB_ResetStatement(stmt);
+	return false;
+}
 
-	memset(&task, 0, sizeof(task));
-	if (outMessage) *outMessage = NULL;
-	if (outTaskId) *outTaskId = 0;
+static bool Sched_SaveTaskRequest(xvalue* body, bool update, str* message, int64* taskId)
+{
+	SchedTaskSnapshot task = {0};
+	sqlite3_stmt* stmt = NULL;
 	if (!body || xrtValueType(body) != XVALUE_OBJECT) {
-		if (outMessage) *outMessage = xrtStrDup("无效的请求数据");
+		*message = xrtStrDup("无效的请求数据");
 		return false;
 	}
-	Sched_ReadTaskFieldFromBody(body, &task);
-	if (!xrtValueGetBool(ValueGet(body, "enabled"), &task.enabled))
-		task.enabled = ValueInt(body, "enabled") == 1;
-	if (update) {
-		id = ValueInt(body, "id");
-		if (!ValueHas(body, "enabled")) {
-			SchedTaskSnapshot previous = {0};
-			if (Sched_LoadTaskSnapshotById(G_DB, id, &previous)) task.enabled = previous.enabled;
-			Sched_FreeTaskSnapshot(&previous);
-		}
-	}
-	if (update && Sched_RejectManagedChange(id, outMessage)) { Sched_FreeTaskSnapshot(&task); return false; }
-	if (!Sched_TaskIsValidForSave(&task, outMessage)) {
-		Sched_FreeTaskSnapshot(&task);
+	int64 id = update ? ValueInt(body, "id") : 0;
+	if (update && id <= 0) {
+		*message = xrtStrDup("任务不存在");
 		return false;
 	}
-	task.nextRunAt = task.enabled ? Sched_CalcNextTime(&task, now) : 0;
-
-	if (!update) {
-		if (sqlite3_prepare_v3(G_DB,
-			"INSERT INTO sched_task (name, enabled, scheduleType, execType, shellType, codeText, customText, cronExpr, onceAt, intervalValue, intervalUnit, startAt, nextRunAt, timeoutSec, overlapPolicy, misfirePolicy, workDir, parallelLimit, retryCount, retryDelaySec, retryState, createTime, updateTime, isDelete, isRunning, runningCount, pendingRun, lastStatus, lastMessage, lastExitCode, lastRunAt, lastFinishAt) "
-			"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, '', '', 0, 0, 0)",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_text(stmt, 1, task.sName, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int(stmt, 2, task.enabled ? 1 : 0);
-			sqlite3_bind_text(stmt, 3, task.sScheduleType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 4, task.sExecType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 5, task.sShellType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 6, task.sCodeText, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 7, task.sCustomText, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 8, task.sCronExpr, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 9, task.onceAt);
-			sqlite3_bind_int64(stmt, 10, task.intervalValue);
-			sqlite3_bind_text(stmt, 11, task.sIntervalUnit, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 12, task.startAt);
-			sqlite3_bind_int64(stmt, 13, task.nextRunAt);
-			sqlite3_bind_int(stmt, 14, task.timeoutSec);
-			sqlite3_bind_text(stmt, 15, task.sOverlapPolicy, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 16, task.sMisfirePolicy, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 17, task.sWorkDir, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int(stmt, 18, task.parallelLimit);
-			sqlite3_bind_int(stmt, 19, task.retryCount);
-			sqlite3_bind_int(stmt, 20, task.retryDelaySec);
-			sqlite3_bind_int64(stmt, 21, now);
-			sqlite3_bind_int64(stmt, 22, now);
-			if (sqlite3_step(stmt) == SQLITE_DONE) {
-				id = sqlite3_last_insert_rowid(G_DB);
-				ok = true;
-			}
-			sqlite3_finalize(stmt);
-		}
-	} else {
-		if (sqlite3_prepare_v3(G_DB,
-			"UPDATE sched_task SET name = ?, enabled = ?, scheduleType = ?, execType = ?, shellType = ?, codeText = ?, customText = ?, cronExpr = ?, onceAt = ?, intervalValue = ?, intervalUnit = ?, startAt = ?, nextRunAt = ?, timeoutSec = ?, overlapPolicy = ?, misfirePolicy = ?, workDir = ?, parallelLimit = ?, retryCount = ?, retryDelaySec = ?, retryState = 0, updateTime = ?, configRevision = configRevision + 1 WHERE id = ? AND isDelete = 0",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_text(stmt, 1, task.sName, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int(stmt, 2, task.enabled ? 1 : 0);
-			sqlite3_bind_text(stmt, 3, task.sScheduleType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 4, task.sExecType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 5, task.sShellType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 6, task.sCodeText, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 7, task.sCustomText, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 8, task.sCronExpr, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 9, task.onceAt);
-			sqlite3_bind_int64(stmt, 10, task.intervalValue);
-			sqlite3_bind_text(stmt, 11, task.sIntervalUnit, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 12, task.startAt);
-			sqlite3_bind_int64(stmt, 13, task.nextRunAt);
-			sqlite3_bind_int(stmt, 14, task.timeoutSec);
-			sqlite3_bind_text(stmt, 15, task.sOverlapPolicy, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 16, task.sMisfirePolicy, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 17, task.sWorkDir, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int(stmt, 18, task.parallelLimit);
-			sqlite3_bind_int(stmt, 19, task.retryCount);
-			sqlite3_bind_int(stmt, 20, task.retryDelaySec);
-			sqlite3_bind_int64(stmt, 21, now);
-			sqlite3_bind_int64(stmt, 22, id);
-			if (sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(G_DB) > 0) ok = true;
-			sqlite3_finalize(stmt);
-		}
+	Sched_BorrowTask(body, &task);
+	if (!Sched_TaskIsValidForSave(&task, message)) return false;
+	bool ok = DB_BeginWrite() && DB_EndWrite(Sched_WriteTask(&stmt, &task, id, update && !ValueHas(body, "enabled")));
+	sqlite3_finalize(stmt);
+	if (!ok) {
+		if (!update || !Sched_RejectManagedChange(id, message))
+			*message = xrtStrDup(update ? "任务不存在或保存失败" : "任务创建失败");
+		return false;
 	}
-	if (ok) {
-		if (outTaskId) *outTaskId = id;
-		if (outMessage) *outMessage = xrtStrDup(update ? "任务已更新" : "任务已创建");
-		Sched_NotifyChanged();
-	} else if (outMessage && !*outMessage) {
-		if (outMessage) *outMessage = xrtStrDup(update ? "任务不存在或保存失败" : "任务创建失败");
-	}
-	Sched_FreeTaskSnapshot(&task);
-	return ok;
+	*taskId = id ? id : sqlite3_last_insert_rowid(G_DB);
+	*message = xrtStrDup(update ? "任务已更新" : "任务已创建");
+	Sched_NotifyChanged();
+	return true;
 }
 
 static int64 Sched_FindTaskIdByName(const char* name)
@@ -1506,55 +1471,23 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 	return changed > 0;
 }
 
-static bool Sched_CopyTask(int64 id, str* outMessage, int64* outTaskId)
+static bool Sched_CopyTask(int64 id, str* message, int64* taskId)
 {
-	if (Sched_RejectManagedChange(id, outMessage)) return false;
-	SchedTaskSnapshot task;
 	sqlite3_stmt* stmt = NULL;
-	int64 now = XAdmin_UnixNowUs();
-	bool ok = false;
-
-	memset(&task, 0, sizeof(task));
-	if (!Sched_LoadTaskSnapshotById(G_DB, id, &task)) {
-		if (outMessage) *outMessage = xrtStrDup("任务不存在");
-		return false;
-	}
-	{
-		str copyName = xrtFormat("%s (copy)", task.sName);
-		if (sqlite3_prepare_v3(G_DB,
-			"INSERT INTO sched_task (name, enabled, scheduleType, execType, shellType, codeText, customText, cronExpr, onceAt, intervalValue, intervalUnit, startAt, nextRunAt, timeoutSec, overlapPolicy, misfirePolicy, workDir, parallelLimit, retryCount, retryDelaySec, retryState, createTime, updateTime, isDelete) "
-			"VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_text(stmt, 1, copyName, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 2, task.sScheduleType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 3, task.sExecType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 4, task.sShellType, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 5, task.sCodeText, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 6, task.sCustomText, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 7, task.sCronExpr, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 8, task.onceAt);
-			sqlite3_bind_int64(stmt, 9, task.intervalValue);
-			sqlite3_bind_text(stmt, 10, task.sIntervalUnit, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 11, task.startAt);
-			sqlite3_bind_int(stmt, 12, task.timeoutSec);
-			sqlite3_bind_text(stmt, 13, task.sOverlapPolicy, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 14, task.sMisfirePolicy, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 15, task.sWorkDir, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int(stmt, 16, task.parallelLimit);
-			sqlite3_bind_int(stmt, 17, task.retryCount);
-			sqlite3_bind_int(stmt, 18, task.retryDelaySec);
-			sqlite3_bind_int64(stmt, 19, now);
-			sqlite3_bind_int64(stmt, 20, now);
-			if (sqlite3_step(stmt) == SQLITE_DONE) {
-				if (outTaskId) *outTaskId = sqlite3_last_insert_rowid(G_DB);
-				ok = true;
-			}
-			sqlite3_finalize(stmt);
-		}
-		xrtFree(copyName);
-	}
-	Sched_FreeTaskSnapshot(&task);
-	if (outMessage) *outMessage = xrtStrDup(ok ? "任务已复制（停用状态）" : "任务复制失败");
+	bool ok = sqlite3_prepare_v2(G_DB,
+		"INSERT INTO sched_task(name,enabled,scheduleType,execType,shellType,codeText,customText,cronExpr,onceAt,"
+		"intervalValue,intervalUnit,startAt,timeoutSec,overlapPolicy,misfirePolicy,workDir,parallelLimit,"
+		"retryCount,retryDelaySec,createTime,updateTime) "
+		"SELECT name||' (copy)',0,scheduleType,execType,shellType,codeText,customText,cronExpr,onceAt,"
+		"intervalValue,intervalUnit,startAt,timeoutSec,overlapPolicy,misfirePolicy,workDir,parallelLimit,"
+		"retryCount,retryDelaySec,?1,?1 FROM sched_task WHERE id=?2 AND isDelete=0 AND systemKey IS NULL",
+		-1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs()) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, id) == SQLITE_OK &&
+		DB_BeginWrite() && DB_EndWrite(DB_Write(stmt, true));
+	sqlite3_finalize(stmt);
+	if (!ok && Sched_RejectManagedChange(id, message)) return false;
+	if (ok) *taskId = sqlite3_last_insert_rowid(G_DB);
+	*message = xrtStrDup(ok ? "任务已复制（停用状态）" : "任务不存在或复制失败");
 	return ok;
 }
 

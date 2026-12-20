@@ -10,13 +10,19 @@ static void Sched_Reply(XS_ResponseObject objResp, xvalue* ret)
 	xrtValueRelease(ret);
 }
 
-static void Sched_ReplyMessage(XS_ResponseObject objResp, bool ok, str message)
+static void Sched_ReplyTask(XS_ResponseObject objResp, bool ok, str message, int64 taskId)
 {
 	xvalue* ret = xrtValueObject();
 	ValueSetBool(ret, "result", ok);
 	ValueSetText(ret, "message", message ? message : "");
+	if (ok && taskId > 0) ValueSetInt(ret, "id", taskId);
 	Sched_Reply(objResp, ret);
 	xrtFree(message);
+}
+
+static void Sched_ReplyMessage(XS_ResponseObject resp, bool ok, str message)
+{
+	Sched_ReplyTask(resp, ok, message, 0);
 }
 
 /* 单条详情和导出共享配置列。导出不包含运行状态、系统任务及站点内 ID。 */
@@ -207,16 +213,7 @@ void Request_Sched_Task_Save(XS_ServerObject objServer, XS_HostObject objHost, X
 	form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
 	ok = Sched_SaveTaskRequest(form, update, &message, &taskId);
 	if (form) xrtValueRelease(form);
-	if (ok) {
-		xvalue* ret = xrtValueObject();
-		ValueSetBool(ret, "result", true);
-		ValueSetText(ret, "message", message ? message : "");
-		ValueSetInt(ret, "id", taskId);
-		Sched_Reply(objResp, ret);
-		xrtFree(message);
-		return;
-	}
-	Sched_ReplyMessage(objResp, false, message);
+	Sched_ReplyTask(objResp, ok, message, taskId);
 }
 
 // 任务删除
@@ -287,16 +284,8 @@ void Request_Sched_Task_Copy(XS_ServerObject objServer, XS_HostObject objHost, X
 		return;
 	}
 	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
-	if (Sched_CopyTask(Util_ParseI64(idText), &message, &taskId)) {
-		xvalue* ret = xrtValueObject();
-		ValueSetBool(ret, "result", true);
-		ValueSetText(ret, "message", message ? message : "");
-		ValueSetInt(ret, "id", taskId);
-		Sched_Reply(objResp, ret);
-		xrtFree(message);
-		return;
-	}
-	Sched_ReplyMessage(objResp, false, message);
+	bool ok = Sched_CopyTask(Util_ParseI64(idText), &message, &taskId);
+	Sched_ReplyTask(objResp, ok, message, taskId);
 }
 
 // 示例任务
@@ -312,16 +301,8 @@ void Request_Sched_Task_Example(XS_ServerObject objServer, XS_HostObject objHost
 		return;
 	}
 	xsReqQueryValue(objReq, "kind", kind, sizeof(kind));
-	if (Sched_CreateExampleTask(kind[0] == 'c' ? "c" : "shell", &message, &taskId)) {
-		xvalue* ret = xrtValueObject();
-		ValueSetBool(ret, "result", true);
-		ValueSetText(ret, "message", message ? message : "");
-		ValueSetInt(ret, "id", taskId);
-		Sched_Reply(objResp, ret);
-		xrtFree(message);
-		return;
-	}
-	Sched_ReplyMessage(objResp, false, message);
+	bool ok = Sched_CreateExampleTask(kind[0] == 'c' ? "c" : "shell", &message, &taskId);
+	Sched_ReplyTask(objResp, ok, message, taskId);
 }
 
 // 批量：启用/停用/删除/运行
@@ -371,7 +352,7 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 {
 	xvalue* form;
 	SchedTaskSnapshot task;
-	xvalue* list = xrtValueArray();
+	xvalue* list;
 	int64 cursor;
 	int i;
 
@@ -383,13 +364,13 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
 	memset(&task, 0, sizeof(task));
 	if (form && xrtValueType(form) == XVALUE_OBJECT)
-		Sched_ReadTaskFieldFromBody(form, &task);
-	if (form) xrtValueRelease(form);
+		Sched_BorrowTask(form, &task);
 	if (!Sched_TaskIsValidForSave(&task, NULL)) {
-		Sched_FreeTaskSnapshot(&task);
+		xrtValueRelease(form);
 		Sched_ReplyMessage(objResp, false, xrtStrDup("任务参数无效，无法预览"));
 		return;
 	}
+	list = ValueArray();
 	cursor = XAdmin_UnixNowUs();
 	for (i = 0; i < 5; i++) {
 		int64 next = Sched_CalcNextTime(&task, cursor);
@@ -403,7 +384,7 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 		if (Sched_TextEquals(task.sScheduleType, "once")) break;
 		cursor = next + 1;   /* 开区间：下一次计算严格晚于本次触发点 */
 	}
-	Sched_FreeTaskSnapshot(&task);
+	xrtValueRelease(form);
 	{
 		xvalue* ret = xrtValueObject();
 		ValueSetBool(ret, "result", true);

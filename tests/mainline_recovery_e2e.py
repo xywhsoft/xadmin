@@ -131,6 +131,28 @@ def main():
         assert not admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
         other = admin('POST', '/admin/sched/task/save', dict(task, enabled=0, name='other'))['id']
 
+        save = '/admin/sched/task/save'
+        copy = f'/admin/sched/task/copy?id={once}'
+        for timing, action in (('BEFORE', 'IGNORE'), ('AFTER', "FAIL,'test'")):
+            sql(f"CREATE TRIGGER reject_task {timing} INSERT ON sched_task BEGIN SELECT RAISE({action}); END")
+            assert 'id' not in admin('POST', save, task, False)
+            assert 'id' not in admin('POST', copy, result=False)
+            sql('DROP TRIGGER reject_task')
+        sql("CREATE TRIGGER reject_edit AFTER UPDATE ON sched_task WHEN new.name='rejected' "
+            "BEGIN SELECT RAISE(FAIL,'test'); END")
+        admin('PUT', save, dict(task, id=other, name='rejected'), False)
+        sql('DROP TRIGGER reject_edit')
+        assert sql('SELECT name FROM sched_task WHERE systemKey IS NULL ORDER BY id') == [('review-edited',), ('other',)]
+        sql('UPDATE sched_task SET pendingRun=1 WHERE id=?', (other,))
+        edit = dict(task, name='other', id=other)
+        del edit['enabled']
+        admin('PUT', save, edit)
+        assert sql('SELECT enabled,pendingRun,nextRunAt FROM sched_task WHERE id=?', (other,)) == [(0, 0, 0)]
+        duplicate = admin('POST', copy)['id']
+        assert sql('SELECT name,enabled,nextRunAt,codeText FROM sched_task WHERE id=?', (duplicate,)) == [
+            ('review-edited (copy)', 0, 0, task['codeText'])]
+        admin('DELETE', f'/admin/sched/task/delete?id={duplicate}')
+
         listed = admin('GET', '/admin/sched/tasks?search=review-edited')
         assert listed['count'] == 1 and listed['data'][0]['id'] == once and not listed['data'][0]['managed']
         sql("INSERT INTO sched_run_log(taskId,status) VALUES(?,'success'),(?,'failed'),(?,'success'),(?,'failed')",
