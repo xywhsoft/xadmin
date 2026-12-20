@@ -104,6 +104,12 @@ static void Sched_ExportCommon(XS_RequestObject req, XS_ResponseObject resp, boo
 	xrtFree(json);
 }
 
+static void Sched_SetTimeText(xvalue* row, const char* key, int64 us)
+{
+	if (us > 0) ValueSetOwnedText(row, key, TimeText(us, TIME_TEXT_DATETIME));
+	else ValueSetText(row, key, "");
+}
+
 static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
 {
 	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
@@ -126,14 +132,18 @@ static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "lastStatus", Sched_SQLiteTextOrEmpty(stmt, 16));
 	ValueSetText(row, "lastMessage", Sched_SQLiteTextOrEmpty(stmt, 17));
 	ValueSetInt(row, "lastExitCode", sqlite3_column_int(stmt, 18));
-	ValueSetOwnedText(row, "nextRunText", TimeText(sqlite3_column_int64(stmt, 9), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "lastRunText", TimeText(sqlite3_column_int64(stmt, 10), TIME_TEXT_DATETIME));
+	Sched_SetTimeText(row, "nextRunText", sqlite3_column_int64(stmt, 9));
+	Sched_SetTimeText(row, "lastRunText", sqlite3_column_int64(stmt, 10));
+	Sched_SetTimeText(row, "lastFinishText", sqlite3_column_int64(stmt, 11));
 	int64 onceAt = sqlite3_column_int64(stmt, 19), startAt = sqlite3_column_int64(stmt, 20);
 	if (onceAt > 0) ValueSetOwnedText(row, "onceAtText", TimeText(onceAt, TIME_TEXT_DATETIME));
 	if (startAt > 0) ValueSetOwnedText(row, "startAtText", TimeText(startAt, TIME_TEXT_DATETIME));
 	ValueSetInt(row, "intervalValue", sqlite3_column_int64(stmt, 21));
 	ValueSetText(row, "intervalUnit", Sched_SQLiteTextOrEmpty(stmt, 22));
 	ValueSetText(row, "cronExpr", Sched_SQLiteTextOrEmpty(stmt, 23));
+	ValueSetBool(row, "isRunning", sqlite3_column_int(stmt, 25) != 0);
+	ValueSetInt(row, "parallelLimit", sqlite3_column_int(stmt, 26));
+	ValueSetText(row, "workDir", Sched_SQLiteTextOrEmpty(stmt, 27));
 }
 
 // 任务列表
@@ -152,7 +162,8 @@ void Request_Sched_Tasks(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	TableQuery query = {
 		"id, name, enabled, scheduleType, execType, shellType, overlapPolicy, misfirePolicy, timeoutSec, "
 		"nextRunAt, lastRunAt, lastFinishAt, runningCount, pendingRun, retryCount, retryState, lastStatus, "
-		"lastMessage, lastExitCode, onceAt, startAt, intervalValue, intervalUnit, cronExpr, systemKey",
+		"lastMessage, lastExitCode, onceAt, startAt, intervalValue, intervalUnit, cronExpr, systemKey, "
+		"isRunning OR runningCount>0, parallelLimit, workDir",
 		*search ? "sched_task WHERE isDelete = 0" SCHED_NAME_FILTER : "sched_task WHERE isDelete = 0",
 		"id DESC", Sched_FillTaskRow, 0, {search}};
 	Table_Page(objReq, objResp, &query);
@@ -401,10 +412,8 @@ static void Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1));
 	ValueSetText(row, "taskName", Sched_SQLiteTextOrEmpty(stmt, 2));
 	ValueSetText(row, "triggerSource", Sched_SQLiteTextOrEmpty(stmt, 3));
-	ValueSetOwnedText(row, "startTimeText", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
-	if (sqlite3_column_int64(stmt, 5) > 0)
-		ValueSetOwnedText(row, "finishTimeText", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
-	else ValueSetText(row, "finishTimeText", "");
+	Sched_SetTimeText(row, "startTimeText", sqlite3_column_int64(stmt, 4));
+	Sched_SetTimeText(row, "finishTimeText", sqlite3_column_int64(stmt, 5));
 	ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6));
 	ValueSetText(row, "status", Sched_SQLiteTextOrEmpty(stmt, 7));
 	ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8));

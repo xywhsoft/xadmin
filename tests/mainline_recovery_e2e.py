@@ -270,7 +270,12 @@ def main():
             sql('DROP TRIGGER reject_task_batch')
         admin('POST', batch + 'enable', {'ids': [other], 'op': 'enable'})
         assert sql('SELECT enabled,nextRunAt=onceAt FROM sched_task WHERE id=?', (other,)) == [(1, 1)]
-        sql('UPDATE sched_task SET runningCount=1,isRunning=1,pendingRun=1,retryState=1 WHERE id=?', (other,))
+        sql("UPDATE sched_task SET runningCount=1,isRunning=1,pendingRun=1,retryState=1,parallelLimit=2,"
+            "workDir='temp',lastFinishAt=? WHERE id=?", (stamp, other))
+        running = admin('GET', '/admin/sched/tasks?search=other')['data']
+        row = next(r for r in running if r['id'] == other)
+        assert row['isRunning'] and row['parallelLimit'] == 2 and row['workDir'] == 'temp'
+        assert not row['lastRunText'] and row['lastFinishText'] == start and 'codeText' not in row
         admin('DELETE', f'/admin/sched/task/delete?id={other}', result=False)
         admin('POST', f'/admin/sched/task/enable?id={other}&enabled=0')
         assert sql('SELECT enabled,nextRunAt,pendingRun,retryState,runningCount FROM sched_task WHERE id=?',

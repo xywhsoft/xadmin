@@ -131,7 +131,7 @@
 <script type="text/html" id="Tpl_Sched_Runtime">
 	<div class="sched-runtime-cell">
 		<div>并发：{{= d.runningCount || 0 }}{{# if(d.parallelLimit > 0){ }} / {{= d.parallelLimit }}{{# } }}</div>
-		<div class="meta">待补跑：{{= d.pendingRun || 0 }}</div>
+		<div class="meta">待补跑：{{= d.pendingRun ? 1 : 0 }}</div>
 	</div>
 </script>
 
@@ -587,6 +587,11 @@ layui.use(['table', 'layer', 'form', 'dropdown'], function(){
 			},
 		skin: 'line',
 		cellMinWidth: 80,
+		done: function(){
+			$('#sched_search').val(searchKeyword);
+			initBatchDropdown();
+			initExportDropdown();
+		},
 		parseData: function(res){
 			res = res || {};
 			res.data = normalizeRows(res.data);
@@ -708,7 +713,5 @@ layui.use(['table', 'layer', 'form', 'dropdown'], function(){
 		}
 	});
 
-	initBatchDropdown();
-	initExportDropdown();
 });
 </script>
