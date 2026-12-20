@@ -1052,17 +1052,18 @@ bool Sched_RunNow(int64 id, str* outMessage)
 
 /* 分别查找已到期和排队的任务。两边命中同一任务时只取首行，
  * 完整配置由 Sched_StartTaskRunInternal 在写事务中读取并复核。 */
-static int64 Sched_FetchDueTaskId(sqlite3* db, sqlite3_stmt** query, int64 now)
+static int64 Sched_FetchDueTaskId(sqlite3* db, sqlite3_stmt** query, int64 now, int64 cutoff)
 {
 	int64 id = 0;
 	if (!*query && sqlite3_prepare_v3(db,
-		"SELECT id, nextRunAt FROM sched_task WHERE isDelete=0 AND enabled=1 AND nextRunAt>0 AND nextRunAt<=? "
+		"SELECT id, nextRunAt FROM sched_task WHERE isDelete=0 AND enabled=1 AND nextRunAt>=? AND nextRunAt<=? "
 		"UNION ALL SELECT id, nextRunAt FROM sched_task WHERE isDelete=0 AND enabled=1 AND pendingRun=1 "
 		"AND runningCount=0 AND overlapPolicy='queue_one' AND scheduleType<>'once' "
 		"ORDER BY nextRunAt, id LIMIT 1", -1, 0, query, NULL) != SQLITE_OK)
 		return 0;
 	sqlite3_stmt* stmt = *query;
-	sqlite3_bind_int64(stmt, 1, now);
+	sqlite3_bind_int64(stmt, 1, cutoff ? cutoff : 1);
+	sqlite3_bind_int64(stmt, 2, now);
 	if (sqlite3_step(stmt) == SQLITE_ROW) id = sqlite3_column_int64(stmt, 0);
 	sqlite3_reset(stmt);
 	return id;
@@ -1082,45 +1083,49 @@ static int64 Sched_QueryNextWakeTime(sqlite3* db)
 	return next;
 }
 
-static void Sched_ApplyMisfirePolicies(sqlite3* db)
+/* 两个查询的前两列是各自的状态，其余列只在当前行有效。 */
+#define SCHED_TIME_COLUMNS "scheduleType,onceAt,intervalValue,intervalUnit,startAt,cronExpr"
+static int64 Sched_NextFromRow(sqlite3_stmt* row, int64 now, bool skipped)
 {
-	sqlite3_stmt* stmt = NULL;
-	sqlite3_stmt* stmtUpd = NULL;
-	int64 now = XAdmin_UnixNowUs();
+	SchedTaskSnapshot task = {0};
+	task.sScheduleType = (str)Sched_SQLiteTextOrEmpty(row, 2);
+	if (skipped && Sched_TextEquals(task.sScheduleType, "once")) return 0;
+	task.onceAt = sqlite3_column_int64(row, 3);
+	task.intervalValue = sqlite3_column_int64(row, 4);
+	task.sIntervalUnit = (str)Sched_SQLiteTextOrEmpty(row, 5);
+	task.startAt = sqlite3_column_int64(row, 6);
+	task.sCronExpr = (str)Sched_SQLiteTextOrEmpty(row, 7);
+	return Sched_CalcNextTime(&task, now);
+}
 
-	if (sqlite3_prepare_v3(db,
-		"SELECT id, misfirePolicy FROM sched_task WHERE isDelete = 0 AND enabled = 1 AND nextRunAt > 0 AND nextRunAt < ?",
-		-1, 0, &stmt, NULL) != SQLITE_OK)
-		return;
-	sqlite3_bind_int64(stmt, 1, now);
-	while (sqlite3_step(stmt) == SQLITE_ROW) {
-		int64 id = sqlite3_column_int64(stmt, 0);
-		const char* policy = Sched_SQLiteTextOrEmpty(stmt, 1);
-		if (Sched_TextEquals(policy, "run_once")) {
-			if (sqlite3_prepare_v3(db, "UPDATE sched_task SET nextRunAt = ? WHERE id = ?", -1, 0, &stmtUpd, NULL) == SQLITE_OK) {
-				sqlite3_bind_int64(stmtUpd, 1, now);
-				sqlite3_bind_int64(stmtUpd, 2, id);
-				sqlite3_step(stmtUpd);
-				sqlite3_finalize(stmtUpd);
-			}
-		} else {
-			/* skip：重算下一跳，避免启动即补跑 */
-			SchedTaskSnapshot task;
-			memset(&task, 0, sizeof(task));
-			if (Sched_LoadTaskSnapshotById(db, id, &task)) {
-				int64 next = Sched_TextEquals(task.sScheduleType, "once") ? 0 : Sched_CalcNextTime(&task, now);
-				if (sqlite3_prepare_v3(db, "UPDATE sched_task SET nextRunAt=?,enabled=(?>0) WHERE id=?", -1, 0, &stmtUpd, NULL) == SQLITE_OK) {
-					sqlite3_bind_int64(stmtUpd, 1, next);
-					sqlite3_bind_int64(stmtUpd, 2, next);
-					sqlite3_bind_int64(stmtUpd, 3, id);
-					sqlite3_step(stmtUpd);
-					sqlite3_finalize(stmtUpd);
-				}
-				Sched_FreeTaskSnapshot(&task);
-			}
-		}
+/* 每次从到期索引取第一项，释放游标后再改索引键。整批提交后才允许领取旧任务。 */
+static bool Sched_ApplyMisfirePolicies(sqlite3* db, int64 cutoff)
+{
+	sqlite3_stmt *row = NULL, *update = NULL;
+	if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) return false;
+	bool ok = sqlite3_prepare_v2(db, "SELECT id,misfirePolicy," SCHED_TIME_COLUMNS
+		" FROM sched_task WHERE isDelete=0 AND enabled=1 AND nextRunAt>0 AND nextRunAt<? "
+		"ORDER BY nextRunAt,id LIMIT 1", -1, &row, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(row, 1, cutoff) == SQLITE_OK &&
+		sqlite3_prepare_v2(db, "UPDATE sched_task SET nextRunAt=?1,enabled=(?1>0) WHERE id=?2", -1, &update, NULL) == SQLITE_OK;
+	int rc = SQLITE_ERROR;
+	int64 previous = 0;
+	while (ok && (rc = sqlite3_step(row)) == SQLITE_ROW) {
+		int64 id = sqlite3_column_int64(row, 0);
+		int64 next = Sched_TextEquals(Sched_SQLiteTextOrEmpty(row, 1), "run_once") ?
+			cutoff : Sched_NextFromRow(row, cutoff, true);
+		sqlite3_reset(row);
+		ok = id != previous && sqlite3_bind_int64(update, 1, next) == SQLITE_OK &&
+			sqlite3_bind_int64(update, 2, id) == SQLITE_OK &&
+			sqlite3_step(update) == SQLITE_DONE && sqlite3_changes(db) == 1;
+		sqlite3_reset(update);
+		previous = id;
 	}
-	sqlite3_finalize(stmt);
+	sqlite3_finalize(row);
+	sqlite3_finalize(update);
+	if (ok && rc == SQLITE_DONE && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) return true;
+	sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+	return false;
 }
 
 static int32 Sched_ThreadProc(ptr param)
@@ -1131,7 +1136,7 @@ static int32 Sched_ThreadProc(ptr param)
 	(void)param;
 
 	if (!db) return 1;
-	Sched_ApplyMisfirePolicies(db);
+	int64 cutoff = XAdmin_UnixNowUs();
 	while (true) {
 		int64 now, nextWake, waitMicro;
 
@@ -1141,10 +1146,13 @@ static int32 Sched_ThreadProc(ptr param)
 
 		now = XAdmin_UnixNowUs();
 		if (now >= pluginTick) {
+			/* 恢复失败时仍可处理启动后到期的任务，重试时不移动启动时间。 */
+			if (cutoff && Sched_ApplyMisfirePolicies(db, cutoff)) cutoff = 0;
+			else if (cutoff && !pluginTick) printf("[sched][error] overdue tasks deferred until recovery succeeds\n");
 			Plugin_RunPeriodicTasks(now);
 			pluginTick = now + 1000000;
 		}
-		int64 id = Sched_FetchDueTaskId(db, &due, now);
+		int64 id = Sched_FetchDueTaskId(db, &due, now, cutoff);
 		if (id > 0 && Sched_StartTaskRunInternal(id, "scheduler", false, true, NULL)) continue;
 		nextWake = Sched_QueryNextWakeTime(db);
 		xrtMutexLock(G_SchedLock);
@@ -1461,7 +1469,7 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 	}
 	int64 now = XAdmin_UnixNowUs();
 	bool ok = sqlite3_prepare_v3(G_DB,
-		"SELECT systemKey IS NOT NULL,isRunning OR runningCount>0,scheduleType,onceAt,intervalValue,intervalUnit,startAt,cronExpr "
+		"SELECT systemKey IS NOT NULL,isRunning OR runningCount>0," SCHED_TIME_COLUMNS " "
 		"FROM sched_task WHERE id=? AND isDelete=0", -1, 0, &row, NULL) == SQLITE_OK &&
 		sqlite3_prepare_v3(G_DB, sql, -1, 0, &update, NULL) == SQLITE_OK;
 	for (size_t i = 0; ok && i < count; ++i) {
@@ -1477,16 +1485,7 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 			sqlite3_reset(row);
 			continue;
 		}
-		if (enabled) {
-			SchedTaskSnapshot task = {0};
-			task.sScheduleType = (str)Sched_SQLiteTextOrEmpty(row, 2);
-			task.onceAt = sqlite3_column_int64(row, 3);
-			task.intervalValue = sqlite3_column_int64(row, 4);
-			task.sIntervalUnit = (str)Sched_SQLiteTextOrEmpty(row, 5);
-			task.startAt = sqlite3_column_int64(row, 6);
-			task.sCronExpr = (str)Sched_SQLiteTextOrEmpty(row, 7);
-			next = Sched_CalcNextTime(&task, now);
-		}
+		if (enabled) next = Sched_NextFromRow(row, now, false);
 		sqlite3_reset(row);
 		ok = sqlite3_bind_int64(update, 1, now) == SQLITE_OK && sqlite3_bind_int64(update, 2, id) == SQLITE_OK &&
 			(remove || (sqlite3_bind_int(update, 3, enabled) == SQLITE_OK && sqlite3_bind_int64(update, 4, next) == SQLITE_OK)) &&

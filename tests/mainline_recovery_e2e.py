@@ -321,6 +321,10 @@ def main():
         "misfirePolicy='run_once',scheduleType='once',codeText='@echo resumed' WHERE id=?", (parallel,))
     sql("INSERT INTO sched_run_log(taskId,taskName,startTime,status) VALUES(?,'interrupted',?,'running')",
         (parallel, now))
+    missed = sql("INSERT INTO sched_task(name,scheduleType,execType,shellType,codeText,onceAt,nextRunAt) "
+                 "VALUES('missed','once','shell','cmd','@echo skipped',2,2) RETURNING id")[0][0]
+    sql(f"CREATE TRIGGER block_skip BEFORE UPDATE ON sched_task WHEN old.id={missed} AND new.enabled=0 "
+        "AND old.runningCount=0 BEGIN SELECT RAISE(IGNORE); END")
     pending = sql("INSERT INTO content_generation(model_id,target_revision,plugin_xid,status,create_time) "
                   "SELECT id,3,?,'pending',? FROM content_model WHERE xid=? RETURNING id", (model, now, model))[0][0]
     previous = target.parent / '.content-previous' / model
@@ -329,12 +333,26 @@ def main():
     with server(site, port):
         assert request(port, 'GET', public_list)[0] == 200 and applied() == 2
         assert sql('SELECT status FROM content_generation WHERE id=?', (pending,)) == [('failed',)]
+        due = time.time_ns() // 1000 + 300000
+        fresh = sql("INSERT INTO sched_task(name,scheduleType,execType,shellType,codeText,onceAt,nextRunAt) "
+                    "VALUES('fresh','once','shell','cmd','@echo fresh',?,?) RETURNING id", (due, due))[0][0]
+        for _ in range(60):
+            if sql('SELECT lastStatus FROM sched_task WHERE id=?', (fresh,)) == [('success',)]:
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('recovery blocked a newly due task')
+        assert sql('SELECT nextRunAt FROM sched_task WHERE id=?', (parallel,)) == [(1,)]
+        assert not sql('SELECT id FROM sched_run_log WHERE taskId=?', (missed,))
+        sql('DROP TRIGGER block_skip')
         for _ in range(60):
             if sql('SELECT lastStatus FROM sched_task WHERE id=?', (parallel,))[0][0] == 'success':
                 break
             time.sleep(.1)
         else:
             raise AssertionError('interrupted task did not resume')
+        assert sql('SELECT enabled,nextRunAt FROM sched_task WHERE id=?', (missed,)) == [(0, 0)]
+        assert not sql('SELECT id FROM sched_run_log WHERE taskId=?', (missed,))
         assert sql("SELECT status FROM sched_run_log WHERE taskName='interrupted'") == [('interrupted',)]
     assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == root_digest
     print('PASS interrupted package publication and scheduler task recover on restart')
