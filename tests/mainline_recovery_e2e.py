@@ -206,7 +206,28 @@ def main():
         assert exported({'ids': [once, once]}) == ['review-edited']
         for body in ({}, {'ids': []}, {'ids': once}, {'ids': [0, None, False]}):
             assert not exported(body)
-        admin('DELETE', f'/admin/sched/task/delete?id={once}')
+        batch = '/admin/sched/task/batch_'
+        pair = [once, other]
+        for body in ({'op': 'delete'}, {'op': 'enable', 'enabled': False}, {'enabled': 2}):
+            admin('POST', batch + 'enable', dict(body, ids=pair), False)
+        for action in ("FAIL,'test'", "IGNORE"):
+            sql(f"CREATE TRIGGER reject_task_batch BEFORE UPDATE ON sched_task WHEN old.id={other} "
+                f"BEGIN SELECT RAISE({action}); END")
+            admin('POST', batch + 'enable', {'ids': pair, 'enabled': True}, False)
+            admin('POST', batch + 'delete', {'ids': pair, 'op': 'delete'}, False)
+            assert sql('SELECT enabled,isDelete FROM sched_task WHERE id IN (?,?)', pair) == [(0, 0)] * 2
+            sql('DROP TRIGGER reject_task_batch')
+        admin('POST', batch + 'enable', {'ids': [other], 'op': 'enable'})
+        assert sql('SELECT enabled,nextRunAt=onceAt FROM sched_task WHERE id=?', (other,)) == [(1, 1)]
+        sql('UPDATE sched_task SET runningCount=1,isRunning=1,pendingRun=1,retryState=1 WHERE id=?', (other,))
+        admin('DELETE', f'/admin/sched/task/delete?id={other}', result=False)
+        admin('POST', f'/admin/sched/task/enable?id={other}&enabled=0')
+        assert sql('SELECT enabled,nextRunAt,pendingRun,retryState,runningCount FROM sched_task WHERE id=?',
+                   (other,)) == [(0, 0, 0, 0, 1)]
+        managed = sql('SELECT id FROM sched_task WHERE systemKey IS NOT NULL')[0][0]
+        admin('POST', batch + 'delete', {'ids': [managed, other, once]})
+        assert sql('SELECT isDelete FROM sched_task WHERE id=?', (managed,)) == [(0,)]
+        sql('UPDATE sched_task SET runningCount=0,isRunning=0 WHERE id=?', (other,))
         assert exported({'ids': [other, once]}) == ['other']
         admin('DELETE', f'/admin/sched/task/delete?id={other}')
 

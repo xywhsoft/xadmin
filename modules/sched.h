@@ -1437,57 +1437,74 @@ static int64 Sched_FindTaskIdByName(const char* name)
 	return id;
 }
 
-bool Sched_DeleteTask(int64 id, str* outMessage)
+/* 先锁定写事务，运行中、系统托管或不存在的目标可跳过，其余任务一起提交。
+ * 启用时只借用计算下次执行时间所需的字段，不加载脚本和自定义数据。 */
+static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabled, str* message)
 {
-	if (Sched_RejectManagedChange(id, outMessage)) return false;
-	sqlite3_stmt* stmt = NULL;
-
-	if (sqlite3_prepare_v3(G_DB, "UPDATE sched_task SET isDelete = 1, enabled = 0, updateTime = ? WHERE id = ? AND isDelete = 0",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		if (outMessage) *outMessage = xrtStrDup("删除失败");
+	sqlite3_stmt *row = NULL, *update = NULL;
+	size_t count = ids && xrtValueType(ids) == XVALUE_ARRAY ? xrtValueCount(ids) : single > 0;
+	size_t changed = 0;
+	const char* reason = "任务不存在";
+	const char* sql = remove ?
+		"UPDATE sched_task SET isDelete=1,enabled=0,nextRunAt=0,pendingRun=0,retryState=0,updateTime=?1 "
+		"WHERE id=?2 AND isDelete=0 AND systemKey IS NULL AND isRunning=0 AND runningCount=0" :
+		"UPDATE sched_task SET updateTime=?1,enabled=?3,nextRunAt=?4,configRevision=configRevision+(enabled<>?3),"
+		"pendingRun=CASE WHEN ?3 THEN pendingRun ELSE 0 END,retryState=CASE WHEN ?3 THEN retryState ELSE 0 END "
+		"WHERE id=?2 AND isDelete=0 AND systemKey IS NULL";
+	if (!count) {
+		*message = xrtStrDup("缺少任务 ID");
 		return false;
 	}
-	sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
-	sqlite3_bind_int64(stmt, 2, id);
-	{
-		bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(G_DB) > 0;
-		sqlite3_finalize(stmt);
-		if (outMessage) *outMessage = xrtStrDup(ok ? "任务已删除" : "任务不存在");
-		Sched_NotifyChanged();
-		return ok;
+	if (sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
+		*message = xrtStrDup("无法启动任务更新事务");
+		return false;
 	}
-}
-
-bool Sched_SetEnabled(int64 id, bool enabled, str* outMessage)
-{
-	if (Sched_RejectManagedChange(id, outMessage)) return false;
-	sqlite3_stmt* stmt = NULL;
-	SchedTaskSnapshot task;
 	int64 now = XAdmin_UnixNowUs();
-
-	memset(&task, 0, sizeof(task));
-	if (!Sched_LoadTaskSnapshotById(G_DB, id, &task)) {
-		if (outMessage) *outMessage = xrtStrDup("任务不存在");
+	bool ok = sqlite3_prepare_v3(G_DB,
+		"SELECT systemKey IS NOT NULL,isRunning OR runningCount>0,scheduleType,onceAt,intervalValue,intervalUnit,startAt,cronExpr "
+		"FROM sched_task WHERE id=? AND isDelete=0", -1, 0, &row, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v3(G_DB, sql, -1, 0, &update, NULL) == SQLITE_OK;
+	for (size_t i = 0; ok && i < count; ++i) {
+		int64 id = ids ? ValueArrayInt(ids, i) : single;
+		if (id <= 0) continue;
+		int64 next = 0;
+		int rc = sqlite3_bind_int64(row, 1, id);
+		if (rc == SQLITE_OK) rc = sqlite3_step(row);
+		if (rc != SQLITE_ROW && rc != SQLITE_DONE) { ok = false; break; }
+		if (rc == SQLITE_DONE || sqlite3_column_int(row, 0) || (remove && sqlite3_column_int(row, 1))) {
+			if (rc == SQLITE_ROW) reason = sqlite3_column_int(row, 0) ?
+				"此系统任务由全局配置管理，请在设置中调整" : "运行中的任务不能删除";
+			sqlite3_reset(row);
+			continue;
+		}
+		if (enabled) {
+			SchedTaskSnapshot task = {0};
+			task.sScheduleType = (str)Sched_SQLiteTextOrEmpty(row, 2);
+			task.onceAt = sqlite3_column_int64(row, 3);
+			task.intervalValue = sqlite3_column_int64(row, 4);
+			task.sIntervalUnit = (str)Sched_SQLiteTextOrEmpty(row, 5);
+			task.startAt = sqlite3_column_int64(row, 6);
+			task.sCronExpr = (str)Sched_SQLiteTextOrEmpty(row, 7);
+			next = Sched_CalcNextTime(&task, now);
+		}
+		sqlite3_reset(row);
+		ok = sqlite3_bind_int64(update, 1, now) == SQLITE_OK && sqlite3_bind_int64(update, 2, id) == SQLITE_OK &&
+			(remove || (sqlite3_bind_int(update, 3, enabled) == SQLITE_OK && sqlite3_bind_int64(update, 4, next) == SQLITE_OK)) &&
+			DB_Write(update, true);
+		if (ok) ++changed;
+	}
+	sqlite3_finalize(row);
+	sqlite3_finalize(update);
+	if (!ok || sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+		*message = xrtStrDup("任务操作失败");
 		return false;
 	}
-	if (sqlite3_prepare_v3(G_DB, "UPDATE sched_task SET enabled = ?, nextRunAt = ?, updateTime = ? WHERE id = ? AND isDelete = 0",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		Sched_FreeTaskSnapshot(&task);
-		if (outMessage) *outMessage = xrtStrDup("操作失败");
-		return false;
-	}
-	sqlite3_bind_int(stmt, 1, enabled ? 1 : 0);
-	sqlite3_bind_int64(stmt, 2, enabled ? Sched_CalcNextTime(&task, now) : 0);
-	sqlite3_bind_int64(stmt, 3, now);
-	sqlite3_bind_int64(stmt, 4, id);
-	{
-		bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(G_DB) > 0;
-		sqlite3_finalize(stmt);
-		Sched_FreeTaskSnapshot(&task);
-		if (outMessage) *outMessage = xrtStrDup(ok ? (enabled ? "任务已启用" : "任务已停用") : "任务不存在");
-		Sched_NotifyChanged();
-		return ok;
-	}
+	if (changed) Sched_NotifyChanged();
+	if (ids) *message = xrtFormat("%s %lld 个任务，跳过 %lld 个", remove ? "已删除" : "已更新",
+		(long long)changed, (long long)(count - changed));
+	else *message = xrtStrDup(!changed ? reason : remove ? "任务已删除" : enabled ? "任务已启用" : "任务已停用");
+	return changed > 0;
 }
 
 static bool Sched_CopyTask(int64 id, str* outMessage, int64* outTaskId)
@@ -1599,48 +1616,6 @@ bool Sched_RunNowBatch(xvalue* ids, int64* queued, int64* skipped, int64* failed
 	}
 	if (outMessage) *outMessage = xrtFormat("已触发 %lld，跳过 %lld，失败 %lld",
 		(long long)(queued ? *queued : 0), (long long)(skipped ? *skipped : 0), (long long)(failed ? *failed : 0));
-	return true;
-}
-
-bool Sched_SetEnabledBatch(xvalue* ids, bool enabled, int64* affected, str* outMessage)
-{
-	size_t i, count;
-	int64 n = 0;
-	str message = NULL;
-
-	if (!ids || xrtValueType(ids) != XVALUE_ARRAY) {
-		if (outMessage) *outMessage = xrtStrDup("缺少任务 ID 列表");
-		return false;
-	}
-	count = xrtValueCount(ids);
-	for (i = 0; i < count; i++) {
-		if (Sched_SetEnabled(ValueArrayInt(ids, i), enabled, &message)) n++;
-		xrtFree(message);
-		message = NULL;
-	}
-	if (affected) *affected = n;
-	if (outMessage) *outMessage = xrtFormat("已更新 %lld 个任务", (long long)n);
-	return true;
-}
-
-bool Sched_DeleteTaskBatch(xvalue* ids, int64* affected, str* outMessage)
-{
-	size_t i, count;
-	int64 n = 0;
-	str message = NULL;
-
-	if (!ids || xrtValueType(ids) != XVALUE_ARRAY) {
-		if (outMessage) *outMessage = xrtStrDup("缺少任务 ID 列表");
-		return false;
-	}
-	count = xrtValueCount(ids);
-	for (i = 0; i < count; i++) {
-		if (Sched_DeleteTask(ValueArrayInt(ids, i), &message)) n++;
-		xrtFree(message);
-		message = NULL;
-	}
-	if (affected) *affected = n;
-	if (outMessage) *outMessage = xrtFormat("已删除 %lld 个任务", (long long)n);
 	return true;
 }
 

@@ -217,10 +217,8 @@ void Request_Sched_Task_Delete(XS_ServerObject objServer, XS_HostObject objHost,
 		return;
 	}
 	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
-	if (Sched_DeleteTask(Util_ParseI64(idText), &message))
-		Sched_ReplyMessage(objResp, true, message);
-	else
-		Sched_ReplyMessage(objResp, false, message);
+	bool ok = Sched_ChangeTasks(Util_ParseI64(idText), NULL, true, false, &message);
+	Sched_ReplyMessage(objResp, ok, message);
 }
 
 // 任务启用/停用
@@ -236,10 +234,12 @@ void Request_Sched_Task_Enable(XS_ServerObject objServer, XS_HostObject objHost,
 	}
 	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
 	xsReqQueryValue(objReq, "enabled", on, sizeof(on));
-	if (Sched_SetEnabled(Util_ParseI64(idText), on[0] == '1', &message))
-		Sched_ReplyMessage(objResp, true, message);
-	else
-		Sched_ReplyMessage(objResp, false, message);
+	if (strcmp(on, "0") && strcmp(on, "1")) {
+		Sched_ReplyMessage(objResp, false, xrtStrDup("无效的任务启用状态"));
+		return;
+	}
+	bool ok = Sched_ChangeTasks(Util_ParseI64(idText), NULL, false, on[0] == '1', &message);
+	Sched_ReplyMessage(objResp, ok, message);
 }
 
 // 立即运行
@@ -329,19 +329,25 @@ void Request_Sched_Task_Batch(XS_ServerObject objServer, XS_HostObject objHost, 
 		return;
 	}
 	op = ValueText(form, "op");
-	if (!op && !strcmp(objReq->path, "/admin/sched/task/batch_run")) op = "run";
-	if (!op && !strcmp(objReq->path, "/admin/sched/task/batch_delete")) op = "delete";
-	if (!op && !strcmp(objReq->path, "/admin/sched/task/batch_enable") && ValueHas(form, "enabled"))
-		op = ValueBool(form, "enabled") || ValueInt(form, "enabled") == 1 ? "enable" : "disable";
-	{
-		xvalue* ids = ValueGet(form, "ids");
-		int64 affected = 0, queued = 0, skipped = 0, failed = 0;
-		if (Sched_TextEquals(op, "enable")) ok = Sched_SetEnabledBatch(ids, true, &affected, &message);
-		else if (Sched_TextEquals(op, "disable")) ok = Sched_SetEnabledBatch(ids, false, &affected, &message);
-		else if (Sched_TextEquals(op, "delete")) ok = Sched_DeleteTaskBatch(ids, &affected, &message);
-		else if (Sched_TextEquals(op, "run")) ok = Sched_RunNowBatch(ids, &queued, &skipped, &failed, &message);
-		else message = xrtStrDup("未知批量操作");
+	xvalue* ids = ValueGet(form, "ids");
+	if (!op && ValueHas(form, "op")) op = "";
+	if (!strcmp(objReq->path, "/admin/sched/task/batch_run") && (!op || !strcmp(op, "run"))) {
+		int64 queued, skipped, failed;
+		ok = Sched_RunNowBatch(ids, &queued, &skipped, &failed, &message);
+	} else if (!strcmp(objReq->path, "/admin/sched/task/batch_delete") && (!op || !strcmp(op, "delete"))) {
+		ok = Sched_ChangeTasks(0, ids, true, false, &message);
+	} else if (!strcmp(objReq->path, "/admin/sched/task/batch_enable")) {
+		xvalue* flag = ValueGet(form, "enabled");
+		int64 on = Sched_TextEquals(op, "enable") ? 1 : Sched_TextEquals(op, "disable") ? 0 : -1;
+		if (flag) {
+			int64 value = xrtValueType(flag) == XVALUE_BOOL ? ValueBool(form, "enabled") :
+				xrtValueType(flag) == XVALUE_INT ? ValueInt(form, "enabled") : -1;
+			if (op && value != on) value = -1;
+			on = value;
+		}
+		if (on == 0 || on == 1) ok = Sched_ChangeTasks(0, ids, false, on == 1, &message);
 	}
+	if (!message) message = xrtStrDup("无效的批量操作");
 	xrtValueRelease(form);
 	Sched_ReplyMessage(objResp, ok, message);
 }
