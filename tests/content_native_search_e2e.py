@@ -96,6 +96,15 @@ def main():
         assert ids(query("Editor's featured collection")) == [first] and query('p_314')['count'] == 0
         assert query('previouslypublicsecret')['count'] == 0 and ids(query('previouslypublicsecret', staff=True)) == [first]
         assert stats()['dirtyCount'] == 0 and posted_grams(first)
+
+        def grams(text):
+            raw = text.encode().lower()
+            return {int.from_bytes(raw[i:i + 3], 'big') for i in range(len(raw) - 2)}
+
+        body, visible = rows('SELECT body,public_body FROM content_search_index WHERE content_id=?', (first,))[0]
+        public_grams = grams(visible)
+        assert dict(posted_grams(first)) == {gram: int(gram in public_grams) for gram in grams(body) | public_grams}
+
         sequence = "SELECT seq FROM sqlite_sequence WHERE name='content_search_index'"
         before_reload = rows(sequence)
         api('POST', '/admin/plugin/reload', {'name': xid})
@@ -151,6 +160,7 @@ def main():
         assert ids(query('100%_~')) == [literal]
         long_snippet = '🙂界' * 90 + ' UTF needle anchor ' + '片' * 90
         utf = save('UTF document', content=long_snippet, slug='utf')
+        assert grams(long_snippet) <= {gram for gram, visible in posted_grams(utf) if visible}
         snippet = query('needle anchor')['data'][0]['searchSnippet']
         assert query('nEEdle ANCHOR')['data'][0]['searchSnippet'] == snippet
         assert len(snippet.encode()) <= 240 and 'needle anchor' in snippet and '\ufffd' not in snippet

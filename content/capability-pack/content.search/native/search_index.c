@@ -105,9 +105,12 @@ static bool Search_CollectGrams(const char* text, bool publicField)
 {
 	size_t size = text ? strlen(text) : 0;
 	if (size < 3) return true;
-	for (size_t i = 0; i <= size - 3; i++) {
-		uint32 gram = (Search_Gram(text + i) << 1) | (publicField ? 1u : 0u);
-		if (!xrtArrayPush(&Search.grams, &gram)) return false;
+	uint32* grams = xrtArrayAdd(&Search.grams, size - 2);
+	if (!grams) return false;
+	uint32 gram = ((uint32)Search_Fold(text[0]) << 8) | Search_Fold(text[1]);
+	for (size_t i = 2; i < size; i++) {
+		gram = ((gram << 8) | Search_Fold(text[i])) & 0xffffffu;
+		grams[i - 2] = (gram << 1) | (publicField ? 1u : 0u);
 	}
 	return true;
 }
