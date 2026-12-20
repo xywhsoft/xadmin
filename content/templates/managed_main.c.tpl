@@ -456,11 +456,16 @@ bool Managed_CategoryBindBackfillLegacy(sqlite3* pDb)
 	if ( !Managed_AbilityPackMounted("content.category") || (pDb == NULL) ) return true;
 
 	/* One-shot compatible backfill for old generated plugins that stored category only on content_item.category_id. */
-	return Managed_ExecSql(pDb,
+	sqlite3_stmt* stmt = NULL;
+	bool ok = sqlite3_prepare_v2(pDb,
 		"INSERT INTO content_category_bind(content_id,category_id,status,create_time,update_time,delete_time) "
-		"SELECT i.id,i.category_id,1,strftime('%s','now'),strftime('%s','now'),0 "
+		"SELECT i.id,i.category_id,1,?1,?1,0 "
 		"FROM content_item i WHERE i.category_id>0 AND i.delete_time=0 "
-		"AND NOT EXISTS (SELECT 1 FROM content_category_bind cb WHERE cb.content_id=i.id AND cb.delete_time=0)");
+		"AND NOT EXISTS (SELECT 1 FROM content_category_bind cb WHERE cb.content_id=i.id AND cb.delete_time=0)",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, xrtNow()) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE;
+	sqlite3_finalize(stmt);
+	return ok;
 }
 
 bool Managed_EnsureSchema(void)
@@ -508,9 +513,6 @@ bool Managed_EnsureSchema(void)
 	}
 	if ( bOK && Managed_AbilityPackMounted("content.category") ) {
 		bOK = Managed_ExecSql(pDb, G_CategoryPostMigrationIndexSql);
-	}
-	if ( bOK && Managed_AbilityPackMounted("content.category") ) {
-		bOK = Managed_CategoryBindBackfillLegacy(pDb);
 	}
 	if ( bOK && Managed_AbilityPackMounted("content.slug") ) {
 		bOK = Managed_ExecSql(pDb, G_SlugPostMigrationIndexSql);
@@ -26392,7 +26394,7 @@ static bool Managed_MigrateOnStart(xvalue* spec)
 		}
 		ok = ok && Managed_ExecSql(db, "UPDATE content_core_state SET native_active=0");
 	}
-	ok = ok && Managed_ExecSql(db, "COMMIT");
+	ok = ok && Managed_CategoryBindBackfillLegacy(db) && Managed_ExecSql(db, "COMMIT");
 	if (!ok) Managed_ExecSql(db, "ROLLBACK");
 	sqlite3_close(db);
 	return ok;

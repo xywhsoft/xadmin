@@ -64,9 +64,21 @@ def main():
             leaf = create('archive_leaf', child)
             story = call('POST', admin + '/save', {'categoryId': child, 'data': {'title': 'Legacy story', 'score': 7}})['id']
             missing = call('POST', admin + '/save', {'categoryId': root, 'data': {'title': 'Legacy second', 'score': 5}})['id']
+            retire = 'UPDATE content_category_bind SET delete_time=1,status=0 WHERE content_id=?'
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute(retire, (missing,))
+            assert call('GET', category + '/bind/status')['data']['missingBindRows'] == 1
+            assert call('POST', category + '/bind/backfill', {})['data']['missingBindRows'] == 0
+            with closing(sqlite3.connect(database)) as db, db:
+                created, updated = db.execute('SELECT create_time,update_time FROM content_category_bind '
+                                              'WHERE content_id=? AND delete_time=0', (missing,)).fetchone()
+                assert created == updated > 62135596800000
+                db.execute(retire, (missing,))
+            call('POST', '/admin/plugin/reload', {'name': xid})
+            assert call('GET', category + '/bind/status')['data']['missingBindRows'] == 0
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute('UPDATE content_item SET category_id=? WHERE id=?', (root, story))
-                db.execute('UPDATE content_category_bind SET delete_time=1,status=0 WHERE content_id=?', (missing,))
+                db.execute(retire, (missing,))
 
             model['capabilities'].pop()
             manifest = build('native-core')
