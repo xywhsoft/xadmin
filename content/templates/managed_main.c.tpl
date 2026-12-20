@@ -416,31 +416,9 @@ bool Managed_ExecSql(sqlite3* pDb, const char* sSql)
 	return iRet == SQLITE_OK;
 }
 
-bool Managed_TableColumnExists(sqlite3* pDb, const char* sTable, const char* sColumn)
+static bool Managed_TableColumnExists(sqlite3* db, const char* table, const char* column)
 {
-	sqlite3_stmt* stmt = NULL;
-	str sSql = NULL;
-	bool bExists = false;
-
-	if ( (pDb == NULL) || Managed_IsBlank(sTable) || Managed_IsBlank(sColumn) ) {
-		return false;
-	}
-	sSql = xrtFormat("PRAGMA table_info(%s)", sTable);
-	if ( sSql == NULL ) {
-		return false;
-	}
-	if ( sqlite3_prepare_v2(pDb, sSql, -1, &stmt, NULL) == SQLITE_OK ) {
-		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			const char* sName = (const char*)sqlite3_column_text(stmt, 1);
-			if ( (sName != NULL) && (strcmp(sName, sColumn) == 0) ) {
-				bExists = true;
-				break;
-			}
-		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	xrtFree(sSql);
-	return bExists;
+	return sqlite3_table_column_metadata(db, "main", table, column, NULL, NULL, NULL, NULL, NULL) == SQLITE_OK;
 }
 
 bool Managed_CategoryBindBackfillLegacy(sqlite3* pDb)
@@ -460,15 +438,17 @@ bool Managed_CategoryBindBackfillLegacy(sqlite3* pDb)
 	return ok;
 }
 
-bool Managed_EnsureSchema(void)
-{
-	sqlite3* pDb = NULL;
-	bool bOK = false;
+static bool G_SeparateSchema;
 
-	if ( !Managed_OpenDb(&pDb) ) {
-		return false;
-	}
-	bOK = Managed_ExecSql(pDb, G_SchemaSql);
+/* Keep one read snapshot for the schema checks. Closing on failure also
+ * rolls back an added field if its payload backfill could not finish. */
+static bool Managed_OpenReadyDb(sqlite3** db)
+{
+	if (!Managed_OpenDb(db)) return false;
+	sqlite3* pDb = *db;
+	bool bOK = G_SeparateSchema
+		? Managed_ExecSql(pDb, G_SchemaSql) && Managed_ExecSql(pDb, "BEGIN")
+		: Managed_ExecSql(pDb, "BEGIN") && Managed_ExecSql(pDb, G_SchemaSql);
 	if ( bOK && !Managed_TableColumnExists(pDb, "content_item", "category_id") ) {
 		bOK = Managed_ExecSql(pDb, "ALTER TABLE content_item ADD COLUMN category_id INTEGER NOT NULL DEFAULT 0");
 	}
@@ -536,8 +516,11 @@ bool Managed_EnsureSchema(void)
 	if ( bOK && (Managed_AbilityPackMounted("content.slug") || Managed_AbilityPackMounted("content.redirect") || Managed_AbilityPackMounted("content.static")) && !Managed_TableColumnExists(pDb, "content_route_rule", "managed_flag") ) {
 		bOK = Managed_ExecSql(pDb, "ALTER TABLE content_route_rule ADD COLUMN managed_flag INTEGER NOT NULL DEFAULT 0");
 	}
+	bOK = bOK && Managed_ExecSql(pDb, "COMMIT");
+	if (bOK && !G_SeparateSchema) return true;
 	Managed_CloseDb(pDb);
-	return bOK;
+	*db = NULL;
+	return bOK && Managed_OpenDb(db);
 }
 
 xvalue* Managed_CreateResult(bool bResult, const char* sMessage)
@@ -4924,7 +4907,7 @@ void Managed_RequestAbilityPackListAdmin(XS_ServerObject objServer, XS_HostObjec
 		Managed_SendError(objResp, "ability pack is not mounted");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblContracts ) xrtValueRelease(tblContracts);
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(arrList);
@@ -5184,7 +5167,7 @@ void Managed_RequestCommentListPublic(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "missing contentId");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -5243,7 +5226,7 @@ void Managed_RequestCommentCountPublic(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "missing contentId");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
@@ -5323,7 +5306,7 @@ void Managed_RequestCommentModerationStatsAdmin(XS_ServerObject objServer, XS_Ho
 		Managed_SendError(objResp, "comment ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(arrRiskStats);
 		xrtValueRelease(tblData);
@@ -5535,7 +5518,7 @@ void Managed_RequestCommentModerationQueueAdmin(XS_ServerObject objServer, XS_Ho
 	iContentId = atoll(sContentId);
 	if ( iLimit <= 0 ) iLimit = iMaxRows;
 	if ( iLimit > iMaxRows ) iLimit = iMaxRows;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -5930,7 +5913,7 @@ void Managed_RequestCommentCreatePublic(XS_ServerObject objServer, XS_HostObject
 		if ( sSpamError ) xrtFree(sSpamError);
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( sModeration ) xrtFree(sModeration);
 		xrtValueRelease(tblBody);
 		if ( pDb ) Managed_CloseDb(pDb);
@@ -6102,7 +6085,7 @@ void Managed_RequestCommentHidePublic(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "missing id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(tblBody);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6194,7 +6177,7 @@ void Managed_RequestCommentStatusAdmin(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "comment status must be pending(0), approve(1) or reject(2)");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(tblBody);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6294,7 +6277,7 @@ void Managed_RequestCommentStatusBatchAdmin(XS_ServerObject objServer, XS_HostOb
 		Managed_SendError(objResp, "comment batch exceeds configured limit");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6385,7 +6368,7 @@ void Managed_RequestCommentDeleteAdmin(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "missing id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(tblBody);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6463,7 +6446,7 @@ void Managed_RequestCommentAuditLogListAdmin(XS_ServerObject objServer, XS_HostO
 	}
 	if ( iLimit <= 0 ) iLimit = iMaxAdminListRows;
 	if ( iLimit > iMaxAdminListRows ) iLimit = iMaxAdminListRows;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6531,7 +6514,7 @@ void Managed_RequestCommentNotificationListAdmin(XS_ServerObject objServer, XS_H
 		Managed_SendError(objResp, "comment ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6635,7 +6618,7 @@ void Managed_RequestTagListPublic(XS_ServerObject objServer, XS_HostObject objHo
 		Managed_SendError(objResp, "tag ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6688,7 +6671,7 @@ void Managed_RequestTagDetailPublic(XS_ServerObject objServer, XS_HostObject obj
 		Managed_SendError(objResp, "id or slug is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6746,7 +6729,7 @@ void Managed_RequestTagContentListAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "tag ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6829,7 +6812,7 @@ void Managed_RequestTagStatsAdmin(XS_ServerObject objServer, XS_HostObject objHo
 		Managed_SendError(objResp, "tag ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(tblData);
 		xrtValueRelease(arrStatusStats);
 		xrtValueRelease(arrTopTagStats);
@@ -6902,7 +6885,7 @@ void Managed_RequestTagUnbindAdmin(XS_ServerObject objServer, XS_HostObject objH
 		Managed_SendError(objResp, "missing id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -6963,7 +6946,7 @@ void Managed_RequestTagContentsPublic(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "missing tagId");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
@@ -7061,7 +7044,7 @@ void Managed_RequestTagBatchStatusAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "tag batch rows exceeded configured limit");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		xrtValueRelease(arrReport);
@@ -7156,7 +7139,7 @@ void Managed_RequestTagSaveAdmin(XS_ServerObject objServer, XS_HostObject objHos
 		sSlug = sName;
 	}
 	iStatus = iStatus ? 1 : 0;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -7239,7 +7222,7 @@ void Managed_RequestTagDeleteAdmin(XS_ServerObject objServer, XS_HostObject objH
 		Managed_SendError(objResp, "missing id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -7331,7 +7314,7 @@ void Managed_RequestTagMergeAdmin(XS_ServerObject objServer, XS_HostObject objHo
 		Managed_SendError(objResp, "sourceTagId and targetTagId are required and must be different");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -7530,7 +7513,7 @@ void Managed_RequestTagBindAdmin(XS_ServerObject objServer, XS_HostObject objHos
 		Managed_SendError(objResp, "tag count exceeds maxTags");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( bOwnTagIds ) xrtValueRelease(arrTagIds);
 		xrtValueRelease(tblBody);
@@ -7701,7 +7684,7 @@ void Managed_RequestTopicListPublic(XS_ServerObject objServer, XS_HostObject obj
 		Managed_SendError(objResp, "topic ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -7754,7 +7737,7 @@ void Managed_RequestTopicDetailPublic(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "id or slug is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -7812,7 +7795,7 @@ void Managed_RequestTopicContentListAdmin(XS_ServerObject objServer, XS_HostObje
 		Managed_SendError(objResp, "topic ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -7895,7 +7878,7 @@ void Managed_RequestTopicStatsAdmin(XS_ServerObject objServer, XS_HostObject obj
 		Managed_SendError(objResp, "topic ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(tblData);
 		xrtValueRelease(arrStatusStats);
 		xrtValueRelease(arrTopTopicStats);
@@ -7968,7 +7951,7 @@ void Managed_RequestTopicUnbindAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "missing id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -8034,7 +8017,7 @@ void Managed_RequestTopicContentSortAdmin(XS_ServerObject objServer, XS_HostObje
 		Managed_SendError(objResp, "items count must be <= 500");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -8111,7 +8094,7 @@ void Managed_RequestTopicContentsPublic(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "missing topicId");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
@@ -8209,7 +8192,7 @@ void Managed_RequestTopicBatchStatusAdmin(XS_ServerObject objServer, XS_HostObje
 		Managed_SendError(objResp, "topic batch rows exceeded configured limit");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		xrtValueRelease(arrReport);
@@ -8304,7 +8287,7 @@ void Managed_RequestTopicSaveAdmin(XS_ServerObject objServer, XS_HostObject objH
 	}
 	if ( Managed_IsBlank(sSlug) ) sSlug = sTitle;
 	iStatus = iStatus ? 1 : 0;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -8389,7 +8372,7 @@ void Managed_RequestTopicDeleteAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "missing id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -8532,7 +8515,7 @@ void Managed_RequestTopicBindAdmin(XS_ServerObject objServer, XS_HostObject objH
 		Managed_SendError(objResp, "contentIds count exceeds maxBindContents");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -8681,7 +8664,7 @@ void Managed_RequestTopicBindContentAdmin(XS_ServerObject objServer, XS_HostObje
 		Managed_SendError(objResp, "topicIds count exceeds maxBindContents");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -10104,7 +10087,7 @@ bool Managed_RefreshEditableRouteRulesRuntime(int* piRegistered, str* psError)
 		if ( psError ) *psError = xrtStrDup("plugin handle is not ready");
 		return false;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( psError ) *psError = xrtStrDup("failed to open plugin database");
 		return false;
 	}
@@ -10954,7 +10937,7 @@ void Managed_RequestRouteRuleSaveAdmin(XS_ServerObject objServer, XS_HostObject 
 		return;
 	}
 	sWarning = Managed_RouteRuleBuildSaveWarning(sRuleType, sMatchPattern, sTargetPath);
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(tblBody);
 		xrtValueRelease(arrRows);
 		if ( sWarning ) xrtFree(sWarning);
@@ -11070,7 +11053,7 @@ void Managed_RequestRouteRuleStatusAdmin(XS_ServerObject objServer, XS_HostObjec
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblBody ) xrtValueRelease(tblBody);
 		xrtValueRelease(arrRows);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -11138,7 +11121,7 @@ void Managed_RequestRouteRuleSortAdmin(XS_ServerObject objServer, XS_HostObject 
 	}
 	iCount = ValueCount(arrItems);
 	if ( iCount > iLimit ) iCount = iLimit;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblBody ) xrtValueRelease(tblBody);
 		xrtValueRelease(arrRows);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -11252,7 +11235,7 @@ void Managed_RequestTaskCreateAdmin(XS_ServerObject objServer, XS_HostObject obj
 	sPayload = ValueText(tblBody, "payload");
 	iTargetId = ValueInt(tblBody, "targetId");
 	if ( Managed_IsBlank(sTaskType) || Managed_IsBlank(sTargetType) ) { xrtValueRelease(tblBody); Managed_SendError(objResp, "taskType and targetType are required"); return; }
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) { xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
+	if ( !Managed_OpenReadyDb(&pDb) ) { xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
 	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_background_task(task_type,target_type,target_id,status,progress,payload_json,result_json,error_message,retry_count,create_time,update_time,finish_time) VALUES(?,?,?,0,0,?,'{}','',0,?,?,0)", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_text(stmt, 1, sTaskType, -1, SQLITE_TRANSIENT);
 		sqlite3_bind_text(stmt, 2, sTargetType, -1, SQLITE_TRANSIENT);
@@ -11293,7 +11276,7 @@ void Managed_RequestTaskListAdmin(XS_ServerObject objServer, XS_HostObject objHo
 	if ( iMaxTaskListRows > 5000 ) iMaxTaskListRows = 5000;
 	if ( iLimit <= 0 || iLimit > iMaxTaskListRows ) iLimit = iMaxTaskListRows;
 	if ( !Managed_BackgroundTaskPacksEnabled() ) { xrtValueRelease(arrList); Managed_SendError(objResp, "background task ability packs are not enabled"); return; }
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) { xrtValueRelease(arrList); Managed_SendError(objResp, "failed to open plugin database"); return; }
+	if ( !Managed_OpenReadyDb(&pDb) ) { xrtValueRelease(arrList); Managed_SendError(objResp, "failed to open plugin database"); return; }
 	if ( sqlite3_prepare_v2(pDb, "SELECT id,task_type,target_type,target_id,status,progress,payload_json,result_json,error_message,retry_count,create_time,update_time,finish_time FROM content_background_task WHERE (?='' OR task_type=?) AND (?='' OR target_type=?) AND (?=999 OR status=?) ORDER BY update_time DESC,id DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_text(stmt, 1, sTaskType, -1, SQLITE_TRANSIENT);
 		sqlite3_bind_text(stmt, 2, sTaskType, -1, SQLITE_TRANSIENT);
@@ -11322,7 +11305,7 @@ void Managed_RequestTaskDetailAdmin(XS_ServerObject objServer, XS_HostObject obj
 	(void)objServer; (void)objHost; (void)objSession;
 	if ( iId <= 0 ) { xrtValueRelease(arrList); Managed_SendError(objResp, "id is required"); return; }
 	if ( !Managed_BackgroundTaskPacksEnabled() ) { xrtValueRelease(arrList); Managed_SendError(objResp, "background task ability packs are not enabled"); return; }
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) { xrtValueRelease(arrList); Managed_SendError(objResp, "failed to open plugin database"); return; }
+	if ( !Managed_OpenReadyDb(&pDb) ) { xrtValueRelease(arrList); Managed_SendError(objResp, "failed to open plugin database"); return; }
 	if ( sqlite3_prepare_v2(pDb, "SELECT id,task_type,target_type,target_id,status,progress,payload_json,result_json,error_message,retry_count,create_time,update_time,finish_time FROM content_background_task WHERE id=? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iId);
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) Managed_AppendBackgroundTaskRow(arrList, stmt);
@@ -11370,7 +11353,7 @@ void Managed_RequestTaskStatusUpdateAdmin(XS_ServerObject objServer, XS_HostObje
 	iId = tblBody ? ValueInt(tblBody, "id") : 0;
 	if ( iId <= 0 ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "id is required"); return; }
 	if ( !Managed_BackgroundTaskPacksEnabled() ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "background task ability packs are not enabled"); return; }
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
+	if ( !Managed_OpenReadyDb(&pDb) ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
 	bool bTransaction = Managed_ExecSql(pDb, "BEGIN IMMEDIATE");
 	bool bCanChange = bTransaction && Managed_ChangeNativeQueue(pDb, iId, bRetry);
 	if ( bCanChange && bRetry ) {
@@ -11452,7 +11435,7 @@ void Managed_RequestRouteRuleStatsAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "route rule ability packs are not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(tblData);
 		xrtValueRelease(arrPackStats);
 		xrtValueRelease(arrRuleTypeStats);
@@ -11517,7 +11500,7 @@ void Managed_RequestRouteRuleRefreshAdmin(XS_ServerObject objServer, XS_HostObje
 		Managed_SendError(objResp, "route rule ability packs are not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
@@ -11890,7 +11873,7 @@ void Managed_RequestStaticStatsAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "static ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(tblData);
@@ -13337,7 +13320,7 @@ void Managed_RequestSensitiveCheckPublic(XS_ServerObject objServer, XS_HostObjec
 		return;
 	}
 	if ( sCheckJson ) xrtFree(sCheckJson);
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		xrtValueRelease(arrHits);
@@ -13442,7 +13425,7 @@ void Managed_RequestSensitiveWordSaveAdmin(XS_ServerObject objServer, XS_HostObj
 	if ( Managed_IsBlank(sGroupKey) ) sGroupKey = "default";
 	if ( iLevel <= 0 ) iLevel = 1;
 	iStatus = iStatus ? 1 : 0;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -13525,7 +13508,7 @@ void Managed_RequestSensitiveWordDeleteAdmin(XS_ServerObject objServer, XS_HostO
 		Managed_SendError(objResp, "missing id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -13597,7 +13580,7 @@ void Managed_RequestSensitiveWordImportAdmin(XS_ServerObject objServer, XS_HostO
 		Managed_SendError(objResp, "sensitive import rows exceeded configured limit");
 		return;
 	}
-	if ( bConfirm && (!Managed_EnsureSchema() || !Managed_OpenDb(&pDb)) ) {
+	if ( bConfirm && !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		xrtValueRelease(arrPreview);
@@ -13752,7 +13735,7 @@ void Managed_RequestSensitiveLogListAdmin(XS_ServerObject objServer, XS_HostObje
 	}
 	if ( iLimit <= 0 ) iLimit = iMaxLogListRows;
 	if ( iLimit > iMaxLogListRows ) iLimit = iMaxLogListRows;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrList);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -13819,7 +13802,7 @@ void Managed_RequestSensitiveStatsAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "sensitive ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xrtValueRelease(arrTopGroups);
 		xrtValueRelease(arrTopWords);
 		xrtValueRelease(tblData);
@@ -13946,7 +13929,7 @@ void Managed_RequestSensitiveLogCleanupAdmin(XS_ServerObject objServer, XS_HostO
 	if ( iMaxCleanupRows > 10000 ) iMaxCleanupRows = 10000;
 	if ( iLimit <= 0 ) iLimit = iMaxCleanupRows;
 	if ( iLimit > iMaxCleanupRows ) iLimit = iMaxCleanupRows;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -14097,7 +14080,7 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 		 (strchr(sRequestedSortField, '_') && Managed_FieldIsSortable(Managed_FindFieldByName(tblSpec, sRequestedSortField))));
 	sSql = Managed_SelectListSql(tblSpec, bAdmin, sSqlSortField, bSortAsc);
 
-	if ( (sSql == NULL) || !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( (sSql == NULL) || !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( sSql ) xrtFree(sSql);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
@@ -14682,7 +14665,7 @@ void Managed_RequestSearchCommon(XS_ResponseObject objResp, XS_RequestObject obj
 	iThreshold = bAdmin ? 0 : Managed_PublicStatusThreshold(tblSpec);
 	sListSql = bAdmin ? (bCategoryFilter ? sSqlAdminCategory : sSqlAdmin) : (bCategoryFilter ? sSqlPublicCategory : sSqlPublic);
 	sCountSql = bAdmin ? (bCategoryFilter ? sCountAdminCategory : sCountAdmin) : (bCategoryFilter ? sCountPublicCategory : sCountPublic);
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -14924,7 +14907,7 @@ void Managed_RequestSearchRebuildAdmin(XS_ServerObject objServer, XS_HostObject 
 		return;
 	}
 	tblSpec = Managed_LoadSpec();
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) || (tblSpec == NULL) ) {
+	if ( !Managed_OpenReadyDb(&pDb) || (tblSpec == NULL) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -14998,7 +14981,7 @@ void Managed_RequestSearchStatsAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "search ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblData);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -15306,7 +15289,7 @@ void Managed_RequestSitemapEntryListAdmin(XS_ServerObject objServer, XS_HostObje
 		return;
 	}
 	sSql = xrtFormat("SELECT id,title,status,payload_json,is_draft,create_time,update_time,category_id{{CONTENT_FIELD_SELECT_COLS}} FROM content_item WHERE delete_time=0 AND is_draft=0 AND status >= %d AND (?<=0 OR id=?) AND (?=2147483647 OR status=?) ORDER BY update_time DESC,id DESC LIMIT ?", Managed_PublicStatusThreshold(tblSpec));
-	if ( (sSql == NULL) || !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( (sSql == NULL) || !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( sSql ) xrtFree(sSql);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
@@ -15385,7 +15368,7 @@ void Managed_RequestSitemapRefreshPlanAdmin(XS_ServerObject objServer, XS_HostOb
 		Managed_SendError(objResp, "sitemap ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		xrtValueRelease(tblData);
@@ -15441,7 +15424,7 @@ void Managed_RequestSitemapRefreshAdmin(XS_ServerObject objServer, XS_HostObject
 		return;
 	}
 	sSql = xrtFormat("SELECT id,title,status,payload_json,is_draft,create_time,update_time,category_id{{CONTENT_FIELD_SELECT_COLS}} FROM content_item WHERE delete_time=0 AND is_draft=0 AND status >= %d ORDER BY update_time DESC,id DESC LIMIT ?", Managed_PublicStatusThreshold(tblSpec));
-	if ( (sSql == NULL) || !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( (sSql == NULL) || !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( sSql ) xrtFree(sSql);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
@@ -15529,7 +15512,7 @@ void Managed_RequestSitemapStatsAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "sitemap ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblData);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -15819,7 +15802,7 @@ void Managed_RequestSitemapXmlPublic(XS_ServerObject objServer, XS_HostObject ob
 		return;
 	}
 	sSql = xrtFormat("SELECT id,title,status,payload_json,is_draft,create_time,update_time,category_id{{CONTENT_FIELD_SELECT_COLS}} FROM content_item WHERE delete_time=0 AND is_draft=0 AND status >= %d ORDER BY update_time DESC,id DESC LIMIT %d OFFSET %d", Managed_PublicStatusThreshold(tblSpec), iPageSize, iOffset);
-	if ( Managed_EnsureSchema() && Managed_OpenDb(&pDb) && (!bAccessPack) ) {
+	if ( Managed_OpenReadyDb(&pDb) && (!bAccessPack) ) {
 		iCached = Managed_AppendCachedSitemapXmlPage(pDb, &sXml, iPageSize, iOffset);
 	}
 	if ( (iCached <= 0) && (pDb != NULL) && (sSql != NULL) && (sqlite3_prepare_v2(pDb, sSql, -1, &stmt, NULL) == SQLITE_OK) ) {
@@ -15860,7 +15843,7 @@ void Managed_RequestSitemapIndexPublic(XS_ServerObject objServer, XS_HostObject 
 	if ( Managed_SitemapReplyCache(objResp, "sitemap/sitemap-index.xml", "Content-Type: application/xml; charset=utf-8\r\n") ) {
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		xsHttpReplyAuto(objResp, 500, "Content-Type: text/plain; charset=utf-8\r\n", "failed to open plugin database", 0);
 		return;
 	}
@@ -15902,7 +15885,7 @@ void Managed_RequestRssXmlPublic(XS_ServerObject objServer, XS_HostObject objHos
 		return;
 	}
 	sSql = xrtFormat("SELECT id,title,status,payload_json,is_draft,create_time,update_time,category_id{{CONTENT_FIELD_SELECT_COLS}} FROM content_item WHERE delete_time=0 AND is_draft=0 AND status >= %d ORDER BY update_time DESC,id DESC LIMIT ?", Managed_PublicStatusThreshold(tblSpec));
-	if ( Managed_EnsureSchema() && Managed_OpenDb(&pDb) && (!bAccessPack) ) {
+	if ( Managed_OpenReadyDb(&pDb) && (!bAccessPack) ) {
 		iCached = Managed_AppendCachedRssXml(pDb, &sXml, iRssLimit);
 	}
 	if ( (iCached <= 0) && (pDb != NULL) && (sSql != NULL) && (sqlite3_prepare_v2(pDb, sSql, -1, &stmt, NULL) == SQLITE_OK) ) {
@@ -16005,7 +15988,7 @@ void Managed_RequestRelatedListAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "related ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrList);
@@ -16091,7 +16074,7 @@ void Managed_RequestRelatedStatsAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "related ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(tblData);
@@ -16186,7 +16169,7 @@ void Managed_RequestRelatedSaveAdmin(XS_ServerObject objServer, XS_HostObject ob
 	}
 	if ( Managed_IsBlank(sType) ) sType = "manual";
 	iStatus = iStatus ? 1 : 0;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -16264,7 +16247,7 @@ void Managed_RequestRelatedDeleteAdmin(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -16451,7 +16434,7 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 	if ( iCategoryWeight > 1000 ) iCategoryWeight = 1000;
 	if ( iTagWeight > 1000 ) iTagWeight = 1000;
 	if ( iTopicWeight > 1000 ) iTopicWeight = 1000;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -16636,7 +16619,7 @@ void Managed_RequestRelatedRebuildAdmin(XS_ServerObject objServer, XS_HostObject
 	}
 	if ( iLimit <= 0 ) iLimit = 5;
 	if ( iLimit > 20 ) iLimit = 20;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -16740,7 +16723,7 @@ void Managed_RequestRelatedListPublic(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "contentId is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		xrtValueRelease(tblRet);
@@ -16856,7 +16839,7 @@ void Managed_RequestFormListAdmin(XS_ServerObject objServer, XS_HostObject objHo
 		Managed_SendError(objResp, "form ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrList);
@@ -17042,7 +17025,7 @@ void Managed_RequestFormSaveAdmin(XS_ServerObject objServer, XS_HostObject objHo
 		if ( sSchemaError ) xrtFree(sSchemaError);
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -17120,7 +17103,7 @@ void Managed_RequestFormDeleteAdmin(XS_ServerObject objServer, XS_HostObject obj
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -17167,7 +17150,7 @@ void Managed_RequestFormSubmissionListAdmin(XS_ServerObject objServer, XS_HostOb
 		Managed_SendError(objResp, "form ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrList);
@@ -17218,7 +17201,7 @@ void Managed_RequestFormSubmissionExportAdmin(XS_ServerObject objServer, XS_Host
 		Managed_SendError(objResp, "form ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrList);
@@ -17286,7 +17269,7 @@ void Managed_RequestFormSubmissionStatsAdmin(XS_ServerObject objServer, XS_HostO
 		Managed_SendError(objResp, "form ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(tblData);
@@ -17375,7 +17358,7 @@ void Managed_RequestFormNotificationListAdmin(XS_ServerObject objServer, XS_Host
 		Managed_SendError(objResp, "form ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -17449,7 +17432,7 @@ void Managed_RequestFormNotificationStatusAdmin(XS_ServerObject objServer, XS_Ho
 		return;
 	}
 	iReadTime = iStatus ? xrtNow() : 0;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -17519,7 +17502,7 @@ void Managed_RequestFormNotificationReplayAdmin(XS_ServerObject objServer, XS_Ho
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -17614,7 +17597,7 @@ void Managed_RequestFormNotificationStatsAdmin(XS_ServerObject objServer, XS_Hos
 		Managed_SendError(objResp, "form ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(tblData);
@@ -17694,7 +17677,7 @@ void Managed_RequestFormSubmissionStatusAdmin(XS_ServerObject objServer, XS_Host
 		Managed_SendError(objResp, "form submission status must be 0, 1 or 2");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -18197,7 +18180,7 @@ void Managed_RequestFormSubmitPublic(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "invalid request body");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -18361,7 +18344,7 @@ void Managed_RequestAccessRuleListAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "access ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrList);
@@ -18423,7 +18406,7 @@ void Managed_RequestAccessRuleStatsAdmin(XS_ServerObject objServer, XS_HostObjec
 		Managed_SendError(objResp, "access ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(tblData);
@@ -18532,7 +18515,7 @@ void Managed_RequestAccessRuleSaveAdmin(XS_ServerObject objServer, XS_HostObject
 		if ( sPasswordError ) xrtFree(sPasswordError);
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( sPasswordHash ) xrtFree(sPasswordHash);
 		xrtValueRelease(tblBody);
@@ -18634,7 +18617,7 @@ void Managed_RequestAccessRuleDeleteAdmin(XS_ServerObject objServer, XS_HostObje
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -18681,7 +18664,7 @@ void Managed_RequestAccessCheckPublic(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "access ability pack is not enabled");
 		return;
 	}
-	if ( (iContentId <= 0) || !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( (iContentId <= 0) || !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(tblAccess);
@@ -18799,7 +18782,7 @@ void Managed_RequestAuditLogListAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "audit-log ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrList);
@@ -18852,7 +18835,7 @@ void Managed_RequestAuditLogDetailAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
@@ -18942,7 +18925,7 @@ void Managed_RequestAuditLogStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "audit-log ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(tblData);
@@ -19043,7 +19026,7 @@ void Managed_RequestAuditLogCleanupAdmin(XS_ServerObject objServer, XS_HostObjec
 	if ( iMaxCleanupRows > 10000 ) iMaxCleanupRows = 10000;
 	if ( iLimit <= 0 ) iLimit = iMaxCleanupRows;
 	if ( iLimit > iMaxCleanupRows ) iLimit = iMaxCleanupRows;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -19354,7 +19337,7 @@ void Managed_RequestImportPreviewAdmin(XS_ServerObject objServer, XS_HostObject 
 		if ( sError ) xrtFree(sError);
 	}
 	sReportJson = xrtJsonStringify(arrReport, false, NULL);
-	if ( Managed_EnsureSchema() && Managed_OpenDb(&pDb) ) {
+	if ( Managed_OpenReadyDb(&pDb) ) {
 		if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_import_job(source_name,status,total_count,success_count,fail_count,report_json,operator_id,create_time,finish_time) VALUES(?,'preview',?,?,?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
 			sqlite3_bind_text(stmt, 1, Managed_IsBlank(sSourceName) ? "json-preview" : sSourceName, -1, SQLITE_TRANSIENT);
 			sqlite3_bind_int(stmt, 2, iTotal);
@@ -19434,7 +19417,7 @@ void Managed_RequestImportStageAdmin(XS_ServerObject objServer, XS_HostObject ob
 	sSourceName = tblBody ? ValueText(tblBody, "sourceName") : NULL;
 	sRelPath = xrtFormat("import/staged-%lld.json", (long long)iNow);
 	bWritten = Managed_StaticWriteFile((const char*)sRelPath, (const char*)XAdmin_ReqBody(objReq), iBodyLen);
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( sRelPath ) xrtFree(sRelPath);
@@ -19535,7 +19518,7 @@ void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "confirm=true and items array are required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
@@ -19761,7 +19744,7 @@ void Managed_RequestImportJobListAdmin(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "import-export ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -19819,7 +19802,7 @@ void Managed_RequestImportReplayAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "import job id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( tblBody ) xrtValueRelease(tblBody);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrItems);
@@ -19920,7 +19903,7 @@ void Managed_RequestExportJsonAdmin(XS_ServerObject objServer, XS_HostObject obj
 	if ( iLimit > iMaxExportRows ) iLimit = iMaxExportRows;
 	if ( iOffset < 0 ) iOffset = 0;
 	bCategoryPack = Managed_AbilityPackMounted("content.category");
-	if ( (tblSpec == NULL) || !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( (tblSpec == NULL) || !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
@@ -20055,7 +20038,7 @@ void Managed_RequestExportJobListAdmin(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "import-export ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -20108,7 +20091,7 @@ void Managed_RequestImportExportStatsAdmin(XS_ServerObject objServer, XS_HostObj
 		Managed_SendError(objResp, "import-export ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(tblData); xrtValueRelease(arrImportStatus); xrtValueRelease(arrExportStatus); xrtValueRelease(arrImportFailures);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -20189,7 +20172,7 @@ void Managed_RequestExportDownloadAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "import-export ability pack is not enabled");
 		return;
 	}
-	if ( (iId <= 0) || !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( (iId <= 0) || !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "export job id is required");
 		return;
@@ -20261,7 +20244,7 @@ void Managed_RequestDetailCommon(XS_ResponseObject objResp, XS_RequestObject obj
 		Managed_SendError(objResp, "id or slug is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( sSqlById ) xrtFree(sSqlById);
 		if ( sSqlScan ) xrtFree(sSqlScan);
@@ -20395,7 +20378,7 @@ void Managed_RequestSlugResolvePublic(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "slug is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -20515,7 +20498,7 @@ void Managed_RequestSlugCheckAdmin(XS_ServerObject objServer, XS_HostObject objH
 		return;
 	}
 	tblSpec = Managed_LoadSpec();
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -20569,7 +20552,7 @@ void Managed_RequestSlugPreviewAdmin(XS_ServerObject objServer, XS_HostObject ob
 		return;
 	}
 	tblSpec = Managed_LoadSpec();
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -20653,7 +20636,7 @@ void Managed_RequestSlugRepairAdmin(XS_ServerObject objServer, XS_HostObject obj
 	if ( iLimit <= 0 ) iLimit = iMaxRepairRows;
 	if ( iLimit > iMaxRepairRows ) iLimit = iMaxRepairRows;
 	tblSpec = Managed_LoadSpec();
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		if ( tblForm ) xrtValueRelease(tblForm);
@@ -20824,7 +20807,7 @@ void Managed_RequestSlugHistoryAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "slug ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -20897,7 +20880,7 @@ void Managed_RequestRedirectResolvePublic(XS_ServerObject objServer, XS_HostObje
 		Managed_SendError(objResp, "redirect ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
@@ -21183,7 +21166,7 @@ void Managed_RequestRedirectListAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "redirect ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblRet ) xrtValueRelease(tblRet);
 		if ( arrList ) xrtValueRelease(arrList);
@@ -21277,7 +21260,7 @@ void Managed_RequestRedirectSaveAdmin(XS_ServerObject objServer, XS_HostObject o
 	if ( (iStatusCode != 301) && (iStatusCode != 302) ) iStatusCode = 301;
 	iStatus = iStatus ? 1 : 0;
 	sRiskWarning = Managed_RedirectBuildRiskWarning(sSource);
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		if ( sRiskWarning ) xrtFree(sRiskWarning);
@@ -21393,7 +21376,7 @@ void Managed_RequestRedirectImportAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "items array is required");
 		return;
 	}
-	if ( bConfirm && (!Managed_EnsureSchema() || !Managed_OpenDb(&pDb)) ) {
+	if ( bConfirm && !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		xrtValueRelease(arrReport);
@@ -21505,7 +21488,7 @@ void Managed_RequestRedirectDeleteAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "invalid redirect id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -21686,7 +21669,7 @@ void Managed_RequestMediaListCommon(XS_RequestObject objReq, XS_ResponseObject o
 		Managed_SendError(objResp, "media ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrList);
@@ -21785,7 +21768,7 @@ void Managed_RequestMediaRefListAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "media ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(arrList);
@@ -21831,7 +21814,7 @@ void Managed_RequestMediaDetailPublic(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "media ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -22192,7 +22175,7 @@ void Managed_RequestMediaSaveAdmin(XS_ServerObject objServer, XS_HostObject objH
 		if ( sValidateError ) xrtFree(sValidateError);
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -22273,7 +22256,7 @@ void Managed_RequestMediaDeleteAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "invalid media id");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -22355,7 +22338,7 @@ void Managed_RequestMediaBatchAdmin(XS_ServerObject objServer, XS_HostObject obj
 		Managed_SendError(objResp, "unsupported media batch action");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		xrtValueRelease(arrReport);
@@ -22914,7 +22897,7 @@ void Managed_RequestRevisionListAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "revision ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -22979,7 +22962,7 @@ void Managed_RequestRevisionStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "revision ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet);
 		xrtValueRelease(tblData);
@@ -23037,7 +23020,7 @@ void Managed_RequestRevisionDetailAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "revision id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -23092,7 +23075,7 @@ void Managed_RequestRevisionDiffAdmin(XS_ServerObject objServer, XS_HostObject o
 		return;
 	}
 	tblSpec = Managed_LoadSpec();
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) || (tblSpec == NULL) ) {
+	if ( !Managed_OpenReadyDb(&pDb) || (tblSpec == NULL) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		xrtValueRelease(arrChanges);
@@ -23157,7 +23140,7 @@ void Managed_RequestRevisionRestorePreviewAdmin(XS_ServerObject objServer, XS_Ho
 		return;
 	}
 	tblSpec = Managed_LoadSpec();
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) || (tblSpec == NULL) ) {
+	if ( !Managed_OpenReadyDb(&pDb) || (tblSpec == NULL) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		xrtValueRelease(arrChanges);
@@ -23241,7 +23224,7 @@ void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObjec
 		Managed_SendError(objResp, "revision id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -23746,7 +23729,7 @@ void Managed_RequestWorkflowActionAdmin(XS_ServerObject objServer, XS_HostObject
 		if ( sError ) xrtFree(sError);
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
@@ -23909,7 +23892,7 @@ void Managed_RequestWorkflowLogListAdmin(XS_ServerObject objServer, XS_HostObjec
 		Managed_SendError(objResp, "workflow ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -23978,7 +23961,7 @@ void Managed_RequestWorkflowTodoListAdmin(XS_ServerObject objServer, XS_HostObje
 		Managed_SendError(objResp, "workflow ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -24059,7 +24042,7 @@ void Managed_RequestWorkflowNotificationListAdmin(XS_ServerObject objServer, XS_
 		Managed_SendError(objResp, "workflow ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -24235,7 +24218,7 @@ void Managed_RequestWorkflowStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 	}
 	if ( iScanLimit <= 0 ) iScanLimit = 200;
 	if ( iScanLimit > 1000 ) iScanLimit = 1000;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(tblData); xrtValueRelease(arrActions); xrtValueRelease(arrNotificationActions); xrtValueRelease(tblApprovalConfig); xrtValueRelease(tblScheduledDue);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -24324,7 +24307,7 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 	tblBody = Managed_ParseJsonBody(objReq);
 	tblSpec = Managed_LoadSpec();
 	iLimit = tblBody ? (int)ValueInt(tblBody, "limit") : 0;
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) || (tblSpec == NULL) ) {
+	if ( !Managed_OpenReadyDb(&pDb) || (tblSpec == NULL) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
@@ -24406,7 +24389,7 @@ void Managed_RequestSeoMetaPublic(XS_ServerObject objServer, XS_HostObject objHo
 		Managed_SendError(objResp, "id or slug is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -24502,7 +24485,7 @@ void Managed_RequestSeoMetaListAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "seo ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -24614,7 +24597,7 @@ void Managed_RequestSeoMetaSaveAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, sMetaError ? sMetaError : "seo meta is invalid");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblForm);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -24694,7 +24677,7 @@ void Managed_RequestSeoMetaDeleteAdmin(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblForm);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -24816,7 +24799,7 @@ void Managed_RequestSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	Managed_StoreStatusValue(tblData, tblSpec, iStatus);
 	Managed_EnsurePublishedAtValue(tblData, tblSpec, bDraft, iStatus, iNow);
 
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblSpec);
 		xrtValueRelease(tblForm);
@@ -25025,7 +25008,7 @@ void Managed_RequestDelete(XS_ServerObject objServer, XS_HostObject objHost, XS_
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblForm);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -25143,7 +25126,7 @@ void Managed_RequestCategoryListAdmin(XS_ServerObject objServer, XS_HostObject o
 	if ( iLimit <= 0 ) iLimit = 1000;
 	if ( iLimit > 5000 ) iLimit = 5000;
 
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -25219,7 +25202,7 @@ void Managed_RequestCategoryBindStatusAdmin(XS_ServerObject objServer, XS_HostOb
 		Managed_SendError(objResp, "category ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(arrMismatchSamples);
 		xrtValueRelease(arrMissingSamples);
@@ -25288,7 +25271,7 @@ void Managed_RequestCategoryBindBackfillAdmin(XS_ServerObject objServer, XS_Host
 		Managed_SendError(objResp, "category ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblData);
 		xrtValueRelease(tblRet);
@@ -25344,7 +25327,7 @@ void Managed_RequestCategoryListPublic(XS_ServerObject objServer, XS_HostObject 
 		Managed_SendError(objResp, "category ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( sSql ) xrtFree(sSql);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
@@ -25463,7 +25446,7 @@ void Managed_RequestCategoryDetailPublic(XS_ServerObject objServer, XS_HostObjec
 		Managed_SendError(objResp, "id or slug is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		xrtValueRelease(arrList);
@@ -25535,7 +25518,7 @@ void Managed_RequestCategoryContentsPublic(XS_ServerObject objServer, XS_HostObj
 		Managed_SendError(objResp, "category ability pack is not enabled");
 		return;
 	}
-	if ( (iCategoryId <= 0) || (tblSpec == NULL) || !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( (iCategoryId <= 0) || (tblSpec == NULL) || !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		xrtValueRelease(tblRet); xrtValueRelease(arrList);
@@ -25588,7 +25571,7 @@ void Managed_RequestCategoryGetAdmin(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -25763,7 +25746,7 @@ void Managed_RequestCategorySaveAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "parent category cannot be itself");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblForm);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -25919,7 +25902,7 @@ void Managed_RequestCategoryDeleteAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "id is required");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblForm);
 		Managed_SendError(objResp, "failed to open plugin database");
@@ -26012,7 +25995,7 @@ void Managed_RequestCategorySortAdmin(XS_ServerObject objServer, XS_HostObject o
 		Managed_SendError(objResp, "category sort rows exceeded configured limit");
 		return;
 	}
-	if ( !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
+	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		xrtValueRelease(tblForm);
 		xrtValueRelease(arrRows);
@@ -26263,7 +26246,13 @@ static bool Managed_MigrateOnStart(xvalue* spec)
 {
 	sqlite3* db = NULL;
 	sqlite3_stmt* state = NULL;
-	if (!Managed_OpenDb(&db)) return false;
+	/* Legacy package scripts may control their own transaction or PRAGMAs.
+	 * Keep their connection settings separate from application queries. */
+	xstrview sql = xrtStrView(G_SchemaSql);
+	G_SeparateSchema = xrtStrCaseFind(sql, xrtStrView("BEGIN"), 0) != XRT_NPOS ||
+		xrtStrCaseFind(sql, xrtStrView("PRAGMA"), 0) != XRT_NPOS ||
+		xrtStrCaseFind(sql, xrtStrView("VACUUM"), 0) != XRT_NPOS;
+	if (!Managed_OpenReadyDb(&db)) return false;
 	bool ok = sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_core_state'",
 		-1, &state, NULL) == SQLITE_OK;
 	int rc = ok ? sqlite3_step(state) : SQLITE_ERROR;
@@ -26348,7 +26337,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 	bool bTaskPack = bStaticPack || bSitemapPack || bImportExportPack || bSearchPack || bFormPack || bAuditLogPack;
 
 	Managed_LinkDeclaredCapabilitySources();
-	if ( !Managed_EnsureSchema() || !Managed_MigrateOnStart(tblSpec) ) {
+	if ( !Managed_MigrateOnStart(tblSpec) ) {
 		printf("        [ManagedPlugin] start failed during schema ensure: xid={{PLUGIN_XID}}\n");
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		return -1;

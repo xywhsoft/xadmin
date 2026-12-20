@@ -64,6 +64,22 @@ def main():
             leaf = create('archive_leaf', child)
             story = call('POST', admin + '/save', {'categoryId': child, 'data': {'title': 'Legacy story', 'score': 7}})['id']
             missing = call('POST', admin + '/save', {'categoryId': root, 'data': {'title': 'Legacy second', 'score': 5}})['id']
+            # Recovery on an active site must not strand a new column with NULL values.
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('ALTER TABLE content_item DROP COLUMN f_score')
+                db.execute('DROP INDEX idx_content_item_admin')
+                db.execute("CREATE TRIGGER reject_repair BEFORE UPDATE OF f_score ON content_item "
+                           "BEGIN SELECT RAISE(ABORT,'test'); END")
+            call('GET', public + f'/detail?id={story}', success=False)
+            with closing(sqlite3.connect(database)) as db, db:
+                assert not db.execute("SELECT 1 FROM pragma_table_info('content_item') WHERE name='f_score'").fetchone()
+                db.execute('DROP TRIGGER reject_repair')
+            call('GET', public + f'/detail?id={story}')
+            with closing(sqlite3.connect(database)) as db, db:
+                assert db.execute('SELECT f_score FROM content_item WHERE id=?', (story,)).fetchone() == (7,)
+                assert db.execute('PRAGMA index_info(idx_content_item_admin)').fetchall()
+                db.execute('BEGIN IMMEDIATE')
+                call('GET', public + f'/detail?id={story}')
             retire = 'UPDATE content_category_bind SET delete_time=1,status=0 WHERE content_id=?'
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute(retire, (missing,))
