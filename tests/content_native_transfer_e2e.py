@@ -93,7 +93,7 @@ def main():
         generated = folder / 'generated'
         rel = 'packs/content.import-export/native/'
         for name in ('transfer.h', 'transfer_internal.h', 'transfer_store.c', 'transfer_import.c', 'transfer_export.c',
-                     'transfer_fields.c', 'transfer_jobs.c', 'transfer_stage.c', 'transfer.sql', 'workbench.html.tpl'):
+                     'transfer_fields.c', 'transfer_jobs.c', 'transfer_stage.c', 'transfer.sql', 'transfer_stats.sql', 'workbench.html.tpl'):
             assert (generated / (rel + name)).read_bytes() == (ROOT / 'content/capability-pack/content.import-export/native' / name).read_bytes()
             if name.endswith('.c'):
                 assert 'generated/' + rel + name in manifest['build']['sources']
@@ -196,7 +196,14 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
         assert task['status'] == -1 and json.loads(task['payload'])['sourceName'] == 'source "quotes"'
         replay = api('POST', transfer + '/import/replay', {'id': partial['jobId']})
         assert [row['slug'] for row in replay['items']] == ['broken', 'blocked']
-        assert any(row['id'] == partial['jobId'] for row in api('GET', transfer + '/stats')['data']['importFailureSamples'])
+        stats = api('GET', transfer + '/stats')['data']
+        assert any(row['id'] == partial['jobId'] for row in stats['importFailureSamples'])
+        for kind in ('import', 'export'):
+            assert rows(f'PRAGMA index_info(idx_{kind}_job_status)')[-1][2] == 'finish_time'
+            counts = rows(f'SELECT status,count(*),sum(total_count) FROM content_{kind}_job '
+                          'GROUP BY status ORDER BY count(*) DESC,status')
+            assert [(job['status'], job['jobCount'], job['totalCount']) for job in stats[kind + 'Status']] == counts
+            assert stats[kind + 'TotalCount'] == sum(row[2] for row in counts)
         change('DROP TRIGGER test_late_row')
         assert batch([{'id': beta, 'title': 'ignored'}], mode='skip')['data'][0]['message'] == 'skipped existing'
         modified = batch([{'contentId': beta, 'title': 'edited beta', 'slug': 'beta', 'categoryId': category,

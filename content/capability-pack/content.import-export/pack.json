@@ -39,7 +39,8 @@
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "TransferWorkbench", "domSuffix": "Transfer"}],
     "migrations": [
       {"version": 1, "file": "schema.sql"},
-      {"version": 2, "file": "native/transfer.sql"}
+      {"version": 2, "file": "native/transfer.sql"},
+      {"version": 3, "file": "native/transfer_stats.sql"}
     ],
     "adminPermission": "import_export.view",
     "configure": "Transfer_Configure",

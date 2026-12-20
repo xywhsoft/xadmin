@@ -81,6 +81,7 @@ content/capability-pack/content.import-export/native/transfer_import.c
 content/capability-pack/content.import-export/native/transfer_internal.h
 content/capability-pack/content.import-export/native/transfer_jobs.c
 content/capability-pack/content.import-export/native/transfer_stage.c
+content/capability-pack/content.import-export/native/transfer_stats.sql
 content/capability-pack/content.import-export/native/transfer_store.c
 content/capability-pack/content.import-export/native/workbench.html.tpl
 content/capability-pack/content.import-export/native/workbench.js
