@@ -72,6 +72,22 @@ def main():
             status, _, raw = request(port, 'POST', uri, data, cookie)
             assert status == 200 and json.loads(raw)['result'] is success, (status, raw)
 
+        def listing():
+            result = json.loads(request(port, 'GET', '/admin/plugin/list', cookie=cookie)[2])
+            rows = {row['name']: row for row in result['data']}
+            assert result['code'] == 0 and len(rows) == result['count'] and legacy not in rows
+            return rows
+
+        original = listing()
+        status = 'pending-' + 'x' * 36
+        sql('UPDATE plugin_runtime SET status=?,active_generation=3000000000 WHERE xid=?', (status, xid))
+        assert listing()[xid] == dict(original[xid], status=status, generation=3000000000)
+        sql('UPDATE plugin_runtime SET xid=? WHERE xid=?', ('unscanned', xid))
+        missing = listing()
+        assert list(missing) == list(original) and missing[xid] == original[xid]
+        sql('UPDATE plugin_runtime SET xid=?,status=?,active_generation=0 WHERE xid=?',
+            (xid, original[xid]['status'], 'unscanned'))
+
         def check_dispatch(name):
             hold.touch()
             try:
@@ -118,6 +134,8 @@ def main():
             assert sql(f'SELECT count(*) FROM {table} WHERE plugin_xid=? AND isDelete=0', (xid,)) == [(1,)], table
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND generation=? AND status='active'", (xid, old))
         cookie = login()
+        row = listing()[xid]
+        assert row['loaded'] and row['enabled'] and row['generation'] == new
         check_dispatch('startup-registration')
         assert request(port, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)[0] == 200
         assert json.loads(request(port, 'GET', '/api/plugin/hello-sdk/ping')[2])['message'] == label

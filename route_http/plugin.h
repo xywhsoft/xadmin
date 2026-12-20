@@ -16,52 +16,62 @@ static void PluginRoute_SendResult(XS_ResponseObject objResp, bool bResult, cons
 	xrtValueRelease(tblRet);
 }
 
+static xvalue* PluginRoute_Manifest(PluginInstance* inst)
+{
+	xvalue* row = ValueObject();
+	ValueSetText(row, "name", inst->xid);
+	ValueSetText(row, "title", ValueText(inst->manifest, "title"));
+	ValueSetText(row, "desc", ValueText(inst->manifest, "description"));
+	ValueSetText(row, "author", ValueText(inst->manifest, "author"));
+	ValueSetText(row, "version", ValueText(inst->manifest, "version"));
+	ValueSetText(row, "kind", ValueText(inst->manifest, "kind"));
+	return row;
+}
+
+static xvalue* PluginRoute_ListRow(PluginInstance* inst, sqlite3_stmt* stmt)
+{
+	xvalue* row = PluginRoute_Manifest(inst);
+	const char* status = stmt ? (const char*)sqlite3_column_text(stmt, 3) : NULL;
+	ValueSetText(row, "status", status ? status : "discovered");
+	ValueSetBool(row, "enabled", stmt && sqlite3_column_int(stmt, 1));
+	ValueSetBool(row, "loaded", inst->started); /* 运行态以本进程为准。 */
+	ValueSetBool(row, "installed", stmt && sqlite3_column_int(stmt, 2));
+	ValueSetInt(row, "generation", stmt ? sqlite3_column_int64(stmt, 4) : 0);
+	ValueSetText(row, "dataPath", inst->dataPath);
+	ValueSetText(row, "path", inst->rootPath);
+	return row;
+}
+
 void Request_Plugin_List(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
+	xvalue* rows[PLUGIN_MAX] = {0};
 	xvalue* arrList = ValueArray();
 	xvalue* tblRet;
-	size_t i;
+	sqlite3_stmt* stmt = NULL;
 	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
 
-	for (i = 0; i < G_PluginCount; i++) {
-		PluginInstance* inst = &G_Plugins[i];
-		xvalue* row = ValueObject();
-		sqlite3_stmt* stmt = NULL;
-		int bEnabled = 0, bInstalled = 0, iGen = 0;
-		char sStatus[32];
-		snprintf(sStatus, sizeof(sStatus), "%s", "discovered");
-		if (sqlite3_prepare_v2(G_DB, "SELECT enabled, installed, status, active_generation FROM plugin_runtime WHERE xid=?;", -1, &stmt, NULL) == SQLITE_OK) {
-			Plugin_BindText(stmt, 1, inst->xid);
-			if (sqlite3_step(stmt) == SQLITE_ROW) {
-				const char* sDbStatus;
-				bEnabled = sqlite3_column_int(stmt, 0);
-				bInstalled = sqlite3_column_int(stmt, 1);
-				sDbStatus = (const char*)sqlite3_column_text(stmt, 2);
-				iGen = sqlite3_column_int(stmt, 3);
-				/* finalize 前复制：列文本随语句终结失效 */
-				if (sDbStatus) snprintf(sStatus, sizeof(sStatus), "%s", sDbStatus);
-			}
-			sqlite3_finalize(stmt);
+	/* 一次读取同一快照，保留宿主扫描顺序；忽略未扫描的旧记录。 */
+	int rc = sqlite3_prepare_v2(G_DB, "SELECT xid, enabled, installed, status, active_generation FROM plugin_runtime", -1, &stmt, NULL);
+	if (rc == SQLITE_OK) {
+		size_t found = 0;
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+			PluginInstance* inst = Plugin_Find((const char*)sqlite3_column_text(stmt, 0));
+			if (!inst) continue;
+			size_t i = inst - G_Plugins;
+			if (rows[i]) continue;
+			rows[i] = PluginRoute_ListRow(inst, stmt);
+			if (++found == G_PluginCount) { rc = SQLITE_DONE; break; }
 		}
-		ValueSetText(row, "name", inst->xid);
-		ValueSetText(row, "title", ValueText(inst->manifest, "title"));
-		ValueSetText(row, "desc", ValueText(inst->manifest, "description"));
-		ValueSetText(row, "author", ValueText(inst->manifest, "author"));
-		ValueSetText(row, "version", ValueText(inst->manifest, "version"));
-		ValueSetText(row, "kind", ValueText(inst->manifest, "kind"));
-		ValueSetText(row, "status", sStatus);
-		ValueSetBool(row, "enabled", bEnabled != 0);
-		ValueSetBool(row, "loaded", inst->started); /* 本进程真实运行态（C3）：DB status 为持久串，loaded 才是当下事实 */
-		ValueSetBool(row, "installed", bInstalled != 0);
-		ValueSetInt(row, "generation", iGen);
-		ValueSetText(row, "dataPath", inst->dataPath);
-		ValueSetText(row, "path", inst->rootPath);
-		ValueArrayOwn(arrList, row);
+	}
+	sqlite3_finalize(stmt);
+	for (size_t i = 0; i < G_PluginCount; ++i) {
+		if (rc == SQLITE_DONE) ValueArrayOwn(arrList, rows[i] ? rows[i] : PluginRoute_ListRow(&G_Plugins[i], NULL));
+		else xrtValueRelease(rows[i]);
 	}
 
 	tblRet = ValueObject();
-	ValueSetInt(tblRet, "code", 0);
-	ValueSetText(tblRet, "msg", "");
+	ValueSetInt(tblRet, "code", rc == SQLITE_DONE ? 0 : 1);
+	ValueSetText(tblRet, "msg", rc == SQLITE_DONE ? "" : "读取插件状态失败");
 	ValueSetInt(tblRet, "count", ValueCount(arrList));
 	ValueSetOwn(tblRet, "data", arrList);
 	PluginRoute_SendJson(objResp, tblRet);
@@ -82,13 +92,7 @@ void Request_Plugin_Get(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Plugin not found\"}", 0);
 		return;
 	}
-	tblData = ValueObject();
-	ValueSetText(tblData, "name", inst->xid);
-	ValueSetText(tblData, "title", ValueText(inst->manifest, "title"));
-	ValueSetText(tblData, "desc", ValueText(inst->manifest, "description"));
-	ValueSetText(tblData, "author", ValueText(inst->manifest, "author"));
-	ValueSetText(tblData, "version", ValueText(inst->manifest, "version"));
-	ValueSetText(tblData, "kind", ValueText(inst->manifest, "kind"));
+	tblData = PluginRoute_Manifest(inst);
 	ValueSetText(tblData, "rootPath", inst->rootPath);
 	ValueSetText(tblData, "dataPath", inst->dataPath);
 	ValueSetText(tblData, "dbPath", inst->dbPath);
