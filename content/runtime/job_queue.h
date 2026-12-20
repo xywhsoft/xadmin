@@ -43,9 +43,12 @@ static bool Content_StartJobs(sqlite3* db)
 		"CREATE UNIQUE INDEX IF NOT EXISTS idx_content_job_dedupe ON content_job_queue(type,dedupe) WHERE active=1;"
 		"CREATE INDEX IF NOT EXISTS idx_content_job_due ON content_job_queue(type,due,id) WHERE active=1;"
 		"DROP TRIGGER IF EXISTS content_job_claimed;"
-		"CREATE TRIGGER IF NOT EXISTS content_job_claimed_v2 AFTER UPDATE OF lease,attempts ON content_job_queue BEGIN "
+		"DROP TRIGGER IF EXISTS content_job_claimed_v2;"
+		"CREATE TRIGGER IF NOT EXISTS content_job_claimed_v3 AFTER UPDATE OF lease,attempts ON content_job_queue "
+		"WHEN new.lease>0 OR new.attempts<>old.attempts BEGIN "
 		"UPDATE content_background_task SET status=CASE WHEN new.lease>0 THEN 1 ELSE status END,"
-		"progress=CASE WHEN new.lease>0 THEN 0 ELSE progress END,attempt_count=new.attempts WHERE id=new.id; END;"
+		"progress=CASE WHEN new.lease>0 THEN 0 ELSE progress END,attempt_count=new.attempts WHERE id=new.id;"
+		"SELECT RAISE(ABORT,'could not synchronize task claim') WHERE changes()<>1; END;"
 		"UPDATE content_job_queue SET active=0,due=0,lease=0 WHERE active=1 AND NOT EXISTS("
 			"SELECT 1 FROM content_background_task t WHERE t.id=content_job_queue.id AND t.status IN(0,1));")) return false;
 	sqlite3_stmt* stranded = NULL;

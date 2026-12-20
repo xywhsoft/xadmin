@@ -106,6 +106,17 @@ def main():
         url = f'/plugin-static/site.blog/content/{job_item}.html'
         assert request(port, 'GET', url)[0] == 404
 
+    # A skipped task update must roll back the lease before a handler can run.
+    sql(blog_db, "CREATE TRIGGER skip_claim BEFORE UPDATE OF attempt_count ON content_background_task "
+                 "BEGIN SELECT RAISE(IGNORE); END")
+    try:
+        sql(blog_db, 'UPDATE content_job_queue SET lease=1,attempts=1 WHERE id=?', (job_id,))
+    except sqlite3.IntegrityError as exc:
+        assert 'synchronize task claim' in str(exc)
+    else:
+        raise AssertionError('lease changed despite an ignored task update')
+    assert sql(blog_db, 'SELECT lease,attempts FROM content_job_queue WHERE id=?', (job_id,)) == [(0, 0)]
+    sql(blog_db, 'DROP TRIGGER skip_claim')
     sql(blog_db, 'UPDATE content_job_queue SET due=0,lease=1,attempts=1 WHERE id=?', (job_id,))
 
     with server(site, port):
@@ -144,6 +155,12 @@ def main():
         row, = call(blog + f'/task/detail?id={retry_id}')['rows']
         assert (row['attemptCount'], row['retryCount']) == (3, 0)
         call(blog + '/static/rule/save', rule)
+        sql(blog_db, "CREATE TRIGGER skip_reset BEFORE UPDATE OF attempt_count ON content_background_task "
+                     "WHEN new.attempt_count=0 BEGIN SELECT RAISE(IGNORE); END")
+        call(blog + '/task/retry', {'id': retry_id}, success=False)
+        assert sql(blog_db, 'SELECT active,attempts,status,attempt_count,retry_count FROM content_job_queue '
+                            'JOIN content_background_task USING(id) WHERE id=?', (retry_id,)) == [(0, 3, -1, 3, 0)]
+        sql(blog_db, 'DROP TRIGGER skip_reset')
         call(blog + '/task/retry', {'id': retry_id})
         wait_job(retry_id, 2)
         row, = call(blog + f'/task/detail?id={retry_id}')['rows']
