@@ -236,7 +236,8 @@
   {
     "source": "dev/v1/hosts/xadmin/data/page/sched/dashboard.html",
     "target": "page/sched/dashboard.html",
-    "sha256": "428330cc0e307cb27ebd864d9d0c2973612e27f1b06665bc38319cd1df226176"
+    "sha256": "428330cc0e307cb27ebd864d9d0c2973612e27f1b06665bc38319cd1df226176",
+    "target_sha256": "2435600fceaf017b1965cf415f0cf0bd82e4304cffd1932132812454320b0359"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/sched/edit.html",

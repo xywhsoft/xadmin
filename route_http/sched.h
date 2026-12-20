@@ -392,43 +392,7 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	}
 }
 
-// 仪表盘
-void Request_Sched_Dashboard(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
-{
-	sqlite3_stmt* stmt = NULL;
-	xvalue* ret = xrtValueObject();
-	xvalue* data = xrtValueObject();
-
-	(void)objServer; (void)objHost; (void)objSession;
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT COUNT(*), SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), SUM(CASE WHEN enabled = 0 THEN 1 ELSE 0 END), "
-		"SUM(runningCount), SUM(pendingRun) FROM sched_task WHERE isDelete = 0",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		if (sqlite3_step(stmt) == SQLITE_ROW) {
-			ValueSetInt(data, "total", sqlite3_column_int64(stmt, 0));
-			ValueSetInt(data, "enabled", sqlite3_column_int64(stmt, 1));
-			ValueSetInt(data, "disabled", sqlite3_column_int64(stmt, 2));
-			ValueSetInt(data, "running", sqlite3_column_int64(stmt, 3));
-			ValueSetInt(data, "pending", sqlite3_column_int64(stmt, 4));
-		}
-		sqlite3_finalize(stmt);
-	}
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT status, COUNT(*) FROM sched_run_log WHERE startTime > ? GROUP BY status",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs() - 86400LL * 1000000);
-		{
-			xvalue* byStatus = xrtValueObject();
-			while (sqlite3_step(stmt) == SQLITE_ROW)
-				ValueSetInt(byStatus, Sched_SQLiteTextOrEmpty(stmt, 0), sqlite3_column_int64(stmt, 1));
-			sqlite3_finalize(stmt);
-			ValueSetOwn(data, "lastDayStatus", byStatus);
-		}
-	}
-	ValueSetBool(ret, "result", true);
-	ValueSetOwn(ret, "data", data);
-	Sched_Reply(objResp, ret);
-}
+static const char Sched_LogColumns[] = "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,message";
 
 static void Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt)
 {
@@ -437,11 +401,93 @@ static void Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "taskName", Sched_SQLiteTextOrEmpty(stmt, 2));
 	ValueSetText(row, "triggerSource", Sched_SQLiteTextOrEmpty(stmt, 3));
 	ValueSetOwnedText(row, "startTimeText", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "finishTimeText", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
+	if (sqlite3_column_int64(stmt, 5) > 0)
+		ValueSetOwnedText(row, "finishTimeText", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
+	else ValueSetText(row, "finishTimeText", "");
 	ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6));
 	ValueSetText(row, "status", Sched_SQLiteTextOrEmpty(stmt, 7));
 	ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8));
 	ValueSetText(row, "message", Sched_SQLiteTextOrEmpty(stmt, 9));
+}
+
+static void Sched_FillUpcoming(xvalue* row, sqlite3_stmt* stmt)
+{
+	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
+	ValueSetText(row, "name", Sched_SQLiteTextOrEmpty(stmt, 1));
+	ValueSetText(row, "scheduleType", Sched_SQLiteTextOrEmpty(stmt, 2));
+	ValueSetText(row, "execType", Sched_SQLiteTextOrEmpty(stmt, 3));
+	ValueSetInt(row, "runningCount", sqlite3_column_int(stmt, 4));
+	ValueSetOwnedText(row, "nextRunText", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
+	ValueSetBool(row, "enabled", true);
+}
+
+/* Aggregate local today and the rolling day in one bounded scan, including
+ * the extra local hour on days when daylight saving ends. */
+static bool Sched_DashboardRuns(xvalue* data, xvalue* stats)
+{
+	xtime now = xrtNow(), midnight;
+	xdatetime date;
+	if (!xrtTimeLocal(now, &date)) return false;
+	date.Hour = date.Minute = date.Second = date.Millisecond = 0;
+	if (!xrtTimeFromLocal(&date, XTIME_FOLD_EARLIER, &midnight)) return false;
+	sqlite3_stmt* stmt = NULL;
+	xvalue* last = ValueObject(), *today = ValueObject(), *health = ValueObject();
+	int64 runs = 0, recent = 0;
+	bool ok = last && today && health && sqlite3_prepare_v2(G_DB,
+		"SELECT status,sum(startTime>?1),sum(startTime>=?2) FROM sched_run_log "
+		"WHERE startTime BETWEEN min(?1,?2) AND ?3 GROUP BY status", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, XAdmin_UnixUsFromTime(now - XRT_TIME_DAY)) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, XAdmin_UnixUsFromTime(midnight)) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 3, XAdmin_UnixUsFromTime(now)) == SQLITE_OK;
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		const char* status = Sched_SQLiteTextOrEmpty(stmt, 0);
+		int64 n = sqlite3_column_int64(stmt, 1), m = sqlite3_column_int64(stmt, 2);
+		recent += n;
+		runs += m;
+		ok = (!n || ValueSetInt(last, status, n)) && ValueSetInt(today, status, m);
+	}
+	sqlite3_finalize(stmt);
+	ok = ok && rc == SQLITE_DONE &&
+		ValueSetInt(stats, "todayRuns", runs) && ValueSetInt(stats, "todaySuccess", ValueInt(today, "success")) &&
+		ValueSetInt(stats, "todayFailed", ValueInt(today, "failed")) && ValueSetInt(stats, "todayTimeout", ValueInt(today, "timeout")) &&
+		ValueSetInt(health, "runCount24h", recent) && ValueSetInt(health, "success24h", ValueInt(last, "success")) &&
+		ValueSetInt(health, "failed24h", ValueInt(last, "failed")) && ValueSetInt(health, "timeout24h", ValueInt(last, "timeout"));
+	xrtValueRelease(today);
+	ok = ValueSetOwn(data, "lastDayStatus", last) && ok;
+	return ValueSetOwn(data, "health", health) && ok;
+}
+
+void Request_Sched_Dashboard(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+{
+	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
+	static const char* const flat[] = {"total", "enabled", "disabled", "running", "pending"};
+	TableQuery upcoming = {"id,name,scheduleType,execType,runningCount,nextRunAt",
+		"sched_task WHERE enabled=1 AND isDelete=0 AND nextRunAt>0", "nextRunAt,id", Sched_FillUpcoming};
+	TableQuery logs = {Sched_LogColumns, "sched_run_log", "id DESC", Sched_FillLogRow};
+	xvalue* data = ValueObject(), *stats = ValueObject();
+	sqlite3_stmt* stmt = NULL;
+	/* Keep the task cursor open so both lists and the counts share its snapshot. */
+	bool ok = data && stats && sqlite3_prepare_v2(G_DB,
+		"SELECT count(*) totalTasks,sum(enabled=1) enabledTasks,sum(enabled=0) disabledTasks,"
+		"sum(runningCount) runningInstances,sum(pendingRun) pendingRuns,sum(execType='shell') shellTasks,"
+		"sum(execType='c') cTasks,sum(overlapPolicy='parallel') parallelTasks,sum(overlapPolicy='queue_one') queueTasks,"
+		"sum(retryCount>0) retryTasks FROM sched_task WHERE isDelete=0", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW;
+	for (int i = 0; ok && i < sqlite3_column_count(stmt); i++) {
+		int64 count = sqlite3_column_int64(stmt, i);
+		ok = ValueSetInt(stats, sqlite3_column_name(stmt, i), count) &&
+			(i >= (int)(sizeof(flat)/sizeof(flat[0])) || ValueSetInt(data, flat[i], count));
+	}
+	ok = ok && Sched_DashboardRuns(data, stats) && ValueSetOwn(data, "upcoming", Table_Rows(&upcoming, 6, 0)) &&
+		ValueSetOwn(data, "recentRuns", Table_Rows(&logs, 8, 0));
+	sqlite3_finalize(stmt);
+	ok = ValueSetOwn(data, "stats", stats) && ok;
+	if (!ok) { xrtValueRelease(data); Table_Error(objResp); return; }
+	xvalue* ret = ValueObject();
+	ValueSetBool(ret, "result", true);
+	ValueSetOwn(ret, "data", data);
+	Sched_Reply(objResp, ret);
 }
 
 typedef struct {
@@ -519,7 +565,7 @@ void Request_Sched_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		Sched_ReplyMessage(objResp, false, xrtStrDup("日志筛选条件无效"));
 		return;
 	}
-	f.query.columns = "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,message";
+	f.query.columns = Sched_LogColumns;
 	f.query.fill = Sched_FillLogRow;
 	Table_Page(objReq, objResp, &f.query);
 }
@@ -558,6 +604,22 @@ void Request_Sched_Logs_Clear(XS_ServerObject objServer, XS_HostObject objHost, 
 	Sched_ReplyMessage(objResp, ok, ok ? xrtFormat("已清空 %d 条运行日志", affected) : xrtStrDup("清空失败"));
 }
 
+static void Sched_FillExportRow(xvalue* row, sqlite3_stmt* stmt)
+{
+	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
+	ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1));
+	ValueSetText(row, "taskName", Sched_SQLiteTextOrEmpty(stmt, 2));
+	ValueSetText(row, "triggerSource", Sched_SQLiteTextOrEmpty(stmt, 3));
+	ValueSetInt(row, "startTime", sqlite3_column_int64(stmt, 4));
+	ValueSetInt(row, "finishTime", sqlite3_column_int64(stmt, 5));
+	ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6));
+	ValueSetText(row, "status", Sched_SQLiteTextOrEmpty(stmt, 7));
+	ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8));
+	ValueSetText(row, "stdout", Sched_SQLiteTextOrEmpty(stmt, 9));
+	ValueSetText(row, "stderr", Sched_SQLiteTextOrEmpty(stmt, 10));
+	ValueSetText(row, "message", Sched_SQLiteTextOrEmpty(stmt, 11));
+}
+
 // 日志导出（JSON 附件）
 void Request_Sched_Logs_Export(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
@@ -568,28 +630,10 @@ void Request_Sched_Logs_Export(XS_ServerObject objServer, XS_HostObject objHost,
 		return;
 	}
 	f.query.columns = "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,stdoutText,stderrText,message";
-	sqlite3_stmt* stmt = Table_Prepare(&f.query, 5000, 0);
-	xvalue* data = xrtValueArray();
-	int rc = SQLITE_ERROR;
-	while (stmt && data && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		xvalue* row = xrtValueObject();
-		ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-		ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1));
-		ValueSetText(row, "taskName", Sched_SQLiteTextOrEmpty(stmt, 2));
-		ValueSetText(row, "triggerSource", Sched_SQLiteTextOrEmpty(stmt, 3));
-		ValueSetInt(row, "startTime", sqlite3_column_int64(stmt, 4));
-		ValueSetInt(row, "finishTime", sqlite3_column_int64(stmt, 5));
-		ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6));
-		ValueSetText(row, "status", Sched_SQLiteTextOrEmpty(stmt, 7));
-		ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8));
-		ValueSetText(row, "stdout", Sched_SQLiteTextOrEmpty(stmt, 9));
-		ValueSetText(row, "stderr", Sched_SQLiteTextOrEmpty(stmt, 10));
-		ValueSetText(row, "message", Sched_SQLiteTextOrEmpty(stmt, 11));
-		if (!ValueArrayOwn(data, row)) break;
-	}
-	sqlite3_finalize(stmt);
+	f.query.fill = Sched_FillExportRow;
+	xvalue* data = Table_Rows(&f.query, 5000, 0);
 	size_t size = 0;
-	char* json = rc == SQLITE_DONE ? xrtJsonStringify(data, false, &size) : NULL;
+	char* json = data ? xrtJsonStringify(data, false, &size) : NULL;
 	xrtValueRelease(data);
 	if (!json) { Table_Error(objResp); return; }
 	xsHttpReplyAuto(objResp, 200, "Content-Type: application/json; charset=utf-8\r\n"

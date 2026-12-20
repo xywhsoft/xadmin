@@ -87,36 +87,35 @@ static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, i
 	return count && page - 1 <= (count - 1) / limit ? (page - 1) * limit : -1;
 }
 
+static xvalue* Table_Rows(const TableQuery* query, int64 limit, int64 offset)
+{
+	xvalue* data = xrtValueArray();
+	sqlite3_stmt* stmt = Table_Prepare(query, limit, offset);
+	int rc = SQLITE_ERROR;
+	while (stmt && data && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		xvalue* row = xrtValueObject();
+		if (!row) break;
+		query->fill(row, stmt);
+		if (!ValueArrayOwn(data, row)) break;
+	}
+	Table_Close(query, stmt);
+	if (rc == SQLITE_DONE) return data;
+	xrtValueRelease(data);
+	return NULL;
+}
+
 static xvalue* Table_Read(XS_RequestObject req, const TableQuery* query, int64* outCount)
 {
 	/* 取数前保留计数语句的读快照。 */
-	xvalue* data = xrtValueArray();
 	sqlite3_stmt* total = Table_Prepare(query, 0, 0);
-	sqlite3_stmt* stmt = NULL;
-	if (!data || !total || sqlite3_step(total) != SQLITE_ROW) goto failed;
-	int64 count = sqlite3_column_int64(total, 0);
-	int64 limit, offset = Table_Offset(req, count, query->defaultLimit, query->maxLimit, &limit);
-	if (offset >= 0) {
-		stmt = Table_Prepare(query, limit, offset);
-		if (!stmt) goto failed;
-		int rc;
-		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-			xvalue* row = xrtValueObject();
-			if (!row) goto failed;
-			query->fill(row, stmt);
-			if (!ValueArrayOwn(data, row)) goto failed;
-		}
-		if (rc != SQLITE_DONE) goto failed;
-		Table_Close(query, stmt);
+	xvalue* data = NULL;
+	if (total && sqlite3_step(total) == SQLITE_ROW) {
+		*outCount = sqlite3_column_int64(total, 0);
+		int64 limit, offset = Table_Offset(req, *outCount, query->defaultLimit, query->maxLimit, &limit);
+		data = offset < 0 ? xrtValueArray() : Table_Rows(query, limit, offset);
 	}
 	Table_Close(query, total);
-	*outCount = count;
 	return data;
-failed:
-	Table_Close(query, stmt);
-	Table_Close(query, total);
-	xrtValueRelease(data);
-	return NULL;
 }
 
 static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query)

@@ -498,42 +498,17 @@ layui.use(['jquery', 'admin', 'layer'], function() {
 		}).join('');
 	}
 
-	function renderUpcoming(list) {
-		var html = '';
+	function renderList(selector, list, empty, describe) {
+		var root = $(selector).empty();
 		if ( !list.length ) {
-			$('#upcoming_list').html('<div class="sched-dashboard-empty">暂无待执行任务</div>');
-			return;
+			$('<div class="sched-dashboard-empty">').text(empty).appendTo(root);
 		}
 		list.forEach(function(item){
-			html += [
-				'<div class="sched-dashboard-item">',
-				'<strong>' + (item.name || ('任务 #' + item.id)) + '</strong>',
-				'<div class="sched-dashboard-meta">下次执行：' + (item.nextRunText || '-') + '</div>',
-				'<div class="sched-dashboard-meta">类型：' + (item.scheduleType || '-') + ' / ' + (item.execType || '-') + '</div>',
-				'<div class="sched-dashboard-meta">启用：' + (item.enabled ? '是' : '否') + ' / 并发：' + Number(item.runningCount || 0) + '</div>',
-				'</div>'
-			].join('');
+			var card = $('<div class="sched-dashboard-item">').appendTo(root);
+			describe(item).forEach(function(text, index){
+				$(index ? '<div class="sched-dashboard-meta">' : '<strong>').text(text).appendTo(card);
+			});
 		});
-		$('#upcoming_list').html(html);
-	}
-
-	function renderRecent(list) {
-		var html = '';
-		if ( !list.length ) {
-			$('#recent_runs').html('<div class="sched-dashboard-empty">暂无执行记录</div>');
-			return;
-		}
-		list.forEach(function(item){
-			html += [
-				'<div class="sched-dashboard-item">',
-				'<strong>' + (item.taskName || ('任务 #' + item.taskId)) + '</strong>',
-				'<div class="sched-dashboard-meta">状态：' + formatStatus(item.status) + ' / 触发来源：' + (item.triggerSource || '-') + '</div>',
-				'<div class="sched-dashboard-meta">开始：' + (item.startText || '-') + ' / 结束：' + (item.finishText || '-') + '</div>',
-				'<div class="sched-dashboard-meta">说明：' + (item.message || '-') + '</div>',
-				'</div>'
-			].join('');
-		});
-		$('#recent_runs').html(html);
 	}
 
 	function loadDashboard() {
@@ -566,8 +541,22 @@ layui.use(['jquery', 'admin', 'layer'], function() {
 			setText('health_timeout_count', health.timeout24h || 0);
 
 			$('#strategy_badges').html(buildStrategyBadges(stats));
-			renderUpcoming(data.upcoming || []);
-			renderRecent(data.recentRuns || []);
+			renderList('#upcoming_list', data.upcoming || [], '暂无待执行任务', function(item){
+				return [
+					item.name || ('任务 #' + item.id),
+					'下次执行：' + item.nextRunText,
+					'类型：' + item.scheduleType + ' / ' + item.execType,
+					'启用：' + (item.enabled ? '是' : '否') + ' / 并发：' + item.runningCount
+				];
+			});
+			renderList('#recent_runs', data.recentRuns || [], '暂无执行记录', function(item){
+				return [
+					item.taskName || ('任务 #' + item.taskId),
+					'状态：' + formatStatus(item.status) + ' / 触发来源：' + (item.triggerSource || '-'),
+					'开始：' + (item.startTimeText || '-') + ' / 结束：' + (item.finishTimeText || '-'),
+					'说明：' + (item.message || '-')
+				];
+			});
 		})
 		.catch(function(error){
 			layer.msg('计划任务看板加载失败', {icon: 2});

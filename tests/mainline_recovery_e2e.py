@@ -122,6 +122,11 @@ def main():
         assert detail['enabled'] and detail['onceAtText'] == when
         admin('PUT', '/admin/sched/task/save', dict(task, id=once, name='review-edited'))
         assert admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
+        dashboard = admin('GET', '/admin/sched/dashboard')['data']
+        assert dashboard['total'] == dashboard['stats']['totalTasks']
+        assert dashboard['enabled'] == dashboard['stats']['enabledTasks']
+        assert any(row['id'] == once and row['nextRunText'] == when for row in dashboard['upcoming'])
+        assert not dashboard['recentRuns'] and dashboard['health']['runCount24h'] == 0
         admin('POST', '/admin/sched/task/batch_enable', {'ids': [once], 'enabled': 0})
         assert not admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
         other = admin('POST', '/admin/sched/task/save', dict(task, enabled=0, name='other'))['id']
@@ -176,6 +181,20 @@ def main():
         assert admin('GET', logs)['count'] == 3
         admin('POST', logs + '/clear', {})
         assert admin('GET', logs)['count'] == 0
+
+        now = int(time.time())
+        earlier = now - 23 * 3600
+        sql("INSERT INTO sched_run_log(taskId,startTime,status) VALUES(?,?,'success'),(?,?,'timeout'),(?,?,'failed')",
+            (once, now * 1000000, once, earlier * 1000000, other, (now - 26 * 3600) * 1000000))
+        dashboard = admin('GET', '/admin/sched/dashboard')['data']
+        assert dashboard['lastDayStatus'] == {'success': 1, 'timeout': 1}
+        assert dashboard['health'] == {'runCount24h': 2, 'success24h': 1, 'failed24h': 0, 'timeout24h': 1}
+        today = datetime.now().date()
+        if datetime.fromtimestamp(now).date() == today:
+            assert dashboard['stats']['todayRuns'] == 1 + (datetime.fromtimestamp(earlier).date() == today)
+            assert dashboard['stats']['todayFailed'] == 0
+        assert [row['status'] for row in dashboard['recentRuns']] == ['failed', 'timeout', 'success']
+        assert all('stdout' not in row and not row['finishTimeText'] for row in dashboard['recentRuns'])
 
         def exported(body=None):
             method, path = ('GET', 'export') if body is None else ('POST', 'export_selected')
