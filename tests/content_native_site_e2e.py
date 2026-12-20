@@ -183,9 +183,20 @@ def main():
         sql(blog_db, 'UPDATE content_background_task SET status=-2 WHERE id=?', (legacy_id,))
         sql(blog_db, 'UPDATE content_background_task SET status=0 WHERE id=?', (cancel_id,))
 
+    with closing(sqlite3.connect(blog_db)) as db, db:
+        db.executescript('DROP INDEX idx_content_background_task_feed; CREATE INDEX idx_content_background_task_recent '
+                         'ON content_background_task(update_time DESC,id DESC);')
+        db.executemany("INSERT INTO content_background_task(task_type,target_type,status,target_id,update_time) "
+                       "VALUES('qa.archive',?,?,?,1)", [('x', 0, 1), ('x', 2, 2), ('y', 0, 3), ('x', 0, 4)])
+
     with server(site, port):
         cookie = login()
         assert sql(blog_db, 'SELECT active,due,lease FROM content_job_queue WHERE id=?', (legacy_id,)) == [(0, 0, 0)]
+        assert not sql(blog_db, "PRAGMA index_info(idx_content_background_task_recent)")
+        assert sql(blog_db, "PRAGMA index_info(idx_content_background_task_feed)")
+        history = blog + '/task/list?taskType=qa.archive&targetType=x&status=0'
+        assert [r['targetId'] for r in call(history)['data']] == [4, 1]
+        assert [r['targetId'] for r in call(history + '&limit=1')['data']] == [4]
         stranded, = call(blog + f'/task/detail?id={cancel_id}')['rows']
         assert stranded['status'] == -2 and 'retry from the native capability' in stranded['error']
         call(blog + '/save', {'id': legacy_item, 'data': {'title': 'New job', 'slug': 'legacy-cancel'}})

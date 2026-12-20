@@ -23,7 +23,9 @@ static bool Content_StartCompletedTasks(sqlite3* db)
 		"finish_time INTEGER NOT NULL DEFAULT 0,attempt_count INTEGER NOT NULL DEFAULT 0);"
 		"CREATE INDEX IF NOT EXISTS idx_content_background_task_status ON content_background_task(task_type,status,update_time DESC);"
 		"CREATE INDEX IF NOT EXISTS idx_content_background_task_target ON content_background_task(target_type,target_id,update_time DESC);"
-		"CREATE INDEX IF NOT EXISTS idx_content_background_task_recent ON content_background_task(update_time DESC,id DESC);")) return false;
+		"CREATE INDEX IF NOT EXISTS idx_content_background_task_feed ON content_background_task("
+		"update_time DESC,id DESC,status,task_type,target_type);"
+		"DROP INDEX IF EXISTS idx_content_background_task_recent;")) return false;
 	if (sqlite3_table_column_metadata(db, NULL, "content_background_task", "attempt_count", NULL, NULL, NULL, NULL, NULL) != SQLITE_OK) {
 		if (!Core_Exec(db, "ALTER TABLE content_background_task ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0"))
 			return false;

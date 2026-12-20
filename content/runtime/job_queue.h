@@ -52,9 +52,10 @@ static bool Content_StartJobs(sqlite3* db)
 		"UPDATE content_job_queue SET active=0,due=0,lease=0 WHERE active=1 AND NOT EXISTS("
 			"SELECT 1 FROM content_background_task t WHERE t.id=content_job_queue.id AND t.status IN(0,1));")) return false;
 	sqlite3_stmt* stranded = NULL;
-	bool ok = Core_Prepare(db, &stranded, "UPDATE content_background_task SET status=-2,"
+	bool ok = Core_Prepare(db, &stranded, "UPDATE content_background_task INDEXED BY idx_content_background_task_status SET status=-2,"
 		"error_message='queue inactive after upgrade; retry from the native capability',update_time=?1,finish_time=?1 "
-		"WHERE status IN(0,1) AND id IN(SELECT id FROM content_job_queue WHERE active=0)") &&
+		"WHERE status IN(0,1) AND EXISTS(SELECT 1 FROM content_job_queue q "
+		"WHERE q.id=content_background_task.id AND q.active=0)") &&
 		sqlite3_bind_int64(stranded, 1, xrtNow()) == SQLITE_OK && sqlite3_step(stranded) == SQLITE_DONE;
 	sqlite3_finalize(stranded);
 	if (!ok) return false;
