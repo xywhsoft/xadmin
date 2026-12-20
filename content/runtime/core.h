@@ -102,7 +102,8 @@ static bool Core_Migrate(sqlite3* db, const ContentColumnMigration* columns, con
 		"category_id INTEGER NOT NULL DEFAULT 0,is_draft INTEGER NOT NULL DEFAULT 0,"
 		"create_time INTEGER NOT NULL,update_time INTEGER NOT NULL DEFAULT 0,delete_time INTEGER NOT NULL DEFAULT 0,"
 		"publish_time INTEGER NOT NULL DEFAULT 0);"
-		"CREATE INDEX IF NOT EXISTS idx_cms_active_update ON content_item(update_time DESC,id DESC) WHERE delete_time=0;"
+		"CREATE INDEX IF NOT EXISTS idx_cms_active_order ON content_item(update_time DESC,id DESC,is_draft,status) WHERE delete_time=0;"
+		"DROP INDEX IF EXISTS idx_cms_active_update;"
 		"CREATE INDEX IF NOT EXISTS idx_cms_public_update ON content_item(update_time DESC,id DESC) WHERE delete_time=0 AND is_draft=0;"
 		"CREATE TABLE IF NOT EXISTS content_core_state(native_active INTEGER NOT NULL);"
 		"INSERT INTO content_core_state SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM content_core_state);");

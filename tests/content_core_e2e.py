@@ -124,6 +124,10 @@ def main():
                 other.rollback()
                 assert other.execute('SELECT f_stars,payload_json FROM content_item WHERE id=?', (first,)).fetchone() == (4, '{}')
 
+                # Simulate the previous native schema for the next activation.
+                other.executescript('DROP INDEX idx_cms_active_order; CREATE INDEX idx_cms_active_update '
+                                    'ON content_item(update_time DESC,id DESC) WHERE delete_time=0;')
+
             # Generating a new revision must leave the active template unchanged.
             model['fields'][1] = {'name': 'teaser', 'type': 'text', 'storage': {'key': 'summary'}}
             model['pages']['detailFields'] = 'title,teaser,stars,featured,price'
@@ -131,6 +135,12 @@ def main():
             build()
             assert request(port, 'GET', page + f'?id={first}')[2] == b'<p>text &lt;em&gt;/4</p>'
             call('POST', '/admin/plugin/reload', {'name': xid})
+            with closing(sqlite3.connect(db_file)) as other:
+                assert [r[2] for r in other.execute('PRAGMA index_info(idx_cms_active_order)')] == [
+                    'update_time', 'id', 'is_draft', 'status']
+                assert not other.execute('PRAGMA index_info(idx_cms_active_update)').fetchall()
+            assert call('GET', api + '/list?status=1')['count'] == 2
+            assert call('GET', admin_api + '/drafts')['count'] == 17
             assert request(port, 'GET', page + f'?id={first}')[2] == b'<p>text &lt;em&gt;</p>'
             assert call('GET', api + f'/detail?id={first}')['data']['data']['teaser'] == 'text <em>'
             call('POST', admin_api + '/delete', {'id': second})
