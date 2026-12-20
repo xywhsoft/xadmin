@@ -169,6 +169,23 @@ def main():
             assert not sql('SELECT id FROM sched_run_log')
             sql('DROP TRIGGER reject_run')
 
+        sql("CREATE TRIGGER defer_first BEFORE INSERT ON sched_run_log WHEN new.taskName='deferred' "
+            "BEGIN SELECT RAISE(IGNORE); END")
+        due = time.time_ns() // 1000 + 300000
+        for name in ('deferred', 'behind'):
+            admin('POST', save, dict(task, name=name, onceAt=due))
+        for expected in ([('behind',)], [('behind',), ('deferred',)]):
+            for _ in range(60):
+                if sql("SELECT taskName FROM sched_run_log WHERE status='success' ORDER BY id") == expected:
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError('blocked claim stalled due tasks or failed to retry')
+            if len(expected) == 1:
+                sql('DROP TRIGGER defer_first')
+        sql("DELETE FROM sched_task WHERE name IN ('deferred','behind')")
+        sql("DELETE FROM sched_run_log")
+
         listed = admin('GET', '/admin/sched/tasks?search=review-edited')
         assert listed['count'] == 1 and listed['data'][0]['id'] == once and not listed['data'][0]['managed']
         sql("INSERT INTO sched_run_log(taskId,status) VALUES(?,'success'),(?,'failed'),(?,'success'),(?,'failed')",

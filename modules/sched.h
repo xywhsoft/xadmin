@@ -1041,18 +1041,19 @@ bool Sched_RunNow(int64 id, str* outMessage)
 
 /* 分别查找已到期和排队的任务。两边命中同一任务时只取首行，
  * 完整配置由 Sched_StartTaskRunInternal 在写事务中读取并复核。 */
-static int64 Sched_FetchDueTaskId(sqlite3* db, sqlite3_stmt** query, int64 now, int64 cutoff)
+static int64 Sched_FetchDueTaskId(sqlite3* db, sqlite3_stmt** query, int64 now, int64 cutoff, int64 skipped)
 {
 	int64 id = 0;
 	if (!*query && sqlite3_prepare_v3(db,
 		"SELECT id, nextRunAt FROM sched_task WHERE isDelete=0 AND enabled=1 AND nextRunAt>=? AND nextRunAt<=? "
 		"UNION ALL SELECT id, nextRunAt FROM sched_task WHERE isDelete=0 AND enabled=1 AND pendingRun=1 "
 		"AND runningCount=0 AND overlapPolicy='queue_one' AND scheduleType<>'once' "
-		"ORDER BY nextRunAt, id LIMIT 1", -1, 0, query, NULL) != SQLITE_OK)
+		"ORDER BY nextRunAt, id LIMIT 1 OFFSET ?", -1, 0, query, NULL) != SQLITE_OK)
 		return 0;
 	sqlite3_stmt* stmt = *query;
 	sqlite3_bind_int64(stmt, 1, cutoff ? cutoff : 1);
 	sqlite3_bind_int64(stmt, 2, now);
+	sqlite3_bind_int64(stmt, 3, skipped);
 	if (sqlite3_step(stmt) == SQLITE_ROW) id = sqlite3_column_int64(stmt, 0);
 	sqlite3_reset(stmt);
 	return id;
@@ -1121,7 +1122,7 @@ static int32 Sched_ThreadProc(ptr param)
 {
 	sqlite3* db = Sched_OpenStandaloneDB();
 	sqlite3_stmt* due = NULL;
-	int64 pluginTick = 0;
+	int64 pluginTick = 0, skipped = 0;
 	(void)param;
 
 	if (!db) return 1;
@@ -1141,9 +1142,11 @@ static int32 Sched_ThreadProc(ptr param)
 			Plugin_RunPeriodicTasks(now);
 			pluginTick = now + 1000000;
 		}
-		int64 id = Sched_FetchDueTaskId(db, &due, now, cutoff);
+		/* 领取失败的行仍在队首。本轮先让后续到期任务运行，扫完后重试。 */
+		int64 id = Sched_FetchDueTaskId(db, &due, now, cutoff, skipped);
 		if (id > 0 && Sched_StartTaskRunInternal(id, "scheduler", false, true, NULL)) continue;
-		nextWake = Sched_QueryNextWakeTime(db);
+		skipped = id > 0 ? skipped + 1 : 0;
+		nextWake = id > 0 ? now : Sched_QueryNextWakeTime(db);
 		xrtMutexLock(G_SchedLock);
 		if (G_SchedStop) { xrtMutexUnlock(G_SchedLock); break; }
 		if (nextWake <= 0) {
