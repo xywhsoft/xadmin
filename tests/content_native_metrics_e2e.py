@@ -68,7 +68,9 @@ def main():
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute('UPDATE like_counter SET like_count=999 WHERE content_id=?', (article,))
                 buckets = {int(row[0]) for row in db.execute('SELECT stat_date FROM view_daily_stat WHERE content_id=?', (article,))}
-                assert buckets
+                days = {row[0] // 86400000 * 1000 for row in db.execute(
+                    'SELECT create_time FROM view_log WHERE content_id=?', (article,))}
+                assert buckets and buckets == days
                 bucket = min(buckets)
                 extra = next(day for day in range(bucket // 1000 * 1000, bucket // 1000 * 1000 + 1000) if day not in buckets)
                 db.execute('INSERT INTO view_daily_stat(content_id,stat_date,view_count,unique_view_count) VALUES(?,?,3,2)', (article, str(extra)))
@@ -190,18 +192,22 @@ def main():
             records = listed('like/list', second)
             assert len(records) == 2 and all(row['ip'] == '127.0.0.1' for row in records)
 
-            model['capabilities'][1]['config'].update({'enableViewLog': True, 'rankEnabled': True, 'uniqueWindowSeconds': 0})
+            model['capabilities'][1]['config'].update({'enableViewLog': True, 'rankEnabled': True, 'uniqueWindowSeconds': 30})
             model['capabilities'].append({'key': CONTENT_COMPAT_PACK})
             build('managed-compat')
             api('POST', '/admin/plugin/reload', {'name': xid})
             assert record(second, 'visitor_during_compat')['unique']
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('UPDATE view_log SET create_time=create_time-1000 WHERE content_id=?', (second,))
+            assert not record(second, 'visitor_during_compat')['unique']
+            model['capabilities'][1]['config']['uniqueWindowSeconds'] = 0
             model['capabilities'].pop()
             build('native-core')
             api('POST', '/admin/plugin/reload', {'name': xid})
             assert not record(second, 'visitor_during_compat')['unique']
             with closing(sqlite3.connect(database)) as db:
                 assert not db.execute('PRAGMA index_info(idx_view_daily_date)').fetchall()
-            assert stats(second, 'view')['viewCount'] == 3
+            assert stats(second, 'view')['viewCount'] == 4
             assert all('-' in row['statDate'] for row in listed('view/daily/list', second))
 
             for name, route in (('content.like', 'like/status'), ('content.view-stat', 'view/status')):

@@ -12723,7 +12723,7 @@ bool Managed_ViewHasVisitor(sqlite3* pDb, int64 iContentId, const char* sVisitor
 	if ( sqlite3_prepare_v2(pDb, (iWindow > 0) ? "SELECT id FROM view_log WHERE content_id=? AND visitor_key=? AND create_time>=? LIMIT 1" : "SELECT id FROM view_log WHERE content_id=? AND visitor_key=? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
 		sqlite3_bind_text(stmt, 2, sVisitorKey, -1, SQLITE_TRANSIENT);
-		if ( iWindow > 0 ) sqlite3_bind_int64(stmt, 3, (sqlite3_int64)(iNow - iWindow));
+		if ( iWindow > 0 ) sqlite3_bind_int64(stmt, 3, (sqlite3_int64)(iNow - (int64)iWindow * 1000));
 		bExists = (sqlite3_step(stmt) == SQLITE_ROW);
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -12738,12 +12738,11 @@ int Managed_ViewMaxRequestBytes()
 	return iMaxRequestBytes;
 }
 
-bool Managed_ViewUpdateCounter(sqlite3* pDb, int64 iContentId, bool bUnique)
+bool Managed_ViewUpdateCounter(sqlite3* pDb, int64 iContentId, bool bUnique, int64 iNow)
 {
 	sqlite3_stmt* stmt = NULL;
 	int iViewCount = 0;
 	int iUniqueCount = 0;
-	int64 iNow = xrtNow();
 	bool bSaved = false;
 	bool bOk = true;
 
@@ -12784,10 +12783,11 @@ bool Managed_ViewUpdateCounter(sqlite3* pDb, int64 iContentId, bool bUnique)
 	return bOk && bSaved;
 }
 
-bool Managed_ViewUpdateDaily(sqlite3* pDb, int64 iContentId, bool bUnique)
+bool Managed_ViewUpdateDaily(sqlite3* pDb, int64 iContentId, bool bUnique, int64 iNow)
 {
 	sqlite3_stmt* stmt = NULL;
-	str sDate = xrtFormat("%lld", (long long)(xrtNow() / 86400));
+	/* Native migration divides the legacy numeric key by 1000 to recover the UTC day. */
+	str sDate = xrtFormat("%lld", (long long)(iNow / XRT_TIME_DAY * 1000));
 	int iViewCount = 0;
 	int iUniqueCount = 0;
 	bool bSaved = false;
@@ -12909,8 +12909,8 @@ void Managed_RequestViewRecordPublic(XS_ServerObject objServer, XS_HostObject ob
 		Managed_SendError(objResp, "view log save failed");
 		return;
 	}
-	bCounterSaved = Managed_ViewUpdateCounter(pDb, iContentId, bUnique);
-	bDailySaved = Managed_ViewUpdateDaily(pDb, iContentId, bUnique);
+	bCounterSaved = Managed_ViewUpdateCounter(pDb, iContentId, bUnique, iNow);
+	bDailySaved = Managed_ViewUpdateDaily(pDb, iContentId, bUnique, iNow);
 	if ( !bCounterSaved || !bDailySaved ) {
 		Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);
