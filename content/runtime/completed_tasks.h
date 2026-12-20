@@ -82,17 +82,18 @@ int64 Content_RecordTaskResult(const char* type, const char* target, int64 targe
 static bool Content_AppendTask(xvalue* rows, sqlite3_stmt* stmt)
 {
 	xvalue* row = ValueObject();
+	xtime updated = sqlite3_column_int64(stmt, 11), finished = sqlite3_column_int64(stmt, 12);
 	bool ok = row && Core_ReadInteger(row, "id", stmt, 0) && Core_ReadText(row, "taskType", stmt, 1) &&
 		Core_ReadText(row, "targetType", stmt, 2) && Core_ReadInteger(row, "targetId", stmt, 3) &&
 		Core_ReadInteger(row, "status", stmt, 4) && Core_ReadInteger(row, "progress", stmt, 5) &&
 		Core_ReadText(row, "payload", stmt, 6) && Core_ReadText(row, "result", stmt, 7) &&
 		Core_ReadText(row, "error", stmt, 8) && Core_ReadInteger(row, "retryCount", stmt, 9) &&
 		Core_ReadInteger(row, "attemptCount", stmt, 13) &&
-		Core_SetDate(row, "createTimeText", sqlite3_column_int64(stmt, 10)) &&
-		Core_SetDate(row, "updateTimeText", sqlite3_column_int64(stmt, 11)) &&
-		Core_SetDate(row, "finishTimeText", sqlite3_column_int64(stmt, 12)) && ValueArrayRef(rows, row);
-	xrtValueRelease(row);
-	return ok;
+		Core_SetRecordDates(row, sqlite3_column_int64(stmt, 10), updated) &&
+		(finished == updated ? ValueSetRef(row, "finishTimeText", ValueGet(row, "updateTimeText")) :
+			Core_SetDate(row, "finishTimeText", finished));
+	if (!ok) xrtValueRelease(row);
+	return ok && ValueArrayOwn(rows, row);
 }
 
 static void Content_TaskRead(XS_RequestObject req, XS_ResponseObject resp, bool detail)

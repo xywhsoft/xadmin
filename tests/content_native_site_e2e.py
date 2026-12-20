@@ -187,7 +187,7 @@ def main():
         db.executescript('DROP INDEX idx_content_background_task_feed; CREATE INDEX idx_content_background_task_recent '
                          'ON content_background_task(update_time DESC,id DESC);')
         db.executemany("INSERT INTO content_background_task(task_type,target_type,status,target_id,update_time) "
-                       "VALUES('qa.archive',?,?,?,1)", [('x', 0, 1), ('x', 2, 2), ('y', 0, 3), ('x', 0, 4)])
+                       "VALUES('qa.archive',?,?,?,64000000000000)", [('x', 0, 1), ('x', 2, 2), ('y', 0, 3), ('x', 0, 4)])
 
     with server(site, port):
         cookie = login()
@@ -195,7 +195,9 @@ def main():
         assert not sql(blog_db, "PRAGMA index_info(idx_content_background_task_recent)")
         assert sql(blog_db, "PRAGMA index_info(idx_content_background_task_feed)")
         history = blog + '/task/list?taskType=qa.archive&targetType=x&status=0'
-        assert [r['targetId'] for r in call(history)['data']] == [4, 1]
+        pending = call(history)['data']
+        assert [r['targetId'] for r in pending] == [4, 1]
+        assert pending[0]['updateTimeText'] and not pending[0]['finishTimeText']
         assert [r['targetId'] for r in call(history + '&limit=1')['data']] == [4]
         stranded, = call(blog + f'/task/detail?id={cancel_id}')['rows']
         assert stranded['status'] == -2 and 'retry from the native capability' in stranded['error']

@@ -101,6 +101,7 @@ def main():
             tasks = call('GET', api + '/task/list?taskType=content.audit.cleanup&status=2')['data']
             assert len(tasks) == 1 and tasks[0]['id'] == cleaned['backgroundTaskId']
             task = call('GET', api + f'/task/detail?id={tasks[0]["id"]}')['rows'][0]
+            assert task['createTimeText'] and task['createTimeText'] == task['updateTimeText'] == task['finishTimeText']
             assert json.loads(task['result']) == {'deleted': 1, 'beforeTime': 2, 'limit': 1}
             status, _, dashboard = request(port, 'GET', f'/admin/view/plugin/{xid}/tasks', cookie=cookie)
             assert status == 200 and b'data-filters' in dashboard and b'/task/' in dashboard

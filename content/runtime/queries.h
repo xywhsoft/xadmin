@@ -332,9 +332,7 @@ static xvalue* Content_ReadItem(sqlite3_stmt* stmt, enum ContentProjection proje
 		Core_ReadText(item, "title", stmt, 1) && Core_ReadInteger(item, "status", stmt, 2) &&
 		Core_ReadBoolean(item, "isDraft", stmt, 3) && ValueSetInt(item, "createTime", created) &&
 		ValueSetInt(item, "updateTime", updated) && (projection == CONTENT_PROJECT_MODEL ||
-			(Core_SetDate(item, "createTimeText", created) &&
-				(created == updated ? ValueSetRef(item, "updateTimeText", ValueGet(item, "createTimeText")) :
-					Core_SetDate(item, "updateTimeText", updated)))) &&
+			Core_SetRecordDates(item, created, updated)) &&
 		Core_ReadInteger(item, "categoryId", stmt, 6) &&
 		Core_ReadInteger(item, "publishTime", stmt, 7) &&
 		Content_ReadFields(data, stmt, projection) && ValueSetRef(item, "data", data);

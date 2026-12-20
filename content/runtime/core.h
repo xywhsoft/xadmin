@@ -357,6 +357,13 @@ static bool Core_SetDate(xvalue* object, const char* key, xtime time)
 	return ValueSetOwnedText(object, key, text);
 }
 
+static bool Core_SetRecordDates(xvalue* row, xtime created, xtime updated)
+{
+	return Core_SetDate(row, "createTimeText", created) &&
+		(created == updated ? ValueSetRef(row, "updateTimeText", ValueGet(row, "createTimeText")) :
+			Core_SetDate(row, "updateTimeText", updated));
+}
+
 static xvalue* Core_Result(const char* error)
 {
 	xvalue* value = ValueObject();
