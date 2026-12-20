@@ -62,7 +62,8 @@ def main():
             draft = call('POST', admin_api + '/save', {'isDraft': True, 'data': {'title': 'draft'}})['id']
             assert call('GET', admin_api + '/drafts')['data'][0]['id'] == draft
             detail = call('GET', api + f'/detail?id={first}')['data']
-            assert detail['publishTime'] == detail['createTime'] > 0
+            assert detail['publishTime'] == detail['createTime'] == detail['updateTime'] > 0
+            assert detail['createTimeText'] and detail['updateTimeText'] == detail['createTimeText']
             assert detail['data'] == {'title': 'first', 'summary': 'text <em>', 'stars': 4,
                                       'featured': True, 'price': 1.5}
             admin_detail = call('GET', admin_api + f'/get?id={first}')['data']
@@ -130,6 +131,11 @@ def main():
                 assert call('GET', api + f'/detail?id={first}')['data']['id'] == first
                 other.rollback()
                 assert other.execute('SELECT f_stars,payload_json FROM content_item WHERE id=?', (first,)).fetchone() == (4, '{}')
+
+                with other:
+                    other.execute("UPDATE content_item SET update_time=create_time+60000 WHERE id=?", (second,))
+                changed = call('GET', api + f'/detail?id={second}')['data']
+                assert changed['createTimeText'] != changed['updateTimeText']
 
                 # Simulate the previous native schema for the next activation.
                 other.executescript('DROP INDEX idx_cms_active_order; CREATE INDEX idx_cms_active_update '
