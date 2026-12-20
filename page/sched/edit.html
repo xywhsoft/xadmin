@@ -114,7 +114,7 @@
 				<input type="number" min="1" name="intervalValue" value="60" class="layui-input">
 			</div>
 			<div class="layui-input-inline" style="width: 140px;">
-				<select name="intervalUnit">
+				<select name="intervalUnit" lay-filter="sched_interval_unit">
 					<option value="second">秒</option>
 					<option value="minute" selected>分钟</option>
 					<option value="hour">小时</option>
@@ -549,8 +549,23 @@ layui.use(['form', 'layer', 'laydate'], function(){
 		$('#sched_preview_box').html(html);
 	}
 
+	var previewTimer, previewRevision = 0;
 	function refreshPreview() {
-		var data = collectForm();
+		clearTimeout(previewTimer);
+		previewTimer = setTimeout(requestPreview, 120, ++previewRevision);
+	}
+
+	function requestPreview(revision) {
+		var data = { scheduleType: $('#sched_schedule_type').val() };
+		if ( data.scheduleType === 'once' ) {
+			data.onceAtText = $('#sched_once_at').val();
+		} else if ( data.scheduleType === 'interval' ) {
+			data.intervalValue = Number($('input[name=intervalValue]').val());
+			data.intervalUnit = $('select[name=intervalUnit]').val();
+			data.startAtText = $('#sched_start_at').val();
+		} else {
+			data.cronExpr = $('input[name=cronExpr]').val();
+		}
 		fetch('/admin/sched/preview', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -558,15 +573,16 @@ layui.use(['form', 'layer', 'laydate'], function(){
 		})
 		.then(function(response){ return response.json(); })
 		.then(function(result){
-			renderPreview(result || {});
+			if ( revision === previewRevision ) renderPreview(result || {});
 		})
 		.catch(function(){
-			$('#sched_preview_box').html('<div style="color:#999;">预览获取失败</div>');
+			if ( revision === previewRevision ) renderPreview({ message: '预览获取失败' });
 		});
 	}
 
-	laydate.render({ elem: '#sched_once_at', type: 'datetime', trigger: 'click' });
-	laydate.render({ elem: '#sched_start_at', type: 'datetime', trigger: 'click' });
+	laydate.render({ elem: '#sched_once_at', type: 'datetime', trigger: 'click', done: refreshPreview });
+	laydate.render({ elem: '#sched_start_at', type: 'datetime', trigger: 'click', done: refreshPreview });
+	form.on('select(sched_interval_unit)', refreshPreview);
 
 	form.on('select(sched_schedule_type)', function(data){
 		toggleScheduleBlock(data.value);
@@ -584,9 +600,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 	$(document).on('click', '.btn-sched-cron-template', function(){
 		applyCronTemplate($(this).data('cron'));
 	});
-	$(document).on('input change', 'input[name=onceAtText], input[name=intervalValue], input[name=startAtText], input[name=cronExpr], input[name=parallelLimit], input[name=retryCount], input[name=retryDelaySec], select[name=intervalUnit], select[name=scheduleType]', function(){
-		refreshPreview();
-	});
+	$(document).on('input', 'input[name=onceAtText], input[name=intervalValue], input[name=startAtText], input[name=cronExpr]', refreshPreview);
 
 	$('#btn_sched_save').on('click', function(){
 		var data = collectForm();

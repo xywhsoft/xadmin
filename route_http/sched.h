@@ -362,10 +362,8 @@ void Request_Sched_Task_Batch(XS_ServerObject objServer, XS_HostObject objHost, 
 void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* form;
-	SchedTaskSnapshot task;
-	xvalue* list;
-	int64 cursor;
-	int i;
+	SchedTaskSnapshot task = {0};
+	str message = NULL;
 
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
@@ -373,35 +371,30 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 		return;
 	}
 	form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-	memset(&task, 0, sizeof(task));
 	if (form && xrtValueType(form) == XVALUE_OBJECT)
-		Sched_BorrowTask(form, &task);
-	if (!Sched_TaskIsValidForSave(&task, NULL)) {
+		Sched_BorrowSchedule(form, &task);
+	if (!Sched_ScheduleValid(&task, &message)) {
 		xrtValueRelease(form);
-		Sched_ReplyMessage(objResp, false, xrtStrDup("任务参数无效，无法预览"));
+		Sched_ReplyMessage(objResp, false, message);
 		return;
 	}
-	list = ValueArray();
-	cursor = XAdmin_UnixNowUs();
-	for (i = 0; i < 5; i++) {
+	xvalue* list = ValueArray();
+	int64 cursor = XAdmin_UnixNowUs();
+	for (int i = 0; i < 5; i++) {
 		int64 next = Sched_CalcNextTime(&task, cursor);
 		if (next <= 0) break;
-		{
-			xvalue* item = xrtValueObject();
-			ValueSetInt(item, "at", next);
-			ValueSetOwnedText(item, "text", TimeText(next, TIME_TEXT_DATETIME));
-			xrtValueArrayAppendNew(list, item);
-		}
+		xvalue* item = ValueObject();
+		ValueSetInt(item, "at", next);
+		ValueSetOwnedText(item, "text", TimeText(next, TIME_TEXT_DATETIME));
+		ValueArrayOwn(list, item);
 		if (Sched_TextEquals(task.sScheduleType, "once")) break;
-		cursor = next + 1;   /* 开区间：下一次计算严格晚于本次触发点 */
+		cursor = next;
 	}
 	xrtValueRelease(form);
-	{
-		xvalue* ret = xrtValueObject();
-		ValueSetBool(ret, "result", true);
-		ValueSetOwn(ret, "data", list);
-		Sched_Reply(objResp, ret);
-	}
+	xvalue* ret = ValueObject();
+	ValueSetBool(ret, "result", true);
+	ValueSetOwn(ret, "data", list);
+	Sched_Reply(objResp, ret);
 }
 
 static const char Sched_LogColumns[] = "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,message";

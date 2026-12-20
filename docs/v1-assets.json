@@ -243,7 +243,7 @@
     "source": "dev/v1/hosts/xadmin/data/page/sched/edit.html",
     "target": "page/sched/edit.html",
     "sha256": "3b8c6fbf322ec97238d91f9d5db5f2bb0b619bd19660022ac03a0a30a25e2fd1",
-    "target_sha256": "0dbac4aa744504c0e28d8bb4c74efd7fe5554b4dc841df6e2254e80ddf4d16b1"
+    "target_sha256": "922896146e7ac52d4c4eaf0ee5089df5064789cfa7f936fc6499b5e0f88c5b6e"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/sched/list.html",

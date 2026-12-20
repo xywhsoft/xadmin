@@ -117,6 +117,14 @@ def main():
         task = {'name': 'review-once', 'enabled': 1, 'scheduleType': 'once',
                 'onceAtText': when, 'execType': 'shell', 'shellType': 'cmd',
                 'timeoutSec': 8, 'codeText': '@echo review'}
+        preview = '/admin/sched/preview'
+        assert admin('POST', preview, {'scheduleType': 'once', 'onceAtText': when})['data'][0]['text'] == when
+        interval = dict(scheduleType='interval', intervalValue=13, intervalUnit='second')
+        times = [row['at'] for row in admin('POST', preview, interval)['data']]
+        assert len(times) == 5 and all(b - a == 13_000_000 for a, b in zip(times, times[1:]))
+        for invalid in (dict(interval, startAtText='bad'), dict(interval, intervalValue=0), {'scheduleType': 'cron'}):
+            admin('POST', preview, invalid, False)
+        admin('POST', '/admin/sched/task/save', interval, False)
         once = admin('POST', '/admin/sched/task/save', task)['id']
         detail = admin('GET', f'/admin/sched/task?id={once}')['data']
         assert detail['enabled'] and detail['onceAtText'] == when

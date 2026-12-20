@@ -1222,40 +1222,33 @@ static bool Sched_EnsureLogCleanupTask(bool enabled, int hour)
 	return ok;
 }
 
+static bool Sched_ScheduleValid(const SchedTaskSnapshot* task, str* message)
+{
+	const char* error = NULL;
+	if (Sched_TextEquals(task->sScheduleType, "once")) {
+		if (task->onceAt <= 0) error = "单次任务必须指定触发时间";
+	} else if (Sched_TextEquals(task->sScheduleType, "interval")) {
+		if (Sched_IntervalSeconds(task->intervalValue, task->sIntervalUnit) <= 0) error = "间隔任务的间隔值/单位无效";
+		else if (task->startAt < 0) error = "间隔任务的起始时间无效";
+	} else if (Sched_TextEquals(task->sScheduleType, "cron")) {
+		SchedCronExpr cron;
+		if (!task->sCronExpr || !task->sCronExpr[0]) error = "cron 任务缺少表达式";
+		else if (!Sched_ParseCronExpr(task->sCronExpr, &cron)) error = "cron 表达式无效";
+	} else error = "调度类型必须是 once/interval/cron";
+	if (error && message) *message = xrtStrDup(error);
+	return !error;
+}
+
 static bool Sched_TaskIsValidForSave(SchedTaskSnapshot* task, str* outMessage)
 {
 	if (!task->sName || !task->sName[0]) {
 		if (outMessage) *outMessage = xrtStrDup("任务名称不能为空");
 		return false;
 	}
-	if (!Sched_TextEquals(task->sScheduleType, "once")
-		&& !Sched_TextEquals(task->sScheduleType, "interval")
-		&& !Sched_TextEquals(task->sScheduleType, "cron")) {
-		if (outMessage) *outMessage = xrtStrDup("调度类型必须是 once/interval/cron");
-		return false;
-	}
+	if (!Sched_ScheduleValid(task, outMessage)) return false;
 	if (!Sched_TextEquals(task->sExecType, "shell") && !Sched_TextEquals(task->sExecType, "c")) {
 		if (outMessage) *outMessage = xrtStrDup("执行类型必须是 shell/c");
 		return false;
-	}
-	if (Sched_TextEquals(task->sScheduleType, "once") && task->onceAt <= 0) {
-		if (outMessage) *outMessage = xrtStrDup("单次任务必须指定触发时间");
-		return false;
-	}
-	if (Sched_TextEquals(task->sScheduleType, "interval") && Sched_IntervalSeconds(task->intervalValue, task->sIntervalUnit) <= 0) {
-		if (outMessage) *outMessage = xrtStrDup("间隔任务的间隔值/单位无效");
-		return false;
-	}
-	if (Sched_TextEquals(task->sScheduleType, "cron")) {
-		SchedCronExpr cron;
-		if (!task->sCronExpr || !task->sCronExpr[0]) {
-			if (outMessage) *outMessage = xrtStrDup("cron 任务缺少表达式");
-			return false;
-		}
-		if (!Sched_ParseCronExpr(task->sCronExpr, &cron)) {
-			if (outMessage) *outMessage = xrtStrDup("cron 表达式无效");
-			return false;
-		}
 	}
 	if (!task->sCodeText || !task->sCodeText[0]) {
 		if (outMessage) *outMessage = xrtStrDup("任务代码不能为空");
@@ -1302,20 +1295,25 @@ static str Sched_Field(xvalue* body, const char* key, str fallback)
 	return value ? value : fallback;
 }
 
-static void Sched_BorrowTask(xvalue* body, SchedTaskSnapshot* task)
+static void Sched_BorrowSchedule(xvalue* body, SchedTaskSnapshot* task)
 {
-	task->sName = Sched_Field(body, "name", "");
-	task->enabled = ValueBool(body, "enabled") || ValueInt(body, "enabled") == 1;
 	task->sScheduleType = Sched_Field(body, "scheduleType", "once");
-	task->sExecType = Sched_Field(body, "execType", "shell");
-	task->sShellType = Sched_Field(body, "shellType", "cmd");
-	task->sCodeText = Sched_Field(body, "codeText", "");
-	task->sCustomText = Sched_Field(body, "customText", "");
 	task->sCronExpr = Sched_Field(body, "cronExpr", "");
 	task->onceAt = Sched_ReadTime(body, "onceAt", "onceAtText");
 	task->intervalValue = ValueInt(body, "intervalValue");
 	task->sIntervalUnit = Sched_Field(body, "intervalUnit", "second");
 	task->startAt = Sched_ReadTime(body, "startAt", "startAtText");
+}
+
+static void Sched_BorrowTask(xvalue* body, SchedTaskSnapshot* task)
+{
+	Sched_BorrowSchedule(body, task);
+	task->sName = Sched_Field(body, "name", "");
+	task->enabled = ValueBool(body, "enabled") || ValueInt(body, "enabled") == 1;
+	task->sExecType = Sched_Field(body, "execType", "shell");
+	task->sShellType = Sched_Field(body, "shellType", "cmd");
+	task->sCodeText = Sched_Field(body, "codeText", "");
+	task->sCustomText = Sched_Field(body, "customText", "");
 	task->timeoutSec = (int)ValueInt(body, "timeoutSec");
 	task->sOverlapPolicy = Sched_Field(body, "overlapPolicy", "skip");
 	task->sMisfirePolicy = Sched_Field(body, "misfirePolicy", "skip");
