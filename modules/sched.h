@@ -1265,13 +1265,8 @@ static bool Sched_TaskIsValidForSave(SchedTaskSnapshot* task, str* outMessage)
 }
 
 /* The browser submits wall-clock text in the scheduler's local timezone. */
-static int64 Sched_ReadTime(xvalue* body, const char* numeric, const char* textKey)
+static int64 Sched_LocalTime(const char* text)
 {
-	if (ValueHas(body, numeric)) {
-		int64 value;
-		return xrtValueGetInt(ValueGet(body, numeric), &value) ? value : -1;
-	}
-	const char* text = ValueText(body, textKey);
 	if (!text || !*text) return 0;
 	xdatetime date = {0};
 	int year, used = 0;
@@ -1281,6 +1276,15 @@ static int64 Sched_ReadTime(xvalue* body, const char* numeric, const char* textK
 		return -1;
 	date.Year = year;
 	return xrtTimeFromLocal(&date, XTIME_FOLD_EARLIER, &time) ? xrtTimeUnix(time) * 1000000 : -1;
+}
+
+static int64 Sched_ReadTime(xvalue* body, const char* numeric, const char* textKey)
+{
+	if (ValueHas(body, numeric)) {
+		int64 value;
+		return xrtValueGetInt(ValueGet(body, numeric), &value) ? value : -1;
+	}
+	return Sched_LocalTime(ValueText(body, textKey));
 }
 
 static void Sched_ReadTaskFieldFromBody(xvalue* body, SchedTaskSnapshot* task)
@@ -1637,25 +1641,6 @@ bool Sched_DeleteTaskBatch(xvalue* ids, int64* affected, str* outMessage)
 	}
 	if (affected) *affected = n;
 	if (outMessage) *outMessage = xrtFormat("已删除 %lld 个任务", (long long)n);
-	return true;
-}
-
-bool Sched_ClearLogs(int64 taskId, str* outMessage)
-{
-	sqlite3_stmt* stmt = NULL;
-	int64 affected = 0;
-
-	if (sqlite3_prepare_v3(G_DB,
-		taskId > 0 ? "DELETE FROM sched_run_log WHERE taskId = ?" : "DELETE FROM sched_run_log",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		if (outMessage) *outMessage = xrtStrDup("清空失败");
-		return false;
-	}
-	if (taskId > 0) sqlite3_bind_int64(stmt, 1, taskId);
-	sqlite3_step(stmt);
-	affected = sqlite3_changes(G_DB);
-	sqlite3_finalize(stmt);
-	if (outMessage) *outMessage = xrtFormat("已清空 %lld 条运行日志", (long long)affected);
 	return true;
 }
 

@@ -8,6 +8,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+from urllib.parse import urlencode
 
 from probe_attachment import multipart, post
 from smoke import DEFAULT_EXECUTABLE, PASSWORD, ROOT, USER, client_hash, fixture, request
@@ -138,6 +139,39 @@ def main():
         for path in ('tasks', 'logs'):
             page = admin('GET', f'/admin/sched/{path}?page=21474838&limit=100')
             assert page['count'] and not page['data']
+
+        # The log page lists and exports by URL, but sends the same selection as JSON to clear.
+        logs = '/admin/sched/logs'
+        start = '2025-06-07 12:30:41'
+        stamp = int(datetime.fromisoformat(start).timestamp()) * 1_000_000
+        sql("UPDATE sched_run_log SET startTime=?, stdoutText='job 50%_OK'", (stamp + 999999,))
+        sql("INSERT INTO sched_run_log(taskId,status,startTime,stderrText) VALUES(?,'success',?,'50%_ok'),"
+            "(?,'success',?,'500OK')", (once, stamp + 1000000, once, stamp))
+        filters = dict(taskId=once, status='success', startFrom=start, startTo=start, keyword='50%_ok')
+        query = urlencode(filters)
+        found = admin('GET', logs + '?' + query)
+        assert found['count'] == 2 and len(found['data']) == 2
+        code, _, raw = request(port, 'GET', logs + '/export?' + query, cookie=cookie)
+        assert code == 200 and [row['id'] for row in json.loads(raw)] == [row['id'] for row in found['data']]
+        before = sql('SELECT id FROM sched_run_log ORDER BY id')
+        for invalid in ({'taskId': 'missing'}, {'taskId': None}, {'startTo': 'bad'}, {'taskID': once},
+                        {'startFrom': start, 'startTo': '2025-06-07 12:30:40'}, {'keyword': 'x' * 513}):
+            admin('POST', logs + '/clear', invalid, False)
+        for invalid in ('?taskId=bad', '?taskId=1&taskId=2', '?status=%00'):
+            admin('POST', logs + '/clear' + invalid, {}, False)
+        for action in ("FAIL,'test'", "IGNORE"):
+            sql(f"CREATE TRIGGER reject_log_clear BEFORE DELETE ON sched_run_log WHEN old.id={found['data'][0]['id']} "
+                f"BEGIN SELECT RAISE({action}); END")
+            admin('POST', logs + '/clear', filters, False)
+            assert sql('SELECT id FROM sched_run_log ORDER BY id') == before
+            sql('DROP TRIGGER reject_log_clear')
+        admin('POST', logs + '/clear', filters)
+        assert sql('SELECT id FROM sched_run_log ORDER BY id') == [
+            pair for pair in before if pair[0] not in {row['id'] for row in found['data']}]
+        admin('POST', logs + f'/clear?taskId={other}', {})
+        assert admin('GET', logs)['count'] == 3
+        admin('POST', logs + '/clear', {})
+        assert admin('GET', logs)['count'] == 0
 
         def exported(body=None):
             method, path = ('GET', 'export') if body is None else ('POST', 'export_selected')

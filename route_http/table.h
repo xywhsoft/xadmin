@@ -49,21 +49,25 @@ static void Table_Close(const TableQuery* query, sqlite3_stmt* stmt)
 	else sqlite3_finalize(stmt);
 }
 
+static bool Table_Bind(sqlite3_stmt* stmt, const TableQuery* query, int64 limit, int64 offset)
+{
+	int pos = 1;
+	if (query->id > 0 && sqlite3_bind_int64(stmt, pos++, query->id) != SQLITE_OK) return false;
+	for (size_t i = 0; i < sizeof(query->filters) / sizeof(query->filters[0]); ++i) {
+		const char* value = query->filters[i];
+		if (value && *value && sqlite3_bind_text(stmt, pos++, value, -1, SQLITE_STATIC) != SQLITE_OK) return false;
+	}
+	if (limit && (sqlite3_bind_int64(stmt, pos++, limit) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, pos, offset) != SQLITE_OK)) return false;
+	return true;
+}
+
 static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 offset)
 {
 	sqlite3_stmt* stmt = query->prepared ? (limit ? query->prepared->rows : query->prepared->total) :
 		DB_PageSQL(limit ? query->columns : "COUNT(*)", query->source, "", limit ? query->order : NULL, 0);
 	if (!stmt) return NULL;
-	int pos = 1;
-	if (query->id > 0 && sqlite3_bind_int64(stmt, pos++, query->id) != SQLITE_OK) goto failed;
-	for (size_t i = 0; i < sizeof(query->filters) / sizeof(query->filters[0]); ++i) {
-		const char* value = query->filters[i];
-		if (value && *value && sqlite3_bind_text(stmt, pos++, value, -1, SQLITE_STATIC) != SQLITE_OK) goto failed;
-	}
-	if (limit && (sqlite3_bind_int64(stmt, pos++, limit) != SQLITE_OK ||
-		sqlite3_bind_int64(stmt, pos, offset) != SQLITE_OK)) goto failed;
-	return stmt;
-failed:
+	if (Table_Bind(stmt, query, limit, offset)) return stmt;
 	Table_Close(query, stmt);
 	return NULL;
 }
