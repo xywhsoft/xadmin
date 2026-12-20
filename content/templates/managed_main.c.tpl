@@ -12896,9 +12896,11 @@ void Managed_RequestViewRankPublic(XS_ServerObject objServer, XS_HostObject objH
 		return;
 	}
 	if ( sqlite3_prepare_v2(pDb, "SELECT content_id,view_count,unique_view_count,last_view_time FROM view_counter ORDER BY view_count DESC, content_id ASC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int(stmt, 1, iLimit);
-		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			if ( !Managed_PublicContentVisibleForAccess(pDb, sqlite3_column_int64(stmt, 0), objReq, objSession) ) {
+		/* With per-item rules the limit applies to visible rows, not candidates. */
+		bool filtered = Managed_AbilityPackMounted("content.access");
+		sqlite3_bind_int(stmt, 1, filtered ? -1 : iLimit);
+		while ( arrList && ValueCount(arrList) < (size_t)iLimit && sqlite3_step(stmt) == SQLITE_ROW ) {
+			if ( filtered && !Managed_PublicContentVisibleForAccess(pDb, sqlite3_column_int64(stmt, 0), objReq, objSession) ) {
 				continue;
 			}
 			xvalue* tblRow = ValueObject();
@@ -26351,7 +26353,7 @@ int Managed_OnLoad(XAdminPluginHandle* out_handle)
 
 {{CONTENT_LEGACY_PAYLOAD_BRIDGE}}
 
-static bool Managed_MigrateNativePayload(xvalue* spec)
+static bool Managed_MigrateOnStart(xvalue* spec)
 {
 	sqlite3* db = NULL;
 	sqlite3_stmt* state = NULL;
@@ -26369,6 +26371,9 @@ static bool Managed_MigrateNativePayload(xvalue* spec)
 		sync = ok && sqlite3_column_int(state, 0) != 0;
 		sqlite3_finalize(state);
 	}
+	if (ok && Managed_AbilityPackMounted("content.view-stat") && Managed_AbilityPackMounted("content.access") &&
+		Managed_AbilityPackConfigBool("content.view-stat", "rankEnabled", true))
+		ok = Managed_ExecSql(db, "CREATE INDEX IF NOT EXISTS idx_view_public_rank ON view_counter(view_count DESC,content_id)");
 	if (ok && !Managed_TableColumnExists(db, "content_item", "publish_time"))
 		ok = Managed_ExecSql(db, "ALTER TABLE content_item ADD COLUMN publish_time INTEGER NOT NULL DEFAULT 0");
 	/* Even databases with the column may have rows published by older
@@ -26437,7 +26442,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 	bool bTaskPack = bStaticPack || bSitemapPack || bImportExportPack || bSearchPack || bFormPack || bAuditLogPack;
 
 	Managed_LinkDeclaredCapabilitySources();
-	if ( !Managed_EnsureSchema() || !Managed_MigrateNativePayload(tblSpec) ) {
+	if ( !Managed_EnsureSchema() || !Managed_MigrateOnStart(tblSpec) ) {
 		printf("        [ManagedPlugin] start failed during schema ensure: xid={{PLUGIN_XID}}\n");
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		return -1;

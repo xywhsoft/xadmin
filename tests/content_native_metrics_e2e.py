@@ -88,6 +88,8 @@ def main():
             assert api('GET', rank, who=None)['limit'] == 2
             model['capabilities'][1]['config']['maxRankRows'] = 3
             api('POST', admin + '/access/rule/save', {'contentId': private, 'accessMode': 'private', 'status': 1})
+            visible = api('GET', public + '/view/rank?limit=1', who=None)['data']
+            assert [row['contentId'] for row in visible] == [article]
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute('UPDATE like_counter SET like_count=999 WHERE content_id=?', (article,))
                 buckets = {int(row[0]) for row in db.execute('SELECT stat_date FROM view_daily_stat WHERE content_id=?', (article,))}
