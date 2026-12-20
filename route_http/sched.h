@@ -1,56 +1,6 @@
 /* 计划任务管理路由：任务 CRUD/批量/启停/立即运行/复制/示例/预览、
  * 仪表盘、运行日志（查询/清空/导出）、任务导入导出 + 视图页。 */
 
-/* 导出公共：selected 时按 ids 过滤 */
-static void Sched_ExportCommon(XS_RequestObject objReq, XS_ResponseObject objResp, bool selected)
-{
-	sqlite3_stmt* stmt = NULL;
-	xvalue* data = xrtValueArray();
-	size_t size = 0;
-	char* json;
-
-#define SCHED_EXPORT_SQL \
-	"SELECT name, scheduleType, execType, shellType, codeText, customText, cronExpr, onceAt, " \
-	"intervalValue, intervalUnit, startAt, timeoutSec, overlapPolicy, misfirePolicy, workDir, " \
-	"parallelLimit, retryCount, retryDelaySec FROM sched_task WHERE isDelete = 0 AND systemKey IS NULL "
-	const char* sql = selected
-		? SCHED_EXPORT_SQL "AND id IN (SELECT value FROM json_each(?1,'$.ids') "
-			"WHERE type='integer' AND json_type(?1,'$.ids')='array') ORDER BY id"
-		: SCHED_EXPORT_SQL "ORDER BY id";
-#undef SCHED_EXPORT_SQL
-	if (sqlite3_prepare_v3(G_DB, sql, -1, 0, &stmt, NULL) == SQLITE_OK) {
-		if (selected) sqlite3_bind_text(stmt, 1, XAdmin_ReqBody(objReq), (int)XAdmin_ReqBodyLen(objReq), SQLITE_STATIC);
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			xvalue* row = xrtValueObject();
-			ValueSetText(row, "name", Sched_SQLiteTextOrEmpty(stmt, 0));
-			ValueSetText(row, "scheduleType", Sched_SQLiteTextOrEmpty(stmt, 1));
-			ValueSetText(row, "execType", Sched_SQLiteTextOrEmpty(stmt, 2));
-			ValueSetText(row, "shellType", Sched_SQLiteTextOrEmpty(stmt, 3));
-			ValueSetText(row, "codeText", Sched_SQLiteTextOrEmpty(stmt, 4));
-			ValueSetText(row, "customText", Sched_SQLiteTextOrEmpty(stmt, 5));
-			ValueSetText(row, "cronExpr", Sched_SQLiteTextOrEmpty(stmt, 6));
-			ValueSetInt(row, "onceAt", sqlite3_column_int64(stmt, 7));
-			ValueSetInt(row, "intervalValue", sqlite3_column_int64(stmt, 8));
-			ValueSetText(row, "intervalUnit", Sched_SQLiteTextOrEmpty(stmt, 9));
-			ValueSetInt(row, "startAt", sqlite3_column_int64(stmt, 10));
-			ValueSetInt(row, "timeoutSec", sqlite3_column_int(stmt, 11));
-			ValueSetText(row, "overlapPolicy", Sched_SQLiteTextOrEmpty(stmt, 12));
-			ValueSetText(row, "misfirePolicy", Sched_SQLiteTextOrEmpty(stmt, 13));
-			ValueSetText(row, "workDir", Sched_SQLiteTextOrEmpty(stmt, 14));
-			ValueSetInt(row, "parallelLimit", sqlite3_column_int(stmt, 15));
-			ValueSetInt(row, "retryCount", sqlite3_column_int(stmt, 16));
-			ValueSetInt(row, "retryDelaySec", sqlite3_column_int(stmt, 17));
-			xrtValueArrayAppendNew(data, row);
-		}
-		sqlite3_finalize(stmt);
-	}
-	json = xrtJsonStringify(data, false, &size);
-	xrtValueRelease(data);
-	xsHttpReplyAuto(objResp, 200, "Content-Type: application/json; charset=utf-8\r\n"
-		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", json, size);
-	xrtFree(json);
-}
-
 static void Sched_Reply(XS_ResponseObject objResp, xvalue* ret)
 {
 	size_t size = 0;
@@ -67,6 +17,85 @@ static void Sched_ReplyMessage(XS_ResponseObject objResp, bool ok, str message)
 	ValueSetText(ret, "message", message ? message : "");
 	Sched_Reply(objResp, ret);
 	xrtFree(message);
+}
+
+/* 单条详情和导出共享配置列。导出不包含运行状态、系统任务及站点内 ID。 */
+#define SCHED_CONFIG_COLUMNS \
+	"name,scheduleType,execType,shellType,codeText,customText,cronExpr,onceAt,intervalValue," \
+	"intervalUnit,startAt,timeoutSec,overlapPolicy,misfirePolicy,workDir,parallelLimit,retryCount,retryDelaySec"
+#define SCHED_NAME_FILTER " AND name LIKE '%' || ? || '%'"
+static xvalue* Sched_ConfigRow(sqlite3_stmt* stmt)
+{
+	xvalue* row = ValueObject();
+	bool ok = row &&
+		ValueSetText(row, "name", Sched_SQLiteTextOrEmpty(stmt, 0)) &&
+		ValueSetText(row, "scheduleType", Sched_SQLiteTextOrEmpty(stmt, 1)) &&
+		ValueSetText(row, "execType", Sched_SQLiteTextOrEmpty(stmt, 2)) &&
+		ValueSetText(row, "shellType", Sched_SQLiteTextOrEmpty(stmt, 3)) &&
+		ValueSetText(row, "codeText", Sched_SQLiteTextOrEmpty(stmt, 4)) &&
+		ValueSetText(row, "customText", Sched_SQLiteTextOrEmpty(stmt, 5)) &&
+		ValueSetText(row, "cronExpr", Sched_SQLiteTextOrEmpty(stmt, 6)) &&
+		ValueSetInt(row, "onceAt", sqlite3_column_int64(stmt, 7)) &&
+		ValueSetInt(row, "intervalValue", sqlite3_column_int64(stmt, 8)) &&
+		ValueSetText(row, "intervalUnit", Sched_SQLiteTextOrEmpty(stmt, 9)) &&
+		ValueSetInt(row, "startAt", sqlite3_column_int64(stmt, 10)) &&
+		ValueSetInt(row, "timeoutSec", sqlite3_column_int64(stmt, 11)) &&
+		ValueSetText(row, "overlapPolicy", Sched_SQLiteTextOrEmpty(stmt, 12)) &&
+		ValueSetText(row, "misfirePolicy", Sched_SQLiteTextOrEmpty(stmt, 13)) &&
+		ValueSetText(row, "workDir", Sched_SQLiteTextOrEmpty(stmt, 14)) &&
+		ValueSetInt(row, "parallelLimit", sqlite3_column_int64(stmt, 15)) &&
+		ValueSetInt(row, "retryCount", sqlite3_column_int64(stmt, 16)) &&
+		ValueSetInt(row, "retryDelaySec", sqlite3_column_int64(stmt, 17));
+	if (ok) return row;
+	xrtValueRelease(row);
+	return NULL;
+}
+
+static bool Sched_ReadSearch(XS_RequestObject req, char* text, size_t capacity)
+{
+	int n = xsReqQueryValue(req, "search", text, capacity);
+	return n < 0 || ((size_t)n < capacity - 1 && (size_t)n == strlen(text));
+}
+
+static void Sched_ExportCommon(XS_RequestObject req, XS_ResponseObject resp, bool selected)
+{
+	sqlite3_stmt* stmt = NULL;
+	char search[514] = {0}, idText[24] = {0};
+	int64 id = 0;
+	if (!selected && req->query_size) {
+		int n = xsReqQueryValue(req, "id", idText, sizeof(idText));
+		if (memchr(req->query, '&', req->query_size) || (n >= 0 ?
+			(n >= (int)sizeof(idText)-1 || (size_t)n != strlen(idText) || !xrtIntParse(xrtStrView(idText), 10, 0, &id) || id <= 0) :
+			(!Sched_ReadSearch(req, search, sizeof(search)) || !*search))) {
+			Sched_ReplyMessage(resp, false, xrtStrDup("无效的任务导出条件"));
+			return;
+		}
+	}
+#define SCHED_EXPORT_SQL "SELECT " SCHED_CONFIG_COLUMNS " FROM sched_task WHERE isDelete=0 AND systemKey IS NULL "
+	const char* sql = selected
+		? SCHED_EXPORT_SQL "AND id IN (SELECT value FROM json_each(?1,'$.ids') "
+			"WHERE type='integer' AND json_type(?1,'$.ids')='array') ORDER BY id"
+		: id ? SCHED_EXPORT_SQL "AND id=?"
+		: *search ? SCHED_EXPORT_SQL SCHED_NAME_FILTER " ORDER BY id" : SCHED_EXPORT_SQL "ORDER BY id";
+#undef SCHED_EXPORT_SQL
+	xvalue* data = ValueArray();
+	bool ok = data && sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK;
+	if (ok && selected) ok = sqlite3_bind_text(stmt, 1, XAdmin_ReqBody(req), (int)XAdmin_ReqBodyLen(req), SQLITE_STATIC) == SQLITE_OK;
+	else if (ok && id) ok = sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK;
+	else if (ok && *search) ok = sqlite3_bind_text(stmt, 1, search, -1, SQLITE_STATIC) == SQLITE_OK;
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		xvalue* row = Sched_ConfigRow(stmt);
+		ok = row && ValueArrayOwn(data, row);
+	}
+	sqlite3_finalize(stmt);
+	size_t size = 0;
+	char* json = ok && rc == SQLITE_DONE ? xrtJsonStringify(data, false, &size) : NULL;
+	xrtValueRelease(data);
+	if (!json) { Table_Error(resp); return; }
+	xsHttpReplyAuto(resp, 200, "Content-Type: application/json; charset=utf-8\r\n"
+		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", json, size);
+	xrtFree(json);
 }
 
 static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
@@ -104,18 +133,21 @@ static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
 // 任务列表
 void Request_Sched_Tasks(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char search[64] = {0};
+	char search[514] = {0};
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) {
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	xsReqQueryValue(objReq, "search", search, sizeof(search));
+	if (!Sched_ReadSearch(objReq, search, sizeof(search))) {
+		Sched_ReplyMessage(objResp, false, xrtStrDup("无效的任务搜索条件"));
+		return;
+	}
 	TableQuery query = {
 		"id, name, enabled, scheduleType, execType, shellType, overlapPolicy, misfirePolicy, timeoutSec, "
 		"nextRunAt, lastRunAt, lastFinishAt, runningCount, pendingRun, retryCount, retryState, lastStatus, "
 		"lastMessage, lastExitCode, onceAt, startAt, intervalValue, intervalUnit, cronExpr, systemKey",
-		*search ? "sched_task WHERE isDelete = 0 AND name LIKE ?" : "sched_task WHERE isDelete = 0",
+		*search ? "sched_task WHERE isDelete = 0" SCHED_NAME_FILTER : "sched_task WHERE isDelete = 0",
 		"id DESC", Sched_FillTaskRow, 0, {search}};
 	Table_Page(objReq, objResp, &query);
 }
@@ -125,7 +157,6 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 {
 	char idText[24] = {0};
 	int64 id;
-	SchedTaskSnapshot task;
 	sqlite3_stmt* stmt = NULL;
 	xvalue* row;
 
@@ -136,44 +167,27 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	}
 	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
 	id = Util_ParseI64(idText);
-	memset(&task, 0, sizeof(task));
-	if (id <= 0 || !Sched_LoadTaskSnapshotById(G_DB, id, &task)) {
+	if (id <= 0 || sqlite3_prepare_v2(G_DB, "SELECT " SCHED_CONFIG_COLUMNS
+		",enabled FROM sched_task WHERE id=? AND isDelete=0", -1, &stmt, NULL) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 1, id) != SQLITE_OK || sqlite3_step(stmt) != SQLITE_ROW) {
+		sqlite3_finalize(stmt);
 		Sched_ReplyMessage(objResp, false, xrtStrDup("任务不存在"));
-		Sched_FreeTaskSnapshot(&task);
 		return;
 	}
-	row = xrtValueObject();
-	ValueSetInt(row, "id", task.id);
-	ValueSetText(row, "name", task.sName);
-	ValueSetBool(row, "enabled", task.enabled);
-	ValueSetText(row, "scheduleType", task.sScheduleType);
-	ValueSetText(row, "execType", task.sExecType);
-	ValueSetText(row, "shellType", task.sShellType);
-	ValueSetText(row, "codeText", task.sCodeText);
-	ValueSetText(row, "customText", task.sCustomText);
-	ValueSetText(row, "cronExpr", task.sCronExpr);
-	ValueSetInt(row, "onceAt", task.onceAt);
-	ValueSetInt(row, "intervalValue", task.intervalValue);
-	ValueSetText(row, "intervalUnit", task.sIntervalUnit);
-	ValueSetInt(row, "startAt", task.startAt);
-	if (task.onceAt > 0) ValueSetOwnedText(row, "onceAtText", TimeText(task.onceAt, TIME_TEXT_DATETIME));
-	if (task.startAt > 0) ValueSetOwnedText(row, "startAtText", TimeText(task.startAt, TIME_TEXT_DATETIME));
-	ValueSetInt(row, "timeoutSec", task.timeoutSec);
-	ValueSetText(row, "overlapPolicy", task.sOverlapPolicy);
-	ValueSetText(row, "misfirePolicy", task.sMisfirePolicy);
-	ValueSetText(row, "workDir", task.sWorkDir);
-	ValueSetInt(row, "parallelLimit", task.parallelLimit);
-	ValueSetInt(row, "retryCount", task.retryCount);
-	ValueSetInt(row, "retryDelaySec", task.retryDelaySec);
-	{
-		xvalue* ret = xrtValueObject();
-		ValueSetBool(ret, "result", true);
-		ValueSetOwn(ret, "data", row);
-		Sched_Reply(objResp, ret);
-	}
-	Sched_FreeTaskSnapshot(&task);
-	(void)stmt;
+	row = Sched_ConfigRow(stmt);
+	bool ok = row && ValueSetInt(row, "id", id) && ValueSetBool(row, "enabled", sqlite3_column_int(stmt, 18) != 0);
+	sqlite3_finalize(stmt);
+	if (!ok) { xrtValueRelease(row); Table_Error(objResp); return; }
+	int64 once = ValueInt(row, "onceAt"), start = ValueInt(row, "startAt");
+	if (once > 0) ValueSetOwnedText(row, "onceAtText", TimeText(once, TIME_TEXT_DATETIME));
+	if (start > 0) ValueSetOwnedText(row, "startAtText", TimeText(start, TIME_TEXT_DATETIME));
+	xvalue* ret = ValueObject();
+	ValueSetBool(ret, "result", true);
+	ValueSetOwn(ret, "data", row);
+	Sched_Reply(objResp, ret);
 }
+#undef SCHED_CONFIG_COLUMNS
+#undef SCHED_NAME_FILTER
 
 // 任务保存（POST 新建 / PUT 更新）
 void Request_Sched_Task_Save(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

@@ -196,13 +196,18 @@ def main():
         assert [row['status'] for row in dashboard['recentRuns']] == ['failed', 'timeout', 'success']
         assert all('stdout' not in row and not row['finishTimeText'] for row in dashboard['recentRuns'])
 
-        def exported(body=None):
+        def exported(body=None, query=''):
             method, path = ('GET', 'export') if body is None else ('POST', 'export_selected')
-            code, _, raw = request(port, method, '/admin/sched/' + path, body, cookie)
+            code, _, raw = request(port, method, '/admin/sched/' + path + query, body, cookie)
             assert code == 200
             return [item['name'] for item in json.loads(raw)]
 
         assert exported() == ['review-edited', 'other']
+        assert exported(query=f'?id={once}') == ['review-edited']
+        assert exported(query='?search=EW-ed') == ['review-edited']
+        assert admin('GET', '/admin/sched/tasks?search=EW-ed')['count'] == 1
+        for query in ('id=bad', 'id=0', 'id=1&id=2', 'id=', 'unknown=x', 'search=' + 'a' * 513):
+            admin('GET', '/admin/sched/export?' + query, result=False)
         assert exported({'ids': [once, once]}) == ['review-edited']
         for body in ({}, {'ids': []}, {'ids': once}, {'ids': [0, None, False]}):
             assert not exported(body)
@@ -228,6 +233,7 @@ def main():
         admin('POST', batch + 'delete', {'ids': [managed, other, once]})
         assert sql('SELECT isDelete FROM sched_task WHERE id=?', (managed,)) == [(0,)]
         sql('UPDATE sched_task SET runningCount=0,isRunning=0 WHERE id=?', (other,))
+        assert not exported(query=f'?id={managed}') and not exported(query=f'?id={once}')
         assert exported({'ids': [other, once]}) == ['other']
         admin('DELETE', f'/admin/sched/task/delete?id={other}')
 

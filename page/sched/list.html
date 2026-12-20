@@ -426,7 +426,7 @@ layui.use(['table', 'layer', 'form', 'dropdown'], function(){
 		var content = [
 			'<div style="padding:16px;">',
 			'<div style="margin-bottom:10px;color:#666;">将下面的 JSON 保存下来，之后可通过“导入”恢复这些计划任务。</div>',
-			'<textarea id="sched_export_json" class="layui-textarea" style="min-height:460px;font-family:Consolas,monospace;">' + JSON.stringify(payload, null, 2) + '</textarea>',
+			'<textarea id="sched_export_json" class="layui-textarea" style="min-height:460px;font-family:Consolas,monospace;"></textarea>',
 			'</div>'
 		].join('');
 		layer.open({
@@ -434,7 +434,10 @@ layui.use(['table', 'layer', 'form', 'dropdown'], function(){
 			type: 1,
 			shadeClose: true,
 			area: ['900px', '680px'],
-			content: content
+			content: content,
+			success: function(layero){
+				layero.find('#sched_export_json').val(JSON.stringify(payload, null, 2));
+			}
 		});
 	}
 
@@ -457,7 +460,8 @@ layui.use(['table', 'layer', 'form', 'dropdown'], function(){
 		})
 		.then(function(tasks){
 			/* 后端契约：导出返回任务 JSON 数组（附件下载形式） */
-			if ( !Array.isArray(tasks) || !tasks.length ) {
+			if ( !Array.isArray(tasks) ) { throw new Error('bad payload'); }
+			if ( !tasks.length ) {
 				layer.msg('没有可导出的任务', {icon: 2});
 				return;
 			}
