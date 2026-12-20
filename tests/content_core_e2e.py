@@ -114,6 +114,9 @@ def main():
             assert call('GET', api + '/list?f_stars=4')['count'] == 1
             assert call('GET', api + '/list?sortBy=stars&sortDir=desc')['data'][0]['id'] == first
             assert call('GET', api + '/list?f_private_note=wrong')['count'] == 2
+            private_sort = admin_api + '/list?sortBy=private_note&sortDir=desc&limit=1'
+            assert call('GET', private_sort)['data'][0]['data']['private_note'] == 'only admin'
+            assert call('GET', private_sort + '&f_stars=4')['count'] == 1
             assert call('GET', admin_api + '/list?f_private_note=wrong')['count'] == 0
             assert b'private_note' not in request(port, 'GET', api + '/meta')[2]
             assert call('GET', api + f'/detail?id={second}')['data']['data']['price'] == 2.5

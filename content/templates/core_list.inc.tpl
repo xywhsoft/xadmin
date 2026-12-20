@@ -58,17 +58,19 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 	int cursorSort = byId ? CONTENT_CURSOR_ID : CONTENT_CURSOR_UPDATED;
 	sqlite3_stmt** rowSlot = cursorMode ? &runtime->cursors[category > 0][cursorSort][ascending][after] : &runtime->lists[queryScope][sort][ascending];
 	sqlite3_stmt** countSlot = !cursorMode || Core_QueryInteger(req, "count", 0) == 1 ? &runtime->counts[queryScope] : NULL;
-#if CONTENT_PARALLEL_LIST
-	if (runtime != &G_Content || (cursorMode && !*rowSlot)) {
+	if (!*rowSlot || (countSlot && !*countSlot)) {
 		const char* sql = cursorMode ? CONTENT_CURSORS[category > 0][cursorSort][ascending][after] : CONTENT_LISTS[queryScope][sort][ascending];
-		if ((runtime != &G_Content && !Content_ConnectReader(runtime)) ||
-			(!*rowSlot && !Content_PrepareProjection(runtime->db, rowSlot, sql, CONTENT_LIST_COLUMN_COUNT)) ||
+		int columns = publicOnly ? CONTENT_LIST_COLUMN_COUNT : CONTENT_ADMIN_COLUMN_COUNT;
+		if (
+#if CONTENT_PARALLEL_LIST
+			(runtime != &G_Content && !Content_ConnectReader(runtime)) ||
+#endif
+			(!*rowSlot && !Content_PrepareProjection(runtime->db, rowSlot, sql, columns)) ||
 			(countSlot && !*countSlot && !Core_Prepare(runtime->db, countSlot, CONTENT_COUNTS[queryScope]))) {
 			*statusCode = 500;
 			return Core_Result("content reader unavailable");
 		}
 	}
-#endif
 	sqlite3_stmt* rows = *rowSlot;
 	sqlite3_stmt* count = countSlot ? *countSlot : NULL;
 	xvalue* items = ValueArray();

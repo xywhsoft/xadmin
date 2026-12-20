@@ -96,6 +96,12 @@ def main():
             assert 'no-store' in headers.get('Cache-Control', '')
             assert listing('&limit=1&page=2')[0]['data'][0]['id'] == open2
             assert listing(f'&categoryId={child}&limit=1')[0]['count'] == 1
+            cursor = listing('&limit=1&cursor=start')[0]
+            assert cursor['hasMore'] and cursor['data'][0]['id'] == open1
+            after = listing('&limit=1&count=1&cursor=' + cursor['nextCursor'])[0]
+            assert after['count'] == 3 and after['data'][0]['id'] == open2
+            category_page = listing(f'&categoryId={child}&cursor=start&count=1')[0]
+            assert category_page['count'] == 1 and not category_page['hasMore']
             cat = call('GET', public + f'/category/detail?id={child}', who=None)[0]['data']
             assert cat['contentCount'] == 0 and cat['contentCountHiddenByAccess']
             cat_rows = call('GET', public + f'/category/contents?id={child}', who=None)[0]['data']

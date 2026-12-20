@@ -139,23 +139,14 @@ static bool Content_PrepareQueries(sqlite3* db)
 		!Core_Prepare(db, &G_Content.remove, CONTENT_SOFT_DELETE ?
 			"UPDATE content_item SET delete_time=?2 WHERE id=?1 AND delete_time=0" :
 			"DELETE FROM content_item WHERE id=? AND delete_time=0")) return false;
+	/* Check every scope and projection at activation. Cache other sort orders on first use. */
 	for (size_t scope = 0; scope < CONTENT_LIST_SCOPE_COUNT; scope++) {
-		if (!Core_Prepare(db, &G_Content.counts[scope], CONTENT_COUNTS[scope])) return false;
-		int columns = scope % CONTENT_LIST_BASE_COUNT == CONTENT_LIST_PUBLIC ? CONTENT_LIST_COLUMN_COUNT : CONTENT_ADMIN_COLUMN_COUNT;
-		for (size_t sort = 0; sort < CONTENT_SORT_COUNT; sort++)
-			for (size_t asc = 0; asc < 2; asc++)
-				if (!Content_PrepareProjection(db, &G_Content.lists[scope][sort][asc], CONTENT_LISTS[scope][sort][asc], columns)) return false;
+		bool publicOnly = scope % CONTENT_LIST_BASE_COUNT == CONTENT_LIST_PUBLIC;
+		int sort = publicOnly ? CONTENT_PUBLIC_SORT : CONTENT_SORT;
+		if (!Core_Prepare(db, &G_Content.counts[scope], CONTENT_COUNTS[scope]) ||
+			!Content_PrepareProjection(db, &G_Content.lists[scope][sort][CONTENT_ASC],
+				CONTENT_LISTS[scope][sort][CONTENT_ASC], publicOnly ? CONTENT_LIST_COLUMN_COUNT : CONTENT_ADMIN_COLUMN_COUNT)) return false;
 	}
-	/* Independent API readers own their cursor cache. HTML requests can still
-	 * use cursors on the writer connection, prepared on first use below. */
-#if !CONTENT_PARALLEL_LIST
-	for (size_t scope = 0; scope <= CONTENT_HAS_CATEGORY; scope++)
-		for (size_t sort = 0; sort < CONTENT_CURSOR_SORT_COUNT; sort++)
-			for (size_t asc = 0; asc < 2; asc++)
-				for (size_t after = 0; after < 2; after++)
-					if (!Content_PrepareProjection(db, &G_Content.cursors[scope][sort][asc][after],
-						CONTENT_CURSORS[scope][sort][asc][after], CONTENT_LIST_COLUMN_COUNT)) return false;
-#endif
 	return true;
 }
 
