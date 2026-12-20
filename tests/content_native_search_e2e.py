@@ -139,6 +139,8 @@ def main():
         spaced = save('Newer passage', summary='dual interrupted phrase')
         assert ids(query('dual phrase', limit=1)) == [phrase]
         assert ids(query('dual phrase', limit=1, page=2)) == [spaced]
+        assert ids(query('DUAL inTeRruPted PHRASE')) == [spaced]
+        assert query('interrupted dual')['count'] == 0
 
         literal = save('literal 100%_~it', content='case', slug='literal')
         save('literal 100_AXit')
@@ -146,6 +148,7 @@ def main():
         long_snippet = '🙂界' * 90 + ' UTF needle anchor ' + '片' * 90
         utf = save('UTF document', content=long_snippet, slug='utf')
         snippet = query('needle anchor')['data'][0]['searchSnippet']
+        assert query('nEEdle ANCHOR')['data'][0]['searchSnippet'] == snippet
         assert len(snippet.encode()) <= 240 and 'needle anchor' in snippet and '\ufffd' not in snippet
         loose = save('Wandering 杭和州 guide')
         exact = save('杭州')

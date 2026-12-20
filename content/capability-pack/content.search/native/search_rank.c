@@ -88,35 +88,16 @@ bool Search_ParseTerms(const char* input, size_t size, SearchTerms* terms)
 	return true;
 }
 
-static bool Search_EqualFolded(const char* left, const char* right, size_t size)
-{
-	for (size_t i = 0; i < size; i++)
-		if (Search_Fold(left[i]) != Search_Fold(right[i])) return false;
-	return true;
-}
-
-static const char* Search_Find(xstrview text, xstrview needle)
-{
-	if (!needle.Size || needle.Size > text.Size) return NULL;
-	unsigned char first = Search_Fold(needle.Data[0]);
-	unsigned char alternate = first >= 'a' && first <= 'z' ? first - ('a' - 'A') : first;
-	for (size_t i = 0; i <= text.Size - needle.Size; i++)
-		if (((unsigned char)text.Data[i] == first || (unsigned char)text.Data[i] == alternate) &&
-			Search_EqualFolded(text.Data + i + 1, needle.Data + 1, needle.Size - 1))
-			return text.Data + i;
-	return NULL;
-}
-
 /* Every gap is unrestricted. Taking the earliest occurrence of each literal
  * leaves the largest possible suffix and avoids wildcard backtracking. */
 static bool Search_Matches(const SearchTerms* terms, xstrview field)
 {
+	size_t start = 0;
 	for (size_t i = 0; i < terms->segmentCount; i++) {
 		xstrview literal = terms->segments[i];
-		const char* hit = Search_Find(field, literal);
-		if (!hit) return false;
-		size_t used = (size_t)(hit - field.Data) + literal.Size;
-		field = xrtStrViewN(field.Data + used, field.Size - used);
+		size_t hit = xrtStrCaseFind(field, literal, start);
+		if (hit == XRT_NPOS) return false;
+		start = hit + literal.Size;
 	}
 	return true;
 }
@@ -126,7 +107,7 @@ static int Search_Coverage(const xstrview* needles, size_t count, const xstrview
 	int found = 0;
 	for (size_t i = 0; i < count && found < 32; i++) {
 		for (int j = 0; j < 4; j++) {
-			if (Search_Find(fields[j], needles[i])) { found++; break; }
+			if (xrtStrCaseContains(fields[j], needles[i])) { found++; break; }
 		}
 	}
 	return found;
@@ -138,15 +119,15 @@ void Search_Rank(const SearchTerms* terms, const char* const text[4], int64 upda
 	xstrview fields[4] = {xrtStrView(text[0]), xrtStrView(text[1]), xrtStrView(text[2]), xrtStrView(text[3])};
 	xstrview normalized = xrtStrView(terms->normalized);
 	*score = (SearchScores){0};
-	if (fields[0].Size == normalized.Size && Search_EqualFolded(fields[0].Data, normalized.Data, normalized.Size))
+	if (xrtStrCaseEqual(fields[0], normalized))
 		score->base += weights[SEARCH_EXACT_TITLE];
 	xstrview prefix = terms->terms[0];
-	if (weights[SEARCH_PREFIX] && fields[0].Size >= prefix.Size && Search_EqualFolded(fields[0].Data, prefix.Data, prefix.Size))
+	if (weights[SEARCH_PREFIX] && xrtStrCaseStarts(fields[0], prefix))
 		score->base += weights[SEARCH_PREFIX];
 	static const enum SearchWeight parts[] = {SEARCH_TITLE, SEARCH_KEYWORD, SEARCH_SUMMARY, SEARCH_BODY};
 	for (int i = 0; i < 4; i++) {
 		if (weights[parts[i]] && Search_Matches(terms, fields[i])) score->base += weights[parts[i]];
-		if (!score->phrase && weights[SEARCH_PHRASE] && Search_Find(fields[i], normalized))
+		if (!score->phrase && weights[SEARCH_PHRASE] && xrtStrCaseContains(fields[i], normalized))
 			score->phrase = (i == 0 ? 2 : 1) * weights[SEARCH_PHRASE];
 	}
 	if (weights[SEARCH_COVERAGE])
@@ -168,12 +149,13 @@ xstrview Search_Snippet(const SearchTerms* terms, const char* summary, const cha
 {
 	xstrview text = xrtStrView(summary);
 	for (size_t i = 0; i < terms->termCount; i++) {
-		if (!Search_Find(text, terms->terms[i])) { text = xrtStrView(body); break; }
+		if (!xrtStrCaseContains(text, terms->terms[i])) { text = xrtStrView(body); break; }
 	}
 	if (text.Size <= SEARCH_SNIPPET_BYTES) return text;
-	const char* match = Search_Find(text, xrtStrView(terms->normalized));
-	for (size_t i = 0; !match && i < terms->termCount; i++) match = Search_Find(text, terms->terms[i]);
-	size_t offset = match ? (size_t)(match - text.Data) : 0;
+	size_t offset = xrtStrCaseFind(text, xrtStrView(terms->normalized), 0);
+	for (size_t i = 0; offset == XRT_NPOS && i < terms->termCount; i++)
+		offset = xrtStrCaseFind(text, terms->terms[i], 0);
+	if (offset == XRT_NPOS) offset = 0;
 	size_t start = offset > 80 ? offset - 80 : 0;
 	if (start > text.Size - SEARCH_SNIPPET_BYTES) start = text.Size - SEARCH_SNIPPET_BYTES;
 	while ((text.Data[start] & 0xc0) == 0x80) start++;
