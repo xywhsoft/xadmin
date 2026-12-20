@@ -64,6 +64,21 @@ def main():
             assert not record(article)['unique']
             for n in range(4):
                 assert record(private, f'visitor_{n}')['unique']
+            # In compatibility mode a skipped or rejected daily write must roll back the whole visit.
+            for rejection in ("IGNORE", "ABORT,'test'"):
+                with closing(sqlite3.connect(database)) as db, db:
+                    db.execute(f'CREATE TRIGGER skip_daily BEFORE INSERT ON view_daily_stat '
+                               f'WHEN new.content_id={second} BEGIN SELECT RAISE({rejection}); END')
+                record(second, ok=False)
+                with closing(sqlite3.connect(database)) as db, db:
+                    db.execute('DROP TRIGGER skip_daily')
+                    for table in ('view_log', 'view_counter', 'view_daily_stat'):
+                        assert not db.execute(f'SELECT 1 FROM {table} WHERE content_id=?', (second,)).fetchone()
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('UPDATE view_counter SET view_count=2147483647 WHERE content_id=?', (private,))
+            assert record(private, 'counter_boundary')['unique']
+            assert stats(private, 'view')['viewCount'] == 2147483648
+            assert api('GET', public + '/view/rank?limit=1', who=None)['data'][0]['viewCount'] == 2147483648
             api('POST', admin + '/access/rule/save', {'contentId': private, 'accessMode': 'private', 'status': 1})
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute('UPDATE like_counter SET like_count=999 WHERE content_id=?', (article,))

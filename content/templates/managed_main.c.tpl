@@ -12712,22 +12712,39 @@ int Managed_ViewUniqueWindowSeconds()
 	return iWindow;
 }
 
-bool Managed_ViewHasVisitor(sqlite3* pDb, int64 iContentId, const char* sVisitorKey, int64 iNow)
+bool Managed_ViewWriteLog(sqlite3* pDb, int64 iContentId, const char* sVisitorKey, int64 iNow,
+	int iWindow, XS_RequestObject objReq, xvalue* tblBody, bool* pUnique)
 {
 	sqlite3_stmt* stmt = NULL;
-	bool bExists = false;
-	int iWindow = Managed_ViewUniqueWindowSeconds();
-	if ( (pDb == NULL) || (iContentId <= 0) || Managed_IsBlank(sVisitorKey) ) {
-		return false;
-	}
-	if ( sqlite3_prepare_v2(pDb, (iWindow > 0) ? "SELECT id FROM view_log WHERE content_id=? AND visitor_key=? AND create_time>=? LIMIT 1" : "SELECT id FROM view_log WHERE content_id=? AND visitor_key=? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, sVisitorKey, -1, SQLITE_TRANSIENT);
-		if ( iWindow > 0 ) sqlite3_bind_int64(stmt, 3, (sqlite3_int64)(iNow - (int64)iWindow * 1000));
-		bExists = (sqlite3_step(stmt) == SQLITE_ROW);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return bExists;
+	const char* sLookup = iWindow > 0
+		? "SELECT 1 FROM view_log WHERE content_id=? AND visitor_key=? AND create_time>=? LIMIT 1"
+		: "SELECT 1 FROM view_log WHERE content_id=? AND visitor_key=? LIMIT 1";
+	int rc = SQLITE_ERROR;
+	if ( sqlite3_prepare_v2(pDb, sLookup, -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, iContentId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, sVisitorKey, -1, SQLITE_STATIC) == SQLITE_OK &&
+		(!iWindow || sqlite3_bind_int64(stmt, 3, iNow - (int64)iWindow * 1000) == SQLITE_OK) )
+		rc = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if ( rc != SQLITE_ROW && rc != SQLITE_DONE ) return false;
+	*pUnique = rc == SQLITE_DONE;
+
+	const char* sIp = XAdmin_ReqRemote(objReq);
+	if ( Managed_IsBlank(sIp) ) sIp = ValueText(tblBody, "ip");
+	const char* sReferer = ValueText(tblBody, "referer");
+	const char* sUserAgent = ValueText(tblBody, "userAgent");
+	stmt = NULL;
+	bool ok = sqlite3_prepare_v2(pDb, "INSERT INTO view_log(content_id,visitor_key,ip,referer,user_agent,create_time) "
+		"VALUES(?,?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, iContentId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, sVisitorKey, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, sIp ? sIp : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 4, sReferer ? sReferer : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, sUserAgent ? sUserAgent : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 6, iNow) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1;
+	sqlite3_finalize(stmt);
+	return ok;
 }
 
 int Managed_ViewMaxRequestBytes()
@@ -12738,121 +12755,25 @@ int Managed_ViewMaxRequestBytes()
 	return iMaxRequestBytes;
 }
 
-bool Managed_ViewUpdateCounter(sqlite3* pDb, int64 iContentId, bool bUnique, int64 iNow)
+bool Managed_ViewIncrement(sqlite3* pDb, const char* sql, int64 iContentId, bool bUnique, int64 iTime)
 {
 	sqlite3_stmt* stmt = NULL;
-	int iViewCount = 0;
-	int iUniqueCount = 0;
-	bool bSaved = false;
-	bool bOk = true;
-
-	if ( (pDb == NULL) || (iContentId <= 0) ) {
-		return false;
-	}
-	if ( sqlite3_prepare_v2(pDb, "SELECT view_count,unique_view_count FROM view_counter WHERE content_id=?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iViewCount = sqlite3_column_int(stmt, 0);
-			iUniqueCount = sqlite3_column_int(stmt, 1);
-		}
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	stmt = NULL;
-	iViewCount++;
-	if ( bUnique ) iUniqueCount++;
-	if ( sqlite3_prepare_v2(pDb, "DELETE FROM view_counter WHERE content_id=?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		if ( sqlite3_step(stmt) != SQLITE_DONE ) bOk = false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	stmt = NULL;
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO view_counter(content_id,view_count,unique_view_count,last_view_time) VALUES(?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_int(stmt, 2, iViewCount);
-		sqlite3_bind_int(stmt, 3, iUniqueCount);
-		sqlite3_bind_int64(stmt, 4, iNow);
-		bSaved = sqlite3_step(stmt) == SQLITE_DONE ? true : false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return bOk && bSaved;
-}
-
-bool Managed_ViewUpdateDaily(sqlite3* pDb, int64 iContentId, bool bUnique, int64 iNow)
-{
-	sqlite3_stmt* stmt = NULL;
-	/* Native migration divides the legacy numeric key by 1000 to recover the UTC day. */
-	str sDate = xrtFormat("%lld", (long long)(iNow / XRT_TIME_DAY * 1000));
-	int iViewCount = 0;
-	int iUniqueCount = 0;
-	bool bSaved = false;
-	bool bOk = true;
-
-	if ( (pDb == NULL) || (iContentId <= 0) || (sDate == NULL) ) {
-		if ( sDate ) xrtFree(sDate);
-		return false;
-	}
-	if ( sqlite3_prepare_v2(pDb, "SELECT view_count,unique_view_count FROM view_daily_stat WHERE content_id=? AND stat_date=?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, (const char*)sDate, -1, SQLITE_TRANSIENT);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iViewCount = sqlite3_column_int(stmt, 0);
-			iUniqueCount = sqlite3_column_int(stmt, 1);
-		}
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	stmt = NULL;
-	iViewCount++;
-	if ( bUnique ) iUniqueCount++;
-	if ( sqlite3_prepare_v2(pDb, "DELETE FROM view_daily_stat WHERE content_id=? AND stat_date=?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, (const char*)sDate, -1, SQLITE_TRANSIENT);
-		if ( sqlite3_step(stmt) != SQLITE_DONE ) bOk = false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	stmt = NULL;
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO view_daily_stat(content_id,stat_date,view_count,unique_view_count) VALUES(?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, (const char*)sDate, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int(stmt, 3, iViewCount);
-		sqlite3_bind_int(stmt, 4, iUniqueCount);
-		bSaved = sqlite3_step(stmt) == SQLITE_DONE ? true : false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	xrtFree(sDate);
-	return bOk && bSaved;
+	bool ok = sqlite3_prepare_v2(pDb, sql, -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, iContentId) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 2, bUnique) == SQLITE_OK && sqlite3_bind_int64(stmt, 3, iTime) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1;
+	sqlite3_finalize(stmt);
+	return ok;
 }
 
 void Managed_RequestViewRecordPublic(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblBody = NULL;
 	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
 	xvalue* tblRet;
-	int64 iContentId = 0;
-	const char* sVisitorKey = NULL;
-	const char* sBodyIp = NULL;
-	const char* sIp = NULL;
-	const char* sReferer = NULL;
-	const char* sUserAgent = NULL;
-	int64 iNow = xrtNow();
-	bool bUnique;
-	bool bEnableViewLog;
-	bool bLogInserted = false;
-	bool bCounterSaved = false;
-	bool bDailySaved = false;
-	(void)objServer; (void)objHost; (void)objSession;
+	bool bUnique = false;
+	const char* error = NULL;
+	(void)objServer; (void)objHost;
 	if ( !Managed_AbilityPackMounted("content.view-stat") ) {
 		Managed_SendError(objResp, "view-stat ability pack is not enabled");
 		return;
@@ -12862,67 +12783,43 @@ void Managed_RequestViewRecordPublic(XS_ServerObject objServer, XS_HostObject ob
 		return;
 	}
 	tblBody = Managed_ParseJsonBody(objReq);
-	iContentId = tblBody ? ValueInt(tblBody, "contentId") : 0;
-	sVisitorKey = Managed_ViewVisitorKey(tblBody);
-	sBodyIp = tblBody ? ValueText(tblBody, "ip") : NULL;
-	sIp = !Managed_IsBlank(XAdmin_ReqRemote(objReq)) ? XAdmin_ReqRemote(objReq) : sBodyIp;
-	sReferer = tblBody ? ValueText(tblBody, "referer") : NULL;
-	sUserAgent = tblBody ? ValueText(tblBody, "userAgent") : NULL;
-	if ( iContentId <= 0 ) {
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "missing contentId");
-		return;
-	}
-	if ( !Managed_MetricKeySafe(sVisitorKey) ) {
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "visitor key is invalid");
-		return;
-	}
-	if ( !Managed_OpenDb(&pDb) ) {
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "failed to open plugin database");
-		return;
-	}
-	if ( !Managed_PublicContentVisibleForAccess(pDb, iContentId, objReq, objSession) ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "content item not found");
-		return;
-	}
-	bEnableViewLog = Managed_AbilityPackConfigBool("content.view-stat", "enableViewLog", true);
-	bUnique = bEnableViewLog ? !Managed_ViewHasVisitor(pDb, iContentId, sVisitorKey, iNow) : false;
-	if ( bEnableViewLog ) {
-		if ( sqlite3_prepare_v2(pDb, "INSERT INTO view_log(content_id,visitor_key,ip,referer,user_agent,create_time) VALUES(?,?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-			sqlite3_bind_text(stmt, 2, sVisitorKey, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 3, sIp ? sIp : "", -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 4, sReferer ? sReferer : "", -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 5, sUserAgent ? sUserAgent : "", -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 6, iNow);
-			bLogInserted = sqlite3_step(stmt) == SQLITE_DONE ? true : false;
-		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( bEnableViewLog && !bLogInserted ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "view log save failed");
-		return;
-	}
-	bCounterSaved = Managed_ViewUpdateCounter(pDb, iContentId, bUnique, iNow);
-	bDailySaved = Managed_ViewUpdateDaily(pDb, iContentId, bUnique, iNow);
-	if ( !bCounterSaved || !bDailySaved ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "view counter save failed");
-		return;
+	int64 iContentId = tblBody ? ValueInt(tblBody, "contentId") : 0;
+	const char* sVisitorKey = Managed_ViewVisitorKey(tblBody);
+	int iWindow = Managed_ViewUniqueWindowSeconds();
+	bool bLog = Managed_AbilityPackConfigBool("content.view-stat", "enableViewLog", true);
+	if ( iContentId <= 0 ) error = "missing contentId";
+	else if ( !Managed_MetricKeySafe(sVisitorKey) ) error = "visitor key is invalid";
+	else if ( !Managed_OpenDb(&pDb) ) error = "failed to open plugin database";
+	else if ( !Managed_PublicContentVisibleForAccess(pDb, iContentId, objReq, objSession) ) error = "content item not found";
+	else if ( !Managed_ExecSql(pDb, "BEGIN IMMEDIATE") ) error = "view counter save failed";
+	else {
+		int64 iNow = xrtNow();
+		/* Native migration divides the legacy numeric key by 1000 to recover the UTC day. */
+		int64 iDay = iNow / XRT_TIME_DAY * 1000;
+		if ( bLog && !Managed_ViewWriteLog(pDb, iContentId, sVisitorKey, iNow, iWindow, objReq, tblBody, &bUnique) )
+			error = "view log save failed";
+		else if ( !Managed_ViewIncrement(pDb,
+				"INSERT INTO view_counter(content_id,view_count,unique_view_count,last_view_time) VALUES(?,1,?,?) "
+				"ON CONFLICT(content_id) DO UPDATE SET view_count=view_count+1,"
+				"unique_view_count=unique_view_count+excluded.unique_view_count,last_view_time=excluded.last_view_time",
+				iContentId, bUnique, iNow) ||
+			!Managed_ViewIncrement(pDb,
+				"INSERT INTO view_daily_stat(content_id,view_count,unique_view_count,stat_date) VALUES(?,1,?,?) "
+				"ON CONFLICT(content_id,stat_date) DO UPDATE SET view_count=view_count+1,"
+				"unique_view_count=unique_view_count+excluded.unique_view_count", iContentId, bUnique, iDay) ||
+			!Managed_ExecSql(pDb, "COMMIT") ) error = "view counter save failed";
+		if ( error && !sqlite3_get_autocommit(pDb) ) Managed_ExecSql(pDb, "ROLLBACK");
 	}
 	Managed_CloseDb(pDb);
+	if ( tblBody ) xrtValueRelease(tblBody);
+	if ( error ) {
+		Managed_SendError(objResp, error);
+		return;
+	}
 	tblRet = Managed_CreateResult(true, "recorded");
 	ValueSetInt(tblRet, "contentId", iContentId);
-	ValueSetBool(tblRet, "unique", bUnique ? true : false);
-	ValueSetInt(tblRet, "uniqueWindowSeconds", Managed_ViewUniqueWindowSeconds());
-	if ( tblBody ) xrtValueRelease(tblBody);
+	ValueSetBool(tblRet, "unique", bUnique);
+	ValueSetInt(tblRet, "uniqueWindowSeconds", iWindow);
 	Managed_SendJsonValue(objResp, tblRet);
 }
 
@@ -12933,8 +12830,8 @@ void Managed_RequestViewStatusPublic(XS_ServerObject objServer, XS_HostObject ob
 	sqlite3_stmt* stmt = NULL;
 	xvalue* tblRet;
 	int64 iContentId;
-	int iViewCount = 0;
-	int iUniqueCount = 0;
+	int64 iViewCount = 0;
+	int64 iUniqueCount = 0;
 	(void)objServer; (void)objHost; (void)objSession;
 	xsReqQueryValue(objReq, "contentId", sContentId, sizeof(sContentId));
 	iContentId = atoll(sContentId);
@@ -12954,8 +12851,8 @@ void Managed_RequestViewStatusPublic(XS_ServerObject objServer, XS_HostObject ob
 	if ( sqlite3_prepare_v2(pDb, "SELECT view_count,unique_view_count FROM view_counter WHERE content_id=?", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iViewCount = sqlite3_column_int(stmt, 0);
-			iUniqueCount = sqlite3_column_int(stmt, 1);
+			iViewCount = sqlite3_column_int64(stmt, 0);
+			iUniqueCount = sqlite3_column_int64(stmt, 1);
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -13003,8 +12900,8 @@ void Managed_RequestViewRankPublic(XS_ServerObject objServer, XS_HostObject objH
 			}
 			xvalue* tblRow = ValueObject();
 			ValueSetInt(tblRow, "contentId", sqlite3_column_int64(stmt, 0));
-			ValueSetInt(tblRow, "viewCount", sqlite3_column_int(stmt, 1));
-			ValueSetInt(tblRow, "uniqueViewCount", sqlite3_column_int(stmt, 2));
+			ValueSetInt(tblRow, "viewCount", sqlite3_column_int64(stmt, 1));
+			ValueSetInt(tblRow, "uniqueViewCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblRow, "lastViewTime", sqlite3_column_int64(stmt, 3));
 			ValueArrayOwn(arrList, tblRow);
 		}
@@ -13023,8 +12920,8 @@ void Managed_AppendViewCounterRow(xvalue* arrList, sqlite3_stmt* stmt)
 	xvalue* tblRow = ValueObject();
 	ValueSetInt(tblRow, "id", sqlite3_column_int64(stmt, 0));
 	ValueSetInt(tblRow, "contentId", sqlite3_column_int64(stmt, 1));
-	ValueSetInt(tblRow, "viewCount", sqlite3_column_int(stmt, 2));
-	ValueSetInt(tblRow, "uniqueViewCount", sqlite3_column_int(stmt, 3));
+	ValueSetInt(tblRow, "viewCount", sqlite3_column_int64(stmt, 2));
+	ValueSetInt(tblRow, "uniqueViewCount", sqlite3_column_int64(stmt, 3));
 	ValueSetInt(tblRow, "lastViewTime", sqlite3_column_int64(stmt, 4));
 	ValueArrayOwn(arrList, tblRow);
 }
@@ -13048,8 +12945,8 @@ void Managed_AppendViewDailyRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "id", sqlite3_column_int64(stmt, 0));
 	ValueSetInt(tblRow, "contentId", sqlite3_column_int64(stmt, 1));
 	ValueSetText(tblRow, "statDate", (str)sqlite3_column_text(stmt, 2));
-	ValueSetInt(tblRow, "viewCount", sqlite3_column_int(stmt, 3));
-	ValueSetInt(tblRow, "uniqueViewCount", sqlite3_column_int(stmt, 4));
+	ValueSetInt(tblRow, "viewCount", sqlite3_column_int64(stmt, 3));
+	ValueSetInt(tblRow, "uniqueViewCount", sqlite3_column_int64(stmt, 4));
 	ValueArrayOwn(arrList, tblRow);
 }
 
