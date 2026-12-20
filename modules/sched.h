@@ -517,22 +517,6 @@ static bool Sched_LoadTaskSnapshotById(sqlite3* db, int64 id, SchedTaskSnapshot*
 	return task->id > 0;
 }
 
-static void Sched_UpdateTaskRunningFlag(sqlite3* db, int64 id, int running, const char* status, const char* message)
-{
-	sqlite3_stmt* stmt = NULL;
-
-	if (sqlite3_prepare_v3(db,
-		"UPDATE sched_task SET isRunning = ?, lastStatus = ?, lastMessage = ?, updateTime = ? WHERE id = ?",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return;
-	sqlite3_bind_int(stmt, 1, running);
-	sqlite3_bind_text(stmt, 2, status, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_text(stmt, 3, message, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt, 4, XAdmin_UnixNowUs());
-	sqlite3_bind_int64(stmt, 5, id);
-	sqlite3_step(stmt);
-	sqlite3_finalize(stmt);
-}
-
 /* ---- 进程执行器（原生 xrtProcess：捕获输出 + 超时击杀进程树） ---- */
 
 static bool Sched_RunProcessCommand(const char* commandLine, const char* workDir, int64 timeoutMs,
@@ -810,6 +794,7 @@ typedef struct SchedWorkerContext {
 	SchedTaskSnapshot task;
 	str sTriggerSource;
 	sqlite3* db;
+	int64 runLogId, start;
 } SchedWorkerContext;
 
 static void Sched_FreeWorkerContext(SchedWorkerContext* ctx)
@@ -827,11 +812,13 @@ void Sched_NotifyChanged(void);
 static int32 Sched_WorkerProc(ptr param)
 {
 	SchedWorkerContext* ctx = (SchedWorkerContext*)param;
+	/* 创建者持锁至事务提交；提交失败时不执行任务。 */
+	xrtMutexLock(G_SchedLock);
 	sqlite3* db = ctx->db;
+	xrtMutexUnlock(G_SchedLock);
 	sqlite3_stmt* stmt = NULL;
 	SchedTaskSnapshot state;
-	int64 runLogId = 0;
-	int64 start = XAdmin_UnixNowUs();
+	int64 runLogId = ctx->runLogId, start = ctx->start;
 	int64 finish, durationMs, nextRun = 0;
 
 	int exitCode = -1;
@@ -842,19 +829,7 @@ static int32 Sched_WorkerProc(ptr param)
 	str message = NULL;
 	bool result = false;
 
-	if (sqlite3_prepare_v3(db,
-		"INSERT INTO sched_run_log (taskId, taskName, triggerSource, startTime, finishTime, durationMs, status, exitCode, stdoutText, stderrText, message) VALUES (?, ?, ?, ?, 0, 0, 'running', 0, '', '', '')",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, ctx->task.id);
-		sqlite3_bind_text(stmt, 2, ctx->task.sName, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt, 3, Sched_CStrOrEmpty(ctx->sTriggerSource), -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt, 4, start);
-		if (sqlite3_step(stmt) == SQLITE_DONE) runLogId = sqlite3_last_insert_rowid(db);
-		sqlite3_finalize(stmt);
-		stmt = NULL;
-	}
-	Sched_UpdateTaskRunningFlag(db, ctx->task.id, 1, "running", "Task started");
-
+	if (!db) goto done;
 	if (Sched_TextEquals(ctx->task.sExecType, "shell"))
 		result = Sched_RunShellTask(&ctx->task, ctx->sTriggerSource, &exitCode, &timedOutFlag, &stdoutText, &stderrText, &message);
 	else if (Sched_TextEquals(ctx->task.sExecType, "builtin")) {
@@ -934,6 +909,7 @@ static int32 Sched_WorkerProc(ptr param)
 	xrtFree(message);
 	Sched_FreeTaskSnapshot(&state);
 	sqlite3_close(db);
+done:
 	Sched_FreeWorkerContext(ctx);
 	if (G_SchedLock && G_SchedCond) {
 		xrtMutexLock(G_SchedLock);
@@ -951,7 +927,7 @@ static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool
 	SchedWorkerContext* ctx = NULL;
 	sqlite3_stmt* stmt = NULL;
 	const char* message = "Could not update scheduler state";
-	bool committed = false, accepted = false, claimed = false;
+	bool committed = false, accepted = false;
 	int64 now = XAdmin_UnixNowUs();
 
 	if (!db || sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) goto done;
@@ -964,7 +940,7 @@ static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool
 	bool parallel = Sched_IsOverlapPolicy(&task, "parallel");
 	bool once = Sched_TextEquals(task.sScheduleType, "once");
 	bool busy = task.runningCount > 0;
-	bool queue = busy && !once && Sched_IsOverlapPolicy(&task, "queue_one");
+	bool queue = task.enabled && busy && !once && Sched_IsOverlapPolicy(&task, "queue_one");
 	bool start = !busy || (!once && parallel && (!task.parallelLimit || task.runningCount < task.parallelLimit));
 	if (!due && !start && !queue) { message = "Task is already running or parallel limit reached"; goto done; }
 	if (start) {
@@ -978,7 +954,7 @@ static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool
 	if (sqlite3_prepare_v3(db,
 		"UPDATE sched_task SET runningCount=runningCount+?,isRunning=(runningCount+?>0),"
 		"pendingRun=CASE WHEN ? THEN 0 WHEN ? THEN 1 ELSE pendingRun END,nextRunAt=?,"
-		"lastStatus=CASE WHEN ? THEN 'queued' ELSE lastStatus END,lastMessage=?,updateTime=? WHERE id=?",
+		"lastStatus=coalesce(?,lastStatus),lastMessage=?,updateTime=? WHERE id=?",
 		-1, 0, &stmt, NULL) != SQLITE_OK) goto done;
 	message = start ? "Task queued" : queue ? "Task queued to run after current execution" : "Skipped overlapping run";
 	sqlite3_bind_int(stmt, 1, start);
@@ -988,49 +964,51 @@ static bool Sched_StartTaskRunInternal(int64 id, const char* triggerSource, bool
 	int64 next = due && (!pending || (task.nextRunAt > 0 && task.nextRunAt <= now)) ?
 		Sched_CalcBusyNext(&task, now) : task.nextRunAt;
 	sqlite3_bind_int64(stmt, 5, next);
-	sqlite3_bind_int(stmt, 6, start || queue);
-	sqlite3_bind_text(stmt, 7, message, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 6, start ? "running" : queue ? "queued" : NULL, -1, SQLITE_STATIC);
+	sqlite3_bind_text(stmt, 7, start ? "Task started" : message, -1, SQLITE_STATIC);
 	sqlite3_bind_int64(stmt, 8, now);
 	sqlite3_bind_int64(stmt, 9, id);
 	bool updated = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
 	sqlite3_finalize(stmt); stmt = NULL;
-	if (!updated || sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
-		message = "Could not commit scheduler state";
-		goto done;
+	if (!updated) { message = "Could not claim task"; goto done; }
+	if (start) {
+		/* 领取和运行日志一并提交。线程创建失败也能回滚到原来的调度时间。 */
+		message = "Could not create task log";
+		ctx->start = XAdmin_UnixNowUs();
+		if (sqlite3_prepare_v2(db,
+			"INSERT INTO sched_run_log(taskId,taskName,triggerSource,startTime,status) VALUES(?,?,?,?,'running')",
+			-1, &stmt, NULL) != SQLITE_OK ||
+			sqlite3_bind_int64(stmt, 1, id) != SQLITE_OK ||
+			sqlite3_bind_text(stmt, 2, task.sName, -1, SQLITE_STATIC) != SQLITE_OK ||
+			sqlite3_bind_text(stmt, 3, ctx->sTriggerSource, -1, SQLITE_STATIC) != SQLITE_OK ||
+			sqlite3_bind_int64(stmt, 4, ctx->start) != SQLITE_OK ||
+			sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(db) != 1) goto done;
+		sqlite3_finalize(stmt); stmt = NULL;
+		ctx->runLogId = sqlite3_last_insert_rowid(db);
+		ctx->task = task;
+		memset(&task, 0, sizeof(task));
+		xrtMutexLock(G_SchedLock);
+		xthread* thread = G_SchedStop ? NULL : xrtThreadCreate(Sched_WorkerProc, ctx, 0);
+		if (!thread) {
+			xrtMutexUnlock(G_SchedLock);
+			message = "Failed to start task thread";
+			goto done;
+		}
+		G_SchedWorkerCount++;
+		xrtThreadDestroy(thread);
 	}
-	committed = true;
-	accepted = queue;
-	if (!start) goto done;
-	claimed = true;
-	ctx->task = task;
-	ctx->db = db;
-	memset(&task, 0, sizeof(task));
-	xrtMutexLock(G_SchedLock);
-	if (!G_SchedStop) {
-		xthread* thread = xrtThreadCreate(Sched_WorkerProc, ctx, 0);
-		if (thread) {
-			G_SchedWorkerCount++;
-			xrtThreadDestroy(thread);
-			ctx = NULL;
+	committed = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
+	if (!committed) message = "Could not commit scheduler state";
+	if (start) {
+		if (committed) {
+			ctx->db = db;
 			db = NULL;
-			accepted = true;
+			message = "Task queued";
 		}
+		ctx = NULL; /* 即使提交失败，由线程清理快照。 */
+		xrtMutexUnlock(G_SchedLock);
 	}
-	xrtMutexUnlock(G_SchedLock);
-	if (!accepted) {
-		message = "Failed to start task thread";
-		if (sqlite3_prepare_v3(db,
-			"UPDATE sched_task SET isRunning=(runningCount>1),runningCount=MAX(0,runningCount-1),"
-			"nextRunAt=CASE WHEN enabled=1 AND configRevision=? AND ? THEN ? ELSE nextRunAt END,"
-			"lastStatus='failed',lastMessage=? WHERE id=?", -1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int64(stmt, 1, ctx->task.configRevision);
-			sqlite3_bind_int(stmt, 2, due);
-			sqlite3_bind_int64(stmt, 3, now + 1000000);
-			sqlite3_bind_text(stmt, 4, message, -1, SQLITE_STATIC);
-			sqlite3_bind_int64(stmt, 5, id);
-			if (sqlite3_step(stmt) != SQLITE_DONE) printf("[sched][error] could not release task claim\n");
-		}
-	}
+	accepted = committed && (start || queue);
 done:
 	sqlite3_finalize(stmt);
 	if (db) {
@@ -1040,7 +1018,7 @@ done:
 	if (outMessage) *outMessage = xrtStrDup(message);
 	if (ctx) Sched_FreeWorkerContext(ctx);
 	Sched_FreeTaskSnapshot(&task);
-	return due ? committed && (!claimed || accepted) : accepted;
+	return due ? committed : accepted;
 }
 
 bool Sched_RunNow(int64 id, str* outMessage)
@@ -1563,33 +1541,23 @@ static bool Sched_CreateExampleTask(const char* kind, str* outMessage, int64* ou
 
 /* ---- 批量操作 / 导入 / 导出 / 日志 ---- */
 
-bool Sched_RunNowBatch(xvalue* ids, int64* queued, int64* skipped, int64* failed, str* outMessage)
+static bool Sched_RunNowBatch(xvalue* ids, str* outMessage)
 {
-	size_t i, count;
-	str message = NULL;
-
-	if (queued) *queued = 0;
-	if (skipped) *skipped = 0;
-	if (failed) *failed = 0;
-	if (!ids || xrtValueType(ids) != XVALUE_ARRAY) {
-		if (outMessage) *outMessage = xrtStrDup("缺少任务 ID 列表");
+	int64 queued = 0, skipped = 0, failed = 0;
+	if (!ids || xrtValueType(ids) != XVALUE_ARRAY || !ValueCount(ids)) {
+		*outMessage = xrtStrDup("缺少任务 ID 列表");
 		return false;
 	}
-	count = xrtValueCount(ids);
-	for (i = 0; i < count; i++) {
-		if (Sched_RunNow(ValueArrayInt(ids, i), &message)) {
-			if (queued) (*queued)++;
-		} else if (message && (strstr(message, "disabled") || strstr(message, "running"))) {
-			if (skipped) (*skipped)++;
-		} else {
-			if (failed) (*failed)++;
-		}
+	for (size_t i = 0; i < ValueCount(ids); ++i) {
+		str message = NULL;
+		if (Sched_RunNow(ValueArrayInt(ids, i), &message)) ++queued;
+		else if (message && (strstr(message, "disabled") || strstr(message, "running"))) ++skipped;
+		else ++failed;
 		xrtFree(message);
-		message = NULL;
 	}
-	if (outMessage) *outMessage = xrtFormat("已触发 %lld，跳过 %lld，失败 %lld",
-		(long long)(queued ? *queued : 0), (long long)(skipped ? *skipped : 0), (long long)(failed ? *failed : 0));
-	return true;
+	*outMessage = xrtFormat("已触发 %lld，跳过 %lld，失败 %lld",
+		(long long)queued, (long long)skipped, (long long)failed);
+	return !failed && queued > 0;
 }
 
 /* ---- 初始化 / 卸载 ---- */

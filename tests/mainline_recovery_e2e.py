@@ -161,6 +161,14 @@ def main():
             ('review-edited (copy)', 0, 0, task['codeText'])]
         admin('DELETE', f'/admin/sched/task/delete?id={duplicate}')
 
+        for timing, action in (('BEFORE', 'IGNORE'), ('AFTER', "FAIL,'test'")):
+            sql(f"CREATE TRIGGER reject_run {timing} INSERT ON sched_run_log BEGIN SELECT RAISE({action}); END")
+            admin('POST', f'/admin/sched/task/run?id={other}', result=False)
+            admin('POST', '/admin/sched/task/batch_run', {'ids': [other]}, False)
+            assert sql('SELECT runningCount,lastStatus FROM sched_task WHERE id=?', (other,)) == [(0, '')]
+            assert not sql('SELECT id FROM sched_run_log')
+            sql('DROP TRIGGER reject_run')
+
         listed = admin('GET', '/admin/sched/tasks?search=review-edited')
         assert listed['count'] == 1 and listed['data'][0]['id'] == once and not listed['data'][0]['managed']
         sql("INSERT INTO sched_run_log(taskId,status) VALUES(?,'success'),(?,'failed'),(?,'success'),(?,'failed')",

@@ -338,8 +338,7 @@ void Request_Sched_Task_Batch(XS_ServerObject objServer, XS_HostObject objHost, 
 	xvalue* ids = ValueGet(form, "ids");
 	if (!op && ValueHas(form, "op")) op = "";
 	if (!strcmp(objReq->path, "/admin/sched/task/batch_run") && (!op || !strcmp(op, "run"))) {
-		int64 queued, skipped, failed;
-		ok = Sched_RunNowBatch(ids, &queued, &skipped, &failed, &message);
+		ok = Sched_RunNowBatch(ids, &message);
 	} else if (!strcmp(objReq->path, "/admin/sched/task/batch_delete") && (!op || !strcmp(op, "delete"))) {
 		ok = Sched_ChangeTasks(0, ids, true, false, &message);
 	} else if (!strcmp(objReq->path, "/admin/sched/task/batch_enable")) {
