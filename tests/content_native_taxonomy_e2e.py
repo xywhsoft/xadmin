@@ -66,6 +66,15 @@ def main():
             tag(private, [alpha])
             bind_topic(featured, [private, second, visible])
             api('POST', admin + '/access/rule/save', {'contentId': private, 'accessMode': 'private', 'status': 1})
+            # The compatibility list counts visible matches before paging and preserves attached fields.
+            page = api('GET', public + f'/list?tagId={alpha}&topicId={featured}&sortBy=id&sortDir=asc&limit=1&page=2', who=None)
+            assert page['count'] == 2 and [row['id'] for row in page['data']] == [second]
+            assert page['data'][0]['tagIds'] == [alpha] and page['data'][0]['topicIds'] == [featured]
+            selected = api('GET', public + f'/list?categoryId={group}&f_score=9', who=None)
+            assert selected['count'] == 1 and selected['data'][0]['id'] == second
+            ordered = api('GET', public + '/list?sortBy=title&sortDir=asc', who=None)
+            assert [row['id'] for row in ordered['data']] == [second, visible]
+            assert not api('GET', public + '/list?page=1073741825&limit=4', who=None)['data']
             old_link_ids = {row['id'] for row in links('tag')}
             with closing(sqlite3.connect(db_path)) as db, db:
                 db.execute('UPDATE tag SET content_count=900 WHERE id=?', (alpha,))

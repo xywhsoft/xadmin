@@ -22,14 +22,6 @@ static str Managed_CopyStrN(const char* s, size_t n)
 	out[n] = '\0';
 	return out;
 }
-static void Managed_ArraySwap(xvalue* arr, uint32 i, uint32 j)
-{
-	xvalue* a = xrtValueDeepClone(xrtValueArrayGet(arr, i));
-	xvalue* b = xrtValueDeepClone(xrtValueArrayGet(arr, j));
-	if (!a || !b) { xrtValueRelease(a); xrtValueRelease(b); return; }
-	xrtValueArraySetTake(arr, i, &b);
-	xrtValueArraySetTake(arr, j, &a);
-}
 static int64 xrtFileGetSize(const char* path)
 {
 	xfileinfo info;
@@ -2789,9 +2781,11 @@ void Managed_AppendDerivedFields(xvalue* tblItem, xvalue* tblSpec)
 	}
 }
 
-void Managed_AppendRow(xvalue* arrList, sqlite3_stmt* stmt, xvalue* tblSpec)
+static xvalue* Managed_ReadItem(sqlite3_stmt* stmt, xvalue* tblSpec, bool rawTimes)
 {
+	if (!stmt) return NULL;
 	xvalue* tblItem = ValueObject();
+	if (!tblItem) return NULL;
 	const char* sPayload = (const char*)sqlite3_column_text(stmt, 3);
 
 	ValueSetInt(tblItem, "id", sqlite3_column_int64(stmt, 0));
@@ -2799,35 +2793,10 @@ void Managed_AppendRow(xvalue* arrList, sqlite3_stmt* stmt, xvalue* tblSpec)
 	ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 2));
 	Managed_AppendRowDataFromColumns(tblItem, stmt, sPayload);
 	ValueSetBool(tblItem, "isDraft", sqlite3_column_int(stmt, 4) ? true : false);
-	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 5));
-	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 6));
-	ValueSetInt(tblItem, "categoryId", sqlite3_column_int(stmt, 7));
-	if ( sqlite3_column_count(stmt) > 8 ) {
-		const char* sSlugValue = (const char*)sqlite3_column_text(stmt, 8);
-		if ( !Managed_IsBlank(sSlugValue) ) {
-			ValueSetText(tblItem, "slug", (str)sSlugValue);
-		}
+	if (rawTimes) {
+		ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 5));
+		ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 6));
 	}
-	Managed_AppendDerivedFields(tblItem, tblSpec);
-	ValueArrayOwn(arrList, tblItem);
-}
-
-xvalue* Managed_CreateItemFromStmt(sqlite3_stmt* stmt, xvalue* tblSpec)
-{
-	xvalue* tblItem = ValueObject();
-	const char* sPayload = (const char*)sqlite3_column_text(stmt, 3);
-
-	if ( (stmt == NULL) || (tblItem == NULL) ) {
-		if ( tblItem ) xrtValueRelease(tblItem);
-		return NULL;
-	}
-	ValueSetInt(tblItem, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(tblItem, "title", (str)sqlite3_column_text(stmt, 1));
-	ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 2));
-	Managed_AppendRowDataFromColumns(tblItem, stmt, sPayload);
-	ValueSetBool(tblItem, "isDraft", sqlite3_column_int(stmt, 4) ? true : false);
-	ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 6));
 	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 5));
 	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 6));
 	ValueSetInt(tblItem, "categoryId", sqlite3_column_int(stmt, 7));
@@ -2839,6 +2808,11 @@ xvalue* Managed_CreateItemFromStmt(sqlite3_stmt* stmt, xvalue* tblSpec)
 	}
 	Managed_AppendDerivedFields(tblItem, tblSpec);
 	return tblItem;
+}
+
+xvalue* Managed_CreateItemFromStmt(sqlite3_stmt* stmt, xvalue* tblSpec)
+{
+	return Managed_ReadItem(stmt, tblSpec, true);
 }
 
 xvalue* Managed_LoadContentItemById(sqlite3* pDb, xvalue* tblSpec, int64 iContentId)
@@ -3868,27 +3842,6 @@ bool Managed_ObjectMatchesFilterValue(xvalue* objValue, const char* sFilterValue
 	}
 }
 
-bool Managed_FieldValueMatchesFilter(xvalue* tblField, xvalue* tblData, const char* sFilterValue)
-{
-	const char* sName;
-	xvalue* objValue;
-	bool bExact;
-
-	if ( Managed_IsBlank(sFilterValue) ) {
-		return true;
-	}
-	if ( (tblField == NULL) || (xrtValueType(tblField) != XVALUE_OBJECT) || (tblData == NULL) || (xrtValueType(tblData) != XVALUE_OBJECT) ) {
-		return false;
-	}
-	sName = ValueText(tblField, "name");
-	if ( Managed_IsBlank(sName) ) {
-		return false;
-	}
-	objValue = ValueGet(tblData, sName);
-	bExact = Managed_FieldFilterUsesExactMatch(tblField);
-	return Managed_ObjectMatchesFilterValue(objValue, sFilterValue, bExact);
-}
-
 int64 Managed_GetSystemSortInt(xvalue* tblItem, const char* sSortField)
 {
 	if ( strcmp(sSortField, "id") == 0 ) return ValueInt(tblItem, "id");
@@ -3987,7 +3940,7 @@ void Managed_SortItems(xvalue* arrItems, xvalue* tblSpec, const char* sSortField
 				bSwap = bAsc ? (iTimeCmp > 0) : (iTimeCmp < 0);
 			}
 			if ( bSwap ) {
-				Managed_ArraySwap(arrItems, i, j);
+				xrtValueArraySwap(arrItems, i, j);
 			}
 		}
 	}
@@ -4049,98 +4002,41 @@ bool Managed_RowMatchesQuery(xvalue* tblItem, xvalue* tblSpec, const char* sQuer
 	return false;
 }
 
-bool Managed_RowMatchesFieldFilters(xvalue* tblItem, xvalue* tblSpec, XS_RequestObject objReq)
+static xvalue* Managed_ListFieldFilters(xvalue* tblSpec, XS_RequestObject objReq)
 {
-	xvalue* arrFields;
-	xvalue* tblData;
-
-	if ( (tblItem == NULL) || (xrtValueType(tblItem) != XVALUE_OBJECT) ) {
-		return false;
+	xvalue* fields = Managed_GetFields(tblSpec);
+	xvalue* filters = ValueArray();
+	for ( uint32 i = 0; i < ValueCount(fields); i++ ) {
+		xvalue* field = xrtValueArrayGet(fields, i);
+		if ( !Managed_FieldIsFilterable(field) ) continue;
+		const char* name = ValueText(field, "name");
+		if ( Managed_IsBlank(name) ) continue;
+		str key = xrtFormat("f_%s", name);
+		char value[160];
+		Managed_ReadTextQuery(objReq, key, value, sizeof(value));
+		xrtFree(key);
+		if ( Managed_IsBlank(value) ) continue;
+		xvalue* filter = ValueObject();
+		ValueSetText(filter, "name", name);
+		ValueSetText(filter, "value", value);
+		ValueSetBool(filter, "exact", Managed_FieldFilterUsesExactMatch(field));
+		ValueArrayOwn(filters, filter);
 	}
-	arrFields = Managed_GetFields(tblSpec);
-	tblData = ValueGet(tblItem, "data");
-	if ( (arrFields == NULL) || (xrtValueType(arrFields) != XVALUE_ARRAY) || (tblData == NULL) || (xrtValueType(tblData) != XVALUE_OBJECT) ) {
-		return true;
-	}
-	for ( int i = 0; i < ValueCount(arrFields); i++ ) {
-		xvalue* tblField = xrtValueArrayGet(arrFields, i);
-		const char* sName;
-		str sQueryKey;
-		char sFilterValue[160];
-
-		if ( !Managed_FieldIsFilterable(tblField) ) {
-			continue;
-		}
-		sName = ValueText(tblField, "name");
-		if ( Managed_IsBlank(sName) ) {
-			continue;
-		}
-		sQueryKey = xrtFormat("f_%s", sName);
-		if ( sQueryKey == NULL ) {
-			continue;
-		}
-		Managed_ReadTextQuery(objReq, sQueryKey, sFilterValue, sizeof(sFilterValue));
-		xrtFree(sQueryKey);
-		if ( Managed_IsBlank(sFilterValue) ) {
-			continue;
-		}
-		if ( !Managed_FieldValueMatchesFilter(tblField, tblData, sFilterValue) ) {
-			return false;
-		}
-	}
-	return true;
+	return filters;
 }
 
-bool Managed_RowMatchesFilters(xvalue* tblItem, xvalue* tblSpec, XS_RequestObject objReq, const char* sQuery, bool bAdmin, bool bCategoryPack, int iStatusFilter, int iDraftFilter)
+static bool Managed_RowMatchesFilters(xvalue* item, xvalue* filters, int tagId, int topicId)
 {
-	char sCategoryId[32];
-	char sTagId[32];
-	char sTopicId[32];
-	int iCategoryId = 0;
-	int iTagId = 0;
-	int iTopicId = 0;
-
-	if ( (tblItem == NULL) || (xrtValueType(tblItem) != XVALUE_OBJECT) ) {
-		return false;
+	if ( tagId > 0 && !Managed_ArrayHasIntValue(ValueGet(item, "tagIds"), tagId) ) return false;
+	if ( topicId > 0 && !Managed_ArrayHasIntValue(ValueGet(item, "topicIds"), topicId) ) return false;
+	xvalue* data = ValueGet(item, "data");
+	if ( !data || xrtValueType(data) != XVALUE_OBJECT ) return true;
+	for ( uint32 i = 0; i < ValueCount(filters); i++ ) {
+		xvalue* filter = xrtValueArrayGet(filters, i);
+		xvalue* value = ValueGet(data, ValueText(filter, "name"));
+		if ( !Managed_ObjectMatchesFilterValue(value, ValueText(filter, "value"), ValueBool(filter, "exact")) ) return false;
 	}
-	memset(sCategoryId, 0, sizeof(sCategoryId));
-	memset(sTagId, 0, sizeof(sTagId));
-	memset(sTopicId, 0, sizeof(sTopicId));
-	if ( objReq ) {
-		xsReqQueryValue(objReq, "categoryId", sCategoryId, sizeof(sCategoryId));
-		xsReqQueryValue(objReq, "tagId", sTagId, sizeof(sTagId));
-		xsReqQueryValue(objReq, "topicId", sTopicId, sizeof(sTopicId));
-	}
-	if ( bCategoryPack && (sCategoryId[0] != '\0') ) {
-		iCategoryId = atoi(sCategoryId);
-		if ( (iCategoryId > 0) && (ValueInt(tblItem, "categoryId") != iCategoryId) ) {
-			return false;
-		}
-	}
-	if ( sTagId[0] != '\0' ) {
-		iTagId = atoi(sTagId);
-		if ( (iTagId > 0) && !Managed_ArrayHasIntValue(ValueGet(tblItem, "tagIds"), iTagId) ) {
-			return false;
-		}
-	}
-	if ( sTopicId[0] != '\0' ) {
-		iTopicId = atoi(sTopicId);
-		if ( (iTopicId > 0) && !Managed_ArrayHasIntValue(ValueGet(tblItem, "topicIds"), iTopicId) ) {
-			return false;
-		}
-	}
-	if ( (iStatusFilter != 0x7fffffff) && (ValueInt(tblItem, "status") != iStatusFilter) ) {
-		return false;
-	}
-	if ( bAdmin && (iDraftFilter >= 0) ) {
-		bool bDraft = ValueBool(tblItem, "isDraft");
-		if ( (iDraftFilter == 1) && !bDraft ) return false;
-		if ( (iDraftFilter == 0) && bDraft ) return false;
-	}
-	if ( !Managed_RowMatchesFieldFilters(tblItem, tblSpec, objReq) ) {
-		return false;
-	}
-	return Managed_RowMatchesQuery(tblItem, tblSpec, sQuery);
+	return true;
 }
 
 bool Managed_AbilityPackMounted(const char* sPackId);
@@ -14142,7 +14038,7 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 	int iPage = Managed_ReadIntQuery(objReq, "page", 1);
 	int iLimit = Managed_ReadIntQuery(objReq, "limit", Managed_GetUiListPageSize(tblSpec, G_Config.iPageSize > 0 ? G_Config.iPageSize : 20));
 	int iScanLimit = Managed_GetUiListMaxScanRows(tblSpec, 5000);
-	int iOffset;
+	int64 iOffset;
 	int iCount;
 	int iScanned = 0;
 	int iStatusFilter = 0x7fffffff;
@@ -14158,14 +14054,16 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 	bool bAttachMedia = false;
 	bool bAttachSeo = false;
 	bool bAccessPack = false;
-	bool bCategoryPack = false;
+	int iCategoryId = Managed_AbilityPackMounted("content.category") ? Managed_ReadIntQuery(objReq, "categoryId", 0) : 0;
+	int iTagId = Managed_ReadIntQuery(objReq, "tagId", 0);
+	int iTopicId = Managed_ReadIntQuery(objReq, "topicId", 0);
 	bool bScanLimitReached = false;
 	str sSql = NULL;
 
 	if ( iPage < 1 ) iPage = 1;
 	if ( iLimit < 1 ) iLimit = 20;
 	if ( iLimit > 200 ) iLimit = 200;
-	iOffset = (iPage - 1) * iLimit;
+	iOffset = (int64)(iPage - 1) * iLimit;
 	Managed_ReadTextQuery(objReq, "q", sQuery, sizeof(sQuery));
 	Managed_ReadTextQuery(objReq, "status", sStatus, sizeof(sStatus));
 	Managed_ReadTextQuery(objReq, "draft", sDraft, sizeof(sDraft));
@@ -14192,7 +14090,11 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 	bAttachMedia = Managed_AbilityPackMounted("content.media");
 	bAttachSeo = Managed_AbilityPackMounted("content.seo");
 	bAccessPack = Managed_AbilityPackMounted("content.access");
-	bCategoryPack = Managed_AbilityPackMounted("content.category");
+	/* SQLite already orders numeric columns. Titles use a case-insensitive
+	 * comparison here, and a sortable custom field may share a SQL alias. */
+	bool bSort = !Managed_IsBlank(sRequestedSortField) &&
+		(!sSqlSortField || strcmp(sSqlSortField, "title") == 0 ||
+		 (strchr(sRequestedSortField, '_') && Managed_FieldIsSortable(Managed_FindFieldByName(tblSpec, sRequestedSortField))));
 	sSql = Managed_SelectListSql(tblSpec, bAdmin, sSqlSortField, bSortAsc);
 
 	if ( (sSql == NULL) || !Managed_EnsureSchema() || !Managed_OpenDb(&pDb) ) {
@@ -14205,39 +14107,57 @@ void Managed_RequestListCommon(XS_ResponseObject objResp, XS_RequestObject objRe
 	iCount = 0;
 	tblRet = Managed_CreateResult(true, NULL);
 	arrList = ValueArray();
-	arrMatched = ValueArray();
+	if ( bSort ) arrMatched = ValueArray();
+	xvalue* filters = Managed_ListFieldFilters(tblSpec, objReq);
+	bool bFilterItem = iTagId > 0 || iTopicId > 0 || ValueCount(filters) || !Managed_IsBlank(sQuery);
 	if ( sqlite3_prepare_v2(pDb, sSql, -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_int(stmt, 1, iScanLimit + 1);
 		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			xvalue* arrRow = ValueArray();
-			xvalue* tblItem;
-			iScanned++;
-			if ( iScanned > iScanLimit ) {
+			if ( ++iScanned > iScanLimit ) {
 				bScanLimitReached = true;
-				xrtValueRelease(arrRow);
 				break;
 			}
-			Managed_AppendRow(arrRow, stmt, tblSpec);
-			tblItem = (ValueCount(arrRow) > 0) ? xrtValueArrayGet(arrRow, 0) : NULL;
-			Managed_AttachAbilityListFields(pDb, tblItem, bAttachTag, bAttachTopic, bAttachComment, bAttachLike, bAttachView, bAttachMedia);
-			if ( (!bAccessPack || bAdmin || Managed_AccessCheckRule(pDb, ValueInt(tblItem, "id"), objReq, objSession, bAdmin, NULL))
-				&& Managed_RowMatchesFilters(tblItem, tblSpec, objReq, sQuery, bAdmin, bCategoryPack, iStatusFilter, iDraftFilter) ) {
-				ValueArrayOwn(arrMatched, xrtValueDeepClone(tblItem));
+			if ( iCategoryId > 0 && sqlite3_column_int(stmt, 7) != iCategoryId ) continue;
+			if ( iStatusFilter != 0x7fffffff && sqlite3_column_int(stmt, 2) != iStatusFilter ) continue;
+			if ( bAdmin && (iDraftFilter == 0 || iDraftFilter == 1) &&
+				(sqlite3_column_int(stmt, 4) != 0) != iDraftFilter ) continue;
+			if ( bAccessPack && !bAdmin && !Managed_AccessCheckRule(pDb, sqlite3_column_int64(stmt, 0), objReq, objSession, false, NULL) )
+				continue;
+			/* Preserve the scan cap and visible count without materializing off-page rows. */
+			bool keep = bSort || (iCount >= iOffset && ValueCount(arrList) < (uint32)iLimit);
+			if ( keep || bFilterItem ) {
+				xvalue* item = Managed_ReadItem(stmt, tblSpec, false);
+				if ( !item ) continue;
+				if ( bAttachTag && iTagId > 0 ) Managed_AttachTagFields(pDb, item, true);
+				if ( bAttachTopic && iTopicId > 0 ) Managed_AttachTopicFields(pDb, item, true);
+				if ( bFilterItem && (!Managed_RowMatchesFilters(item, filters, iTagId, iTopicId) ||
+					!Managed_RowMatchesQuery(item, tblSpec, sQuery)) ) {
+					xrtValueRelease(item);
+					continue;
+				}
+				if ( keep ) {
+					Managed_AttachAbilityListFields(pDb, item, bAttachTag && iTagId <= 0, bAttachTopic && iTopicId <= 0,
+						bAttachComment, bAttachLike, bAttachView, bAttachMedia);
+					ValueArrayOwn(bSort ? arrMatched : arrList, item);
+				} else xrtValueRelease(item);
 			}
-			xrtValueRelease(arrRow);
+			iCount++;
 		}
 	}
+	xrtValueRelease(filters);
 	if ( stmt ) sqlite3_finalize(stmt);
 	if ( sSql ) xrtFree(sSql);
-	Managed_SortItems(arrMatched, tblSpec, sRequestedSortField, bSortAsc);
-	iCount = ValueCount(arrMatched);
-	for ( uint32 i = (uint32)iOffset; (i < ValueCount(arrMatched)) && (ValueCount(arrList) < (uint32)iLimit); i++ ) {
-		xvalue* tblPageItem = xrtValueDeepClone(xrtValueArrayGet(arrMatched, i));
-		if ( bAttachSeo ) Managed_AttachSeoMetaField(pDb, tblPageItem);
-		ValueArrayOwn(arrList, tblPageItem);
+	if ( bSort ) {
+		Managed_SortItems(arrMatched, tblSpec, sRequestedSortField, bSortAsc);
+		for ( int64 i = iOffset; i < (int64)ValueCount(arrMatched) && ValueCount(arrList) < (uint32)iLimit; i++ )
+			ValueArrayRef(arrList, xrtValueArrayGet(arrMatched, i));
+		xrtValueRelease(arrMatched);
+	}
+	if ( bAttachSeo ) {
+		for ( uint32 i = 0; i < ValueCount(arrList); i++ )
+			Managed_AttachSeoMetaField(pDb, xrtValueArrayEdit(arrList, i));
 	}
 	Managed_CloseDb(pDb);
-	xrtValueRelease(arrMatched);
 	if ( tblSpec ) xrtValueRelease(tblSpec);
 
 	ValueSetInt(tblRet, "count", iCount);
@@ -20356,12 +20276,7 @@ void Managed_RequestDetailCommon(XS_ResponseObject objResp, XS_RequestObject obj
 		if ( sSqlSlug && sqlite3_prepare_v2(pDb, sSqlSlug, -1, &stmt, NULL) == SQLITE_OK ) {
 			sqlite3_bind_text(stmt, 1, sSlug, -1, SQLITE_TRANSIENT);
 			if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-				xvalue* arrData = ValueArray();
-				Managed_AppendRow(arrData, stmt, tblSpec);
-				if ( ValueCount(arrData) > 0 ) {
-					tblData = xrtValueDeepClone(xrtValueArrayGet(arrData, 0));
-				}
-				xrtValueRelease(arrData);
+				tblData = Managed_ReadItem(stmt, tblSpec, false);
 			}
 		}
 		if ( stmt ) sqlite3_finalize(stmt);
@@ -20381,30 +20296,19 @@ void Managed_RequestDetailCommon(XS_ResponseObject objResp, XS_RequestObject obj
 	} else if ( sId[0] != '\0' ) {
 		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)atoll(sId));
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			xvalue* arrData = ValueArray();
-			Managed_AppendRow(arrData, stmt, tblSpec);
-			if ( ValueCount(arrData) > 0 ) {
-				tblData = xrtValueDeepClone(xrtValueArrayGet(arrData, 0));
-			}
-			xrtValueRelease(arrData);
+			tblData = Managed_ReadItem(stmt, tblSpec, false);
 		}
 	} else {
 		sqlite3_bind_int(stmt, 1, iSlugLookupLimit + 1);
 		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			xvalue* arrData = ValueArray();
-			iSlugScanned++;
-			if ( iSlugScanned > iSlugLookupLimit ) {
+			if ( ++iSlugScanned > iSlugLookupLimit ) {
 				bSlugScanLimitReached = true;
-				xrtValueRelease(arrData);
 				break;
 			}
-			Managed_AppendRow(arrData, stmt, tblSpec);
-			if ( (ValueCount(arrData) > 0) && Managed_ItemMatchesSlug(xrtValueArrayGet(arrData, 0), sSlug) ) {
-				tblData = xrtValueDeepClone(xrtValueArrayGet(arrData, 0));
-				xrtValueRelease(arrData);
-				break;
-			}
-			xrtValueRelease(arrData);
+			tblData = Managed_ReadItem(stmt, tblSpec, false);
+			if ( tblData && Managed_ItemMatchesSlug(tblData, sSlug) ) break;
+			xrtValueRelease(tblData);
+			tblData = NULL;
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
