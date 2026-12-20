@@ -316,6 +316,21 @@ def main():
         else:
             raise AssertionError('queued run did not start ahead of its next scheduled time')
         assert sql("SELECT pendingRun,nextRunAt FROM sched_task WHERE id=?", (queued,)) == [(0, future)]
+        for timing, action in (('BEFORE', 'IGNORE'), ('AFTER', "FAIL,'test'")):
+            sql(f"CREATE TRIGGER reject_finish {timing} UPDATE ON sched_run_log WHEN new.status='success' "
+                f"BEGIN SELECT RAISE({action}); END")
+            admin('POST', f'/admin/sched/task/run?id={queued}')
+            for _ in range(60):
+                if sql('SELECT status FROM sched_run_log WHERE taskId=? ORDER BY id DESC LIMIT 1',
+                       (queued,)) == [('interrupted',)]:
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError('rejected output left a running log')
+            assert sql('SELECT runningCount,lastStatus,nextRunAt FROM sched_task WHERE id=?',
+                       (queued,)) == [(0, 'success', future)]
+            sql('DROP TRIGGER reject_finish')
+        assert admin('GET', logs + f'?taskId={queued}&status=interrupted')['count'] == 2
         admin('DELETE', f'/admin/sched/task/delete?id={queued}')
 
         parallel = admin('POST', '/admin/sched/task/save', dict(

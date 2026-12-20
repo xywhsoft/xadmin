@@ -469,6 +469,7 @@ layui.use(['jquery', 'admin', 'layer'], function() {
 		if ( status === 'timeout' ) return '超时';
 		if ( status === 'retrying' ) return '重试中';
 		if ( status === 'queued' ) return '已排队';
+		if ( status === 'interrupted' ) return '已中断';
 		if ( status === 'running' ) return '运行中';
 		return status || '-';
 	}

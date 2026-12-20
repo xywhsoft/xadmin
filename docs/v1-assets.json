@@ -237,7 +237,7 @@
     "source": "dev/v1/hosts/xadmin/data/page/sched/dashboard.html",
     "target": "page/sched/dashboard.html",
     "sha256": "428330cc0e307cb27ebd864d9d0c2973612e27f1b06665bc38319cd1df226176",
-    "target_sha256": "2435600fceaf017b1965cf415f0cf0bd82e4304cffd1932132812454320b0359"
+    "target_sha256": "812a23d43f72539562f7477a081684f3ecd944b250a2152163ef594c8b29d8bd"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/sched/edit.html",
@@ -255,7 +255,7 @@
     "source": "dev/v1/hosts/xadmin/data/page/sched/log.html",
     "target": "page/sched/log.html",
     "sha256": "7f5d3c228b78d233097ff08192fd109b3996a48818f823f8adde9b0a2878ad0c",
-    "target_sha256": "daab497edcedf44e38173f7e5a142c30b89e0f9d31c8a991cee990d611669990"
+    "target_sha256": "60d9bbb8550b6c2aa6425857e4caade06b9e747f3b0264dda39872a6e8fd0784"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/status/403.html",

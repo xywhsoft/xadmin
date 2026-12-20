@@ -18,6 +18,7 @@
 				<option value="running">运行中</option>
 				<option value="failed">失败</option>
 				<option value="timeout">超时</option>
+				<option value="interrupted">已中断</option>
 			</select>
 		</div>
 		<div class="layui-inline" style="margin-right: 0;">
@@ -44,6 +45,8 @@
 		<span class="layui-badge layui-bg-green">成功</span>
 	{{# } else if(d.status === 'running'){ }}
 		<span class="layui-badge layui-bg-blue">运行中</span>
+	{{# } else if(d.status === 'interrupted'){ }}
+		<span class="layui-badge layui-bg-gray">已中断</span>
 	{{# } else if(d.status === 'timeout'){ }}
 		<span class="layui-badge layui-bg-orange">超时</span>
 	{{# } else { }}
