@@ -1396,18 +1396,63 @@ static bool Sched_SaveTaskRequest(xvalue* body, bool update, str* message, int64
 	return true;
 }
 
-static int64 Sched_FindTaskIdByName(const char* name)
+static bool Sched_CommitChanges(bool ok, bool changed)
 {
-	sqlite3_stmt* stmt = NULL;
-	int64 id = 0;
+	if (!ok || sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+		return false;
+	}
+	if (changed) Sched_NotifyChanged();
+	return true;
+}
 
-	if (sqlite3_prepare_v3(G_DB, "SELECT id FROM sched_task WHERE name = ? AND isDelete = 0 ORDER BY id ASC LIMIT 1",
-		-1, 0, &stmt, NULL) != SQLITE_OK)
-		return 0;
-	sqlite3_bind_text(stmt, 1, name, -1, SQLITE_TRANSIENT);
-	if (sqlite3_step(stmt) == SQLITE_ROW) id = sqlite3_column_int64(stmt, 0);
-	sqlite3_finalize(stmt);
-	return id;
+/* 以任务名匹配本站目标，忽略备份中的 ID。格式错误按项计数，写入异常则整批回滚。 */
+static bool Sched_ImportTasks(xvalue* tasks, const char* policy, int64* imported, int64* skipped, int64* failed)
+{
+	sqlite3_stmt *find = NULL, *insert = NULL, *update = NULL;
+	bool array = xrtValueType(tasks) == XVALUE_ARRAY;
+	size_t count = array ? ValueCount(tasks) : 1;
+	bool rename = Sched_TextEquals(policy, "rename");
+	bool overwrite = Sched_TextEquals(policy, "overwrite");
+	if (sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) return false;
+	bool ok = sqlite3_prepare_v2(G_DB, "SELECT id FROM sched_task WHERE isDelete=0 AND name=? ORDER BY id DESC LIMIT 1",
+		-1, &find, NULL) == SQLITE_OK;
+	for (size_t i = 0; ok && i < count; ++i) {
+		xvalue* item = array ? xrtValueArrayGet(tasks, i) : tasks;
+		xstrview name;
+		if (!item || xrtValueType(item) != XVALUE_OBJECT || !xrtValueGetString(ValueGet(item, "name"), &name) ||
+			!name.Size || memchr(name.Data, 0, name.Size)) { (*failed)++; continue; }
+		const char* base = (const char*)name.Data;
+		str copy = NULL;
+		int64 id = 0;
+		for (int suffix = 1; ; ++suffix) {
+			int rc = sqlite3_bind_text(find, 1, copy ? copy : base, -1, SQLITE_STATIC);
+			if (rc == SQLITE_OK) rc = sqlite3_step(find);
+			id = rc == SQLITE_ROW ? sqlite3_column_int64(find, 0) : 0;
+			DB_ResetStatement(find);
+			if (rc != SQLITE_ROW && rc != SQLITE_DONE) ok = false;
+			if (!id || !rename) break;
+			xrtFree(copy);
+			copy = suffix == 1 ? xrtFormat("%s - 导入副本", base) : xrtFormat("%s - 导入副本 %d", base, suffix);
+			if (!copy) { ok = false; break; }
+		}
+		if (ok && id && !overwrite) (*skipped)++;
+		else if (ok) {
+			SchedTaskSnapshot task = {0};
+			Sched_BorrowTask(item, &task);
+			if (copy) task.sName = copy;
+			if (!Sched_TaskIsValidForSave(&task, NULL)) (*failed)++;
+			else {
+				ok = Sched_WriteTask(id ? &update : &insert, &task, id, false);
+				if (ok) (*imported)++;
+			}
+		}
+		xrtFree(copy);
+	}
+	sqlite3_finalize(find);
+	sqlite3_finalize(insert);
+	sqlite3_finalize(update);
+	return Sched_CommitChanges(ok, *imported > 0);
 }
 
 /* 先锁定写事务，运行中、系统托管或不存在的目标可跳过，其余任务一起提交。
@@ -1459,12 +1504,10 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 	}
 	sqlite3_finalize(row);
 	sqlite3_finalize(update);
-	if (!ok || sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
-		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	if (!Sched_CommitChanges(ok, changed > 0)) {
 		*message = xrtStrDup("任务操作失败");
 		return false;
 	}
-	if (changed) Sched_NotifyChanged();
 	if (ids) *message = xrtFormat("%s %lld 个任务，跳过 %lld 个", remove ? "已删除" : "已更新",
 		(long long)changed, (long long)(count - changed));
 	else *message = xrtStrDup(!changed ? reason : remove ? "任务已删除" : enabled ? "任务已启用" : "任务已停用");
@@ -1563,6 +1606,7 @@ void Sched_Init(void)
 
 	sqlite3_exec(G_DB, "CREATE TABLE IF NOT EXISTS sched_task (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, enabled INTEGER DEFAULT 1, scheduleType TEXT NOT NULL, execType TEXT NOT NULL, shellType TEXT DEFAULT '', codeText TEXT DEFAULT '', customText TEXT DEFAULT '', cronExpr TEXT DEFAULT '', onceAt INTEGER DEFAULT 0, intervalValue INTEGER DEFAULT 0, intervalUnit TEXT DEFAULT '', startAt INTEGER DEFAULT 0, nextRunAt INTEGER DEFAULT 0, lastRunAt INTEGER DEFAULT 0, lastFinishAt INTEGER DEFAULT 0, timeoutSec INTEGER DEFAULT 300, overlapPolicy TEXT DEFAULT 'skip', misfirePolicy TEXT DEFAULT 'skip', workDir TEXT DEFAULT '', isRunning INTEGER DEFAULT 0, runningCount INTEGER DEFAULT 0, pendingRun INTEGER DEFAULT 0, parallelLimit INTEGER DEFAULT 0, retryCount INTEGER DEFAULT 0, retryDelaySec INTEGER DEFAULT 60, retryState INTEGER DEFAULT 0, lastStatus TEXT DEFAULT '', lastMessage TEXT DEFAULT '', lastExitCode INTEGER DEFAULT 0, createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0, isDelete INTEGER DEFAULT 0)", NULL, NULL, NULL);
 	sqlite3_exec(G_DB, "CREATE TABLE IF NOT EXISTS sched_run_log (id INTEGER PRIMARY KEY AUTOINCREMENT, taskId INTEGER DEFAULT 0, taskName TEXT DEFAULT '', triggerSource TEXT DEFAULT '', startTime INTEGER DEFAULT 0, finishTime INTEGER DEFAULT 0, durationMs INTEGER DEFAULT 0, status TEXT DEFAULT '', exitCode INTEGER DEFAULT 0, stdoutText TEXT DEFAULT '', stderrText TEXT DEFAULT '', message TEXT DEFAULT '')", NULL, NULL, NULL);
+	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_name ON sched_task(name,isDelete)", NULL, NULL, NULL);
 	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_due ON sched_task(enabled, isDelete, nextRunAt)", NULL, NULL, NULL);
 	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_pending ON sched_task(pendingRun, enabled, isDelete, nextRunAt) WHERE pendingRun=1", NULL, NULL, NULL);
 	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_run_log_task ON sched_run_log(taskId, id)", NULL, NULL, NULL);

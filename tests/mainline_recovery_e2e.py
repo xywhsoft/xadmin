@@ -233,6 +233,30 @@ def main():
         assert exported({'ids': [once, once]}) == ['review-edited']
         for body in ({}, {'ids': []}, {'ids': once}, {'ids': [0, None, False]}):
             assert not exported(body)
+        # The browser wraps the exported array and chooses a conflict policy.
+        transfer = '/admin/sched/import'
+        record = dict(task, name='other', id=once, enabled=0)
+        assert admin('POST', transfer, [record])['skipped'] == 1
+        renamed = admin('POST', transfer, dict(tasks=[record, record], conflictPolicy='rename'))
+        assert renamed['count'] == 2 and exported(query='?search=other') == [
+            'other', 'other - 导入副本', 'other - 导入副本 2']
+        admin('POST', transfer, dict(record, codeText='@echo replaced', conflictPolicy='overwrite'))
+        assert sql('SELECT codeText FROM sched_task WHERE id IN (?,?) ORDER BY id', (once, other)) == [
+            (task['codeText'],), ('@echo replaced',)]
+        for data in ([], {'tasks': None}, dict(record, conflictPolicy='invalid')):
+            admin('POST', transfer, data, False)
+        mixed = admin('POST', transfer, [{}, record, dict(record, name='ok')], False)
+        assert (mixed['count'], mixed['skipped'], mixed['failed']) == (1, 1, 1)
+        for action in ("FAIL,'test'", "IGNORE"):
+            sql("CREATE TRIGGER reject_import BEFORE INSERT ON sched_task WHEN new.name='reject' "
+                f"BEGIN SELECT RAISE({action}); END")
+            admin('POST', transfer, [dict(record, name='first'), dict(record, name='reject')], False)
+            assert not sql("SELECT id FROM sched_task WHERE name IN ('first','reject')")
+            sql('DROP TRIGGER reject_import')
+        managed_name = sql('SELECT name FROM sched_task WHERE systemKey IS NOT NULL')[0][0]
+        admin('POST', transfer, dict(record, name=managed_name, conflictPolicy='overwrite'), False)
+        assert not exported(query='?' + urlencode({'search': managed_name}))
+
         batch = '/admin/sched/task/batch_'
         pair = [once, other]
         for body in ({'op': 'delete'}, {'op': 'enable', 'enabled': False}, {'enabled': 2}):

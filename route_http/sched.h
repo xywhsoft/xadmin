@@ -657,9 +657,7 @@ void Request_Sched_Export_Selected(XS_ServerObject objServer, XS_HostObject objH
 void Request_Sched_Import(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* form;
-	str message = NULL;
 	int64 imported = 0, skipped = 0, failed = 0;
-	size_t i, count;
 
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
@@ -667,29 +665,31 @@ void Request_Sched_Import(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		return;
 	}
 	form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-	if (!form || xrtValueType(form) != XVALUE_ARRAY) {
-		if (form) xrtValueRelease(form);
-		Sched_ReplyMessage(objResp, false, xrtStrDup("无效的导入数据（需要任务数组）"));
+	bool object = form && xrtValueType(form) == XVALUE_OBJECT;
+	bool wrapper = object && ValueHas(form, "tasks");
+	xvalue* tasks = wrapper ? ValueGet(form, "tasks") : form;
+	const char* policy = object && ValueHas(form, "conflictPolicy") ? ValueText(form, "conflictPolicy") : "skip";
+	bool single = object && !wrapper && ValueHas(form, "name");
+	if ((!single && (!tasks || xrtValueType(tasks) != XVALUE_ARRAY || !ValueCount(tasks))) ||
+		(!Sched_TextEquals(policy, "skip") && !Sched_TextEquals(policy, "overwrite") && !Sched_TextEquals(policy, "rename"))) {
+		xrtValueRelease(form);
+		Sched_ReplyMessage(objResp, false, xrtStrDup("无效的导入数据或冲突处理方式"));
 		return;
 	}
-	count = xrtValueCount(form);
-	for (i = 0; i < count; i++) {
-		xvalue* item = xrtValueArrayGet(form, i);
-		str message2 = NULL;
-		int64 tid = 0;
-		if (!item || xrtValueType(item) != XVALUE_OBJECT) { failed++; continue; }
-		{
-			str name = ValueText(item, "name");
-			if (!name || !name[0] || Sched_FindTaskIdByName(name) > 0) { skipped++; continue; }
-		}
-		if (Sched_SaveTaskRequest(item, false, &message2, &tid)) imported++;
-		else failed++;
-		xrtFree(message2);
-	}
+	bool ok = Sched_ImportTasks(tasks, policy, &imported, &skipped, &failed);
 	xrtValueRelease(form);
-	message = xrtFormat("导入 %lld，跳过 %lld，失败 %lld",
-		(long long)imported, (long long)skipped, (long long)failed);
-	Sched_ReplyMessage(objResp, true, message);
+	if (!ok) {
+		Sched_ReplyMessage(objResp, false, xrtStrDup("任务写入失败，未提交本批次"));
+		return;
+	}
+	xvalue* ret = ValueObject();
+	ValueSetBool(ret, "result", failed == 0);
+	ValueSetInt(ret, "count", imported);
+	ValueSetInt(ret, "skipped", skipped);
+	ValueSetInt(ret, "failed", failed);
+	ValueSetOwnedText(ret, "message", xrtFormat("导入 %lld，跳过 %lld，失败 %lld",
+		(long long)imported, (long long)skipped, (long long)failed));
+	Sched_Reply(objResp, ret);
 }
 
 // ---- 视图页 ----
