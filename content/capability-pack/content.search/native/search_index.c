@@ -6,20 +6,18 @@ struct SearchState Search;
 const char* const SearchWeightNames[] = {"titleWeight", "exactTitleWeight", "prefixTitleWeight", "keywordWeight",
 	"summaryWeight", "bodyWeight", "exactPhraseWeight", "termCoverageWeight", "cjkBigramWeight", "freshnessWeight"};
 
+#define SEARCH_COLUMNS "content_id,status,update_time,title,summary,keywords,body,public_summary,public_keywords,public_body"
 #define SEARCH_TEXT_CHANGED "(content_search_index.title IS NOT excluded.title OR content_search_index.summary IS NOT excluded.summary " \
 	"OR content_search_index.keywords IS NOT excluded.keywords OR content_search_index.body IS NOT excluded.body " \
 	"OR content_search_index.public_summary IS NOT excluded.public_summary OR content_search_index.public_keywords IS NOT excluded.public_keywords " \
 	"OR content_search_index.public_body IS NOT excluded.public_body)"
 
 static const char* const SearchSql[SEARCH_STATEMENT_COUNT] = {
-	[SEARCH_WRITE_DOC] = "INSERT INTO content_search_index(content_id,status,update_time,title,summary,keywords,body,"
-		"public_summary,public_keywords,public_body) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) "
+	[SEARCH_WRITE_DOC] = "INSERT INTO content_search_index(" SEARCH_COLUMNS ") VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) "
 		"ON CONFLICT(content_id) DO UPDATE SET status=excluded.status,update_time=excluded.update_time,title=excluded.title,"
 		"summary=excluded.summary,keywords=excluded.keywords,body=excluded.body,public_summary=excluded.public_summary,"
 		"public_keywords=excluded.public_keywords,public_body=excluded.public_body,"
 		"postings_dirty=content_search_index.postings_dirty OR ?11 OR " SEARCH_TEXT_CHANGED " "
-		"WHERE content_search_index.postings_dirty OR ?11 OR " SEARCH_TEXT_CHANGED " "
-		"OR content_search_index.status<>excluded.status OR content_search_index.update_time<>excluded.update_time "
 		"RETURNING postings_dirty",
 	[SEARCH_DELETE_DOC] = "DELETE FROM content_search_index WHERE content_id=?1",
 	[SEARCH_DELETE_GRAMS] = "DELETE FROM content_search_gram WHERE content_id=?1",
@@ -89,7 +87,12 @@ static bool Search_PrepareSource(void)
 		(privateBody ? Search_AppendBody(&sql, true) : xrtStrBufAppend(&sql, null)) &&
 		xrtStrBufAppend(&sql, XRT_STR_LITERAL(" FROM content_item WHERE delete_time=0"));
 	char* one = ok ? xrtFormat("%s AND id=?1", sql.Data) : NULL;
-	char* batch = one ? xrtFormat("%s ORDER BY id LIMIT ?1 OFFSET ?2", sql.Data) : NULL;
+	/* Skip unchanged rows before the upsert so a missing RETURNING row always means failure.
+	 * Explicit rebuilds must still repair missing postings for identical text. */
+	char* batch = one ? xrtFormat("WITH excluded(" SEARCH_COLUMNS ") AS (%s) SELECT * FROM excluded "
+		"WHERE ?3 OR NOT EXISTS(SELECT 1 FROM content_search_index WHERE content_id=excluded.content_id "
+		"AND postings_dirty=0 AND status=excluded.status AND update_time=excluded.update_time "
+		"AND NOT " SEARCH_TEXT_CHANGED ") ORDER BY content_id LIMIT ?1 OFFSET ?2", sql.Data) : NULL;
 	ok = one && batch && (Search.stmt[SEARCH_READ_DOC] = XP_SQL(Search.db, one)) &&
 		(Search.stmt[SEARCH_READ_BATCH] = XP_SQL(Search.db, batch));
 	xrtFree(batch);
@@ -151,11 +154,11 @@ static bool Search_WriteDoc(sqlite3_stmt* source, bool force)
 		const char* text = (const char*)sqlite3_column_text(source, i);
 		bound = text ? Pack_BindText(write, i + 1, text) : sqlite3_bind_null(write, i + 1) == SQLITE_OK;
 	}
-	int rc = bound ? sqlite3_step(write) : SQLITE_ERROR;
-	bool dirty = rc == SQLITE_ROW && sqlite3_column_int(write, 0) != 0;
-	if (rc == SQLITE_ROW) rc = sqlite3_step(write);
+	bool ok = bound && sqlite3_step(write) == SQLITE_ROW;
+	bool dirty = ok && sqlite3_column_int(write, 0) != 0;
+	ok = ok && sqlite3_step(write) == SQLITE_DONE;
 	Pack_Reset(write);
-	return rc == SQLITE_DONE && (!dirty || Search_WriteGrams(source, id));
+	return ok && (!dirty || Search_WriteGrams(source, id));
 }
 
 bool Search_RebuildRows(int limit, int64 offset, bool force, int* indexed, bool* more)
@@ -163,7 +166,7 @@ bool Search_RebuildRows(int limit, int64 offset, bool force, int* indexed, bool*
 	*indexed = 0;
 	*more = false;
 	sqlite3_stmt* stmt = Search.stmt[SEARCH_READ_BATCH];
-	bool ok = Pack_BindInt(stmt, 1, limit < 0 ? -1 : limit + 1) && Pack_BindInt(stmt, 2, offset);
+	bool ok = Pack_BindInt(stmt, 1, limit < 0 ? -1 : limit + 1) && Pack_BindInt(stmt, 2, offset) && Pack_BindInt(stmt, 3, force);
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		if (limit >= 0 && *indexed == limit) { *more = true; break; }

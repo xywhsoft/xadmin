@@ -96,6 +96,10 @@ def main():
         assert ids(query("Editor's featured collection")) == [first] and query('p_314')['count'] == 0
         assert query('previouslypublicsecret')['count'] == 0 and ids(query('previouslypublicsecret', staff=True)) == [first]
         assert stats()['dirtyCount'] == 0 and posted_grams(first)
+        sequence = "SELECT seq FROM sqlite_sequence WHERE name='content_search_index'"
+        before_reload = rows(sequence)
+        api('POST', '/admin/plugin/reload', {'name': xid})
+        assert rows(sequence) == before_reload
         assert request(port, 'GET', admin + '/search/stats')[0] == 302
         view = f'/admin/view/plugin/{xid}/pack/content_search'
         assert request(port, 'GET', view)[0] == 302
@@ -161,6 +165,15 @@ def main():
         assert a in ids(query('public passage'))
         old_grams = posted_grams(a)
         with closing(sqlite3.connect(database)) as db, db:
+            db.execute("CREATE TRIGGER skip_index BEFORE INSERT ON content_search_index BEGIN SELECT RAISE(IGNORE); END")
+        save('Missing document', ok=False)
+        assert not rows("SELECT id FROM content_item WHERE title='Missing document'")
+        tasks = "SELECT count(*) FROM content_background_task WHERE task_type='content.search.rebuild'"
+        before_skip = rows(tasks)
+        api('POST', admin + '/search/rebuild?limit=1', {}, ok=False)
+        assert rows(tasks) == before_skip
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("DROP TRIGGER skip_index")
             db.execute(f"CREATE TRIGGER reject_search BEFORE INSERT ON content_search_gram WHEN new.content_id={a} "
                        "BEGIN SELECT RAISE(ABORT,'test'); END")
         save('Rollback title', id=a, category=category, content='transient searchable text', ok=False)
