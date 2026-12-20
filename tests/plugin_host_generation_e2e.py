@@ -157,9 +157,25 @@ def main():
         assert row['title'] == title
         assert row['loaded'] and row['enabled'] and row['generation'] == new
         check_dispatch('startup-registration')
+
+        # Failure on the second write must not reserve a registry slot or block retry.
+        generate = '/api/plugin/hello-sdk/generate'
+        sql("CREATE TRIGGER reject_generated AFTER INSERT ON plugin_runtime WHEN NEW.xid='hello-gen' "
+            "BEGIN SELECT RAISE(FAIL, 'runtime unavailable'); END")
+        submit(generate, {}, False)
+        assert 'hello-gen' not in listing()
+        for table in ('plugin_package', 'plugin_runtime'):
+            assert not sql(f"SELECT 1 FROM {table} WHERE xid='hello-gen'")
+        sql('DROP TRIGGER reject_generated')
+        submit(generate, {})
+        assert listing()['hello-gen']['loaded']
+        assert request(port, 'GET', '/api/plugin/hello-gen/ping')[2] == b'gen-ok'
+        kind, payload = sql("SELECT source_type,manifest_json FROM plugin_package WHERE xid='hello-gen'")[0]
+        assert kind == 'generated' and json.loads(payload)['xid'] == 'hello-gen'
+
         assert request(port, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)[0] == 200
         assert json.loads(request(port, 'GET', '/api/plugin/hello-sdk/ping')[2])['message'] == label
-    print('PASS isolated periodic dispatch, catalog path rebinding, settings persistence and live plugin ownership after XS host reload')
+    print('PASS periodic dispatch, catalog rollback and retry, settings persistence and ownership after host reload')
 
 
 if __name__ == '__main__':

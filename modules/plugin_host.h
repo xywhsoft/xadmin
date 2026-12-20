@@ -3,9 +3,10 @@
  * 27 个 XAdmin_* 宿主函数（路由/菜单/权限/URI/事件/钩子/服务）、
  * plugin_resource 台账登记与回收。DB 为唯一事实源：TCC 状态随主脚本
  * 代际销毁，启动时按 plugin_runtime.enabled 重建。
- * 全部操作发生在 G_RequestLock 内（含管理路由与插件 OnStart）。 */
+ * 管理路由和 OnStart 持有 G_RequestLock。隔离周期回调仅持有实例锁。 */
 
 #include <ctype.h>
+#include <limits.h>
 #define XS_PLUGIN_HOST_SIDE
 #include "../plugin_sdk/xs_plugin.h"
 
@@ -1779,8 +1780,6 @@ int XAdmin_ReleaseService(XAdminServiceLease lease)
 
 /* ---- 脚手架生成（v1 PluginSystem_Generate 对齐；内容系统硬依赖） ---- */
 
-static xvalue* Plugin_LoadFlatJson(const char* sPath); /* 定义于编译配置装载段 */
-
 static bool Plugin_GeneratedSpecHasFile(const XAdminGeneratedPluginSpec* spec, const char* rel)
 {
 	size_t i;
@@ -1865,26 +1864,88 @@ static bool Plugin_WriteGeneratedManifest(const char* root, const XAdminGenerate
 	return ok;
 }
 
-/* 运行时把生成目录登记为可启用实例（仿扫描装配 + 首发现台账） */
-static PluginInstance* Plugin_RegisterGenerated(const char* sRootPath, const char* sXid)
+typedef struct PluginCatalog {
+	sqlite3_stmt *check, *addPackage, *addRuntime, *updatePackage, *updateRuntime;
+} PluginCatalog;
+
+static bool Plugin_PrepareCatalog(PluginCatalog* catalog)
 {
-	PluginInstance* inst;
-	char* manifestPath;
-	xvalue* manifest;
-	if (G_PluginCount >= PLUGIN_MAX) return NULL;
-	manifestPath = xrtPathJoin((char*)sRootPath, "plugin.json");
-	manifest = manifestPath ? Plugin_LoadFlatJson(manifestPath) : NULL;
-	xrtFree(manifestPath);
-	if (!manifest) return NULL;
-	inst = &G_Plugins[G_PluginCount++];
+	return sqlite3_prepare_v2(G_DB,
+		"SELECT (SELECT min(install_path IS ?2 AND manifest_json IS ?3) FROM plugin_package WHERE xid=?1),"
+		"(SELECT min(data_path IS ?4 AND private_db_path IS ?5) FROM plugin_runtime WHERE xid=?1)",
+		-1, &catalog->check, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB, "INSERT INTO plugin_package(package_id,plugin_id,version,source_type,install_path,"
+		"checksum,signature,trust_level,manifest_json,install_time,xid) VALUES(?1,?1,?4,?6,?2,'','','system',?3,?5,?1)",
+		-1, &catalog->addPackage, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB, "INSERT INTO plugin_runtime(package_id,xid,mount_path,data_path,private_db_path,"
+		"enabled,installed,config_json,status,active_generation,create_time,update_time) "
+		"VALUES(?1,?1,'',?2,?3,0,0,'','discovered',0,?4,?4)", -1, &catalog->addRuntime, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB, "UPDATE plugin_package SET install_path=?2,manifest_json=?3 WHERE xid=?1",
+			-1, &catalog->updatePackage, NULL) == SQLITE_OK &&
+		sqlite3_prepare_v2(G_DB, "UPDATE plugin_runtime SET data_path=?2,private_db_path=?3 WHERE xid=?1",
+			-1, &catalog->updateRuntime, NULL) == SQLITE_OK;
+}
+
+static void Plugin_CloseCatalog(PluginCatalog* catalog)
+{
+	sqlite3_finalize(catalog->check);
+	sqlite3_finalize(catalog->addPackage);
+	sqlite3_finalize(catalog->addRuntime);
+	sqlite3_finalize(catalog->updatePackage);
+	sqlite3_finalize(catalog->updateRuntime);
+}
+
+/* 按 xid 匹配旧台账，保留原 package_id、启用状态和代际。
+ * 两个子查询分别返回 NULL（缺失）、0（需刷新）或 1（全部一致）。 */
+static bool Plugin_SyncEntry(PluginCatalog* catalog, const PluginInstance* inst, const char* source, const char* text, size_t size)
+{
+	if (!text || size > INT_MAX || !DB_BeginWrite()) return false;
+	sqlite3_stmt* check = catalog->check;
+	Plugin_BindText(check, 1, inst->xid);
+	Plugin_BindText(check, 2, inst->rootPath);
+	Plugin_BindText(check, 4, inst->dataPath);
+	Plugin_BindText(check, 5, inst->dbPath);
+	bool saved = sqlite3_bind_text(check, 3, text, (int)size, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_step(check) == SQLITE_ROW;
+	sqlite3_stmt *package = NULL, *runtime = NULL;
+	if (saved) {
+		if (sqlite3_column_type(check, 0) == SQLITE_NULL) package = catalog->addPackage;
+		else if (!sqlite3_column_int(check, 0)) package = catalog->updatePackage;
+		if (sqlite3_column_type(check, 1) == SQLITE_NULL) runtime = catalog->addRuntime;
+		else if (!sqlite3_column_int(check, 1)) runtime = catalog->updateRuntime;
+	}
+	DB_ResetStatement(check);
+	if (package) {
+		Plugin_BindText(package, 1, inst->xid);
+		Plugin_BindText(package, 2, inst->rootPath);
+		sqlite3_bind_text(package, 3, text, (int)size, SQLITE_STATIC);
+		if (package == catalog->addPackage) {
+			const char* version = ValueText(inst->manifest, "version");
+			Plugin_BindText(package, 4, version ? version : "1.0.0");
+			sqlite3_bind_int64(package, 5, XAdmin_UnixNowUs());
+			Plugin_BindText(package, 6, source);
+		}
+		saved = DB_Write(package, true);
+	}
+	if (saved && runtime) {
+		Plugin_BindText(runtime, 1, inst->xid);
+		Plugin_BindText(runtime, 2, inst->dataPath);
+		Plugin_BindText(runtime, 3, inst->dbPath);
+		if (runtime == catalog->addRuntime) sqlite3_bind_int64(runtime, 4, XAdmin_UnixNowUs());
+		saved = DB_Write(runtime, true);
+	}
+	return DB_EndWrite(saved);
+}
+
+/* 扫描和生成共用同一份资源布局。只有初始化成功后才接管 manifest。 */
+static PluginInstance* Plugin_AddInstance(const char* sRootPath, const char* sXid, xvalue* manifest)
+{
+	PluginInstance* inst = &G_Plugins[G_PluginCount];
+	if (strlen(sRootPath) >= sizeof(inst->rootPath)) return NULL;
 	memset(inst, 0, sizeof(*inst));
 	snprintf(inst->xid, sizeof(inst->xid), "%s", sXid);
 	snprintf(inst->rootPath, sizeof(inst->rootPath), "%s", sRootPath);
-	if (!Plugin_InitDataPaths(inst, sXid)) {
-		xrtValueRelease(manifest);
-		G_PluginCount--;
-		return NULL;
-	}
+	if (!Plugin_InitDataPaths(inst, sXid)) return NULL;
 	inst->manifest = manifest;
 	{
 		xvalue* res = ValueGet(manifest, "resources");
@@ -1894,15 +1955,35 @@ static PluginInstance* Plugin_RegisterGenerated(const char* sRootPath, const cha
 		snprintf(inst->staticDir, sizeof(inst->staticDir), "%s", Plugin_ResourceDirName(res ? ValueText(res, "static") : NULL, "static"));
 		inst->allowSourceMap = res && (ValueBool(res, "allowSourceMap") || ValueBool(res, "staticAllowSourceMap"));
 	}
-	Plugin_Exec(xrtFormat(
-		"INSERT OR IGNORE INTO plugin_package (package_id, plugin_id, version, source_type, install_path, checksum, signature, trust_level, manifest_json, install_time, xid) "
-		"VALUES ('%s', '%s', '1.0.0', 'generated', '%s', '', '', 'system', '', %lld, '%s');",
-		sXid, sXid, sRootPath, XAdmin_UnixNowUs(), sXid));
-	Plugin_Exec(xrtFormat(
-		"INSERT OR IGNORE INTO plugin_runtime (package_id, xid, mount_path, data_path, private_db_path, enabled, installed, config_json, status, active_generation, create_time, update_time) "
-		"VALUES ('%s', '%s', '', '%s', '%s', 0, 0, '', 'discovered', 0, %lld, %lld);",
-		sXid, sXid, inst->dataPath, inst->dbPath, XAdmin_UnixNowUs(), XAdmin_UnixNowUs()));
-	printf("[plugin] generated %s registered\n", sXid);
+	++G_PluginCount;
+	return inst;
+}
+
+static char* Plugin_ReadManifest(const char* root, size_t* size)
+{
+	char* path = xrtPathJoin(root, "plugin.json");
+	char* text = path ? (char*)xrtFileReadAll(path, size) : NULL;
+	xrtFree(path);
+	return text;
+}
+
+static PluginInstance* Plugin_RegisterGenerated(const char* root, const char* xid)
+{
+	if (G_PluginCount >= PLUGIN_MAX) return NULL;
+	size_t size = 0;
+	char* text = Plugin_ReadManifest(root, &size);
+	xvalue* manifest = text ? xrtJsonParse(xrtStrViewN(text, size)) : NULL;
+	PluginInstance* inst = manifest && xrtValueType(manifest) == XVALUE_OBJECT ? Plugin_AddInstance(root, xid, manifest) : NULL;
+	PluginCatalog catalog = {0};
+	bool saved = inst && Plugin_PrepareCatalog(&catalog) && Plugin_SyncEntry(&catalog, inst, "generated", text, size);
+	Plugin_CloseCatalog(&catalog);
+	xrtFree(text);
+	if (!saved) {
+		if (inst) { --G_PluginCount; memset(inst, 0, sizeof(*inst)); }
+		xrtValueRelease(manifest);
+		return NULL;
+	}
+	printf("[plugin] generated %s registered\n", xid);
 	return inst;
 }
 
@@ -1914,7 +1995,8 @@ int XAdmin_GeneratePlugin(XAdminPluginHandle plugin_handle, const XAdminGenerate
 	size_t i;
 	if (!inst || !spec || !Plugin_XidValid(spec->xid)) return -1;
 	if (Plugin_Find(spec->xid)) return -1; /* 目标已存在：内容系统以换代覆盖，不走本入口 */
-	root = xrtPathJoin(xrtPathJoin(AppPath, "plugin"), (char*)spec->xid);
+	xstrview parts[] = {xrtStrView(AppPath), XRT_STR_LITERAL("plugin"), xrtStrView(spec->xid)};
+	root = xrtPathBuild(parts, 3, XPATH_NATIVE);
 	if (!root) return -1;
 	xrtDirCreateAll(root);
 	for (i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
@@ -2758,141 +2840,59 @@ static int Plugin_CompareVersion(const char* a, const char* b)
 	return 0;
 }
 
-static int Plugin_ScanProc(const char* sPath, size_t iSize, bool bDir, void* pParam)
+static int Plugin_ScanProc(const char* path, size_t size, bool directory, void* param)
 {
-	(void)iSize;
-	if (bDir) {
-		/* DirScan 非递归只回调顶层条目；目录名即候选 xid */
-		const char* sName = sPath + strlen(sPath);
-		while (sName > sPath && sName[-1] != '/' && sName[-1] != '\\') sName--;
-		if (Plugin_XidValid(sName) && G_PluginCount < PLUGIN_MAX) {
-			char* sManifestPath = xrtPathJoin(sPath, "plugin.json");
-			int image = 0;
-			char root[PLUGIN_PATH_MAX];
-			xvalue* manifest = PluginContent_LoadApproved(sName, &image, root, sizeof(root));
-			if (!manifest && !image && sManifestPath) manifest = Plugin_LoadFlatJson(sManifestPath);
-			if (manifest) {
-				PluginInstance* inst = &G_Plugins[G_PluginCount++];
-				xvalue* tblBuild; xvalue* tblResources;
-				memset(inst, 0, sizeof(*inst));
-				snprintf(inst->xid, sizeof(inst->xid), "%s", sName);
-				snprintf(inst->rootPath, sizeof(inst->rootPath), "%s", image ? root : sPath);
-				inst->contentImage = image;
-				if (!Plugin_InitDataPaths(inst, sName)) {
-					printf("[plugin][warn] data path unavailable, skipped: %s\n", sName);
-					xrtValueRelease(manifest);
-					xrtFree(sManifestPath);
-					G_PluginCount--;
-					return 0;
-				}
-				inst->manifest = manifest;
-				inst->generation = 0;
-				/* 资源目录装载：resources.page/template/option/static（缺省同名约定目录） */
-				tblResources = ValueGet(manifest, "resources");
-				snprintf(inst->pageDir, sizeof(inst->pageDir), "%s",
-					Plugin_ResourceDirName(tblResources ? ValueText(tblResources, "page") : NULL, "page"));
-				snprintf(inst->templateDir, sizeof(inst->templateDir), "%s",
-					Plugin_ResourceDirName(tblResources ? ValueText(tblResources, "template") : NULL, "template"));
-				snprintf(inst->optionDir, sizeof(inst->optionDir), "%s",
-					Plugin_ResourceDirName(tblResources ? ValueText(tblResources, "option") : NULL, "option"));
-				snprintf(inst->staticDir, sizeof(inst->staticDir), "%s",
-					Plugin_ResourceDirName(tblResources ? ValueText(tblResources, "static") : NULL, "static"));
-				inst->allowSourceMap = tblResources &&
-					(ValueBool(tblResources, "allowSourceMap") || ValueBool(tblResources, "staticAllowSourceMap"));
-				/* v1 深校验轻量版：formatVersion/ABI/entry + 必填字段 +
-				 * xid==目录名 identity + 宿主版本区间（max 越界拒绝，min 越界仅告警） */
-				tblBuild = ValueGet(manifest, "build");
-				{
-					str sManifestXid = ValueText(manifest, "xid");
-					str sMaxHost = ValueText(ValueGet(manifest, "compat"), "maxHostVersion");
-					str sMinHost = ValueText(ValueGet(manifest, "compat"), "minHostVersion");
-					bool bInvalid =
-						(ValueInt(manifest, "formatVersion") != 4) ||
-						(ValueInt(ValueGet(manifest, "compat"), "abiVersion") > XADMIN_ABI_VERSION) ||
-						!tblBuild || !ValueText(tblBuild, "entry") ||
-						!ValueText(manifest, "name") || !ValueText(manifest, "title") ||
-						!ValueText(manifest, "version") || !ValueText(manifest, "kind") ||
-						(sManifestXid && strcmp(sManifestXid, sName) != 0) ||
-						(sMaxHost && sMaxHost[0] && Plugin_CompareVersion(sMaxHost, PLUGIN_HOST_VERSION) < 0);
-					if (bInvalid) {
-						printf("[plugin][warn] manifest invalid, skipped: %s\n", sName);
-						xrtValueRelease(manifest);
-						memset(inst, 0, sizeof(*inst));
-						G_PluginCount--; /* 回退计数即可（末尾元素） */
-					} else if (sMinHost && sMinHost[0] && Plugin_CompareVersion(sMinHost, PLUGIN_HOST_VERSION) > 0) {
-						printf("[plugin][warn] %s requires host >= %s (running %s)\n", sName, sMinHost, PLUGIN_HOST_VERSION);
-					}
-				}
-			}
-			if (sManifestPath) xrtFree(sManifestPath);
-		}
+	(void)size; (void)param;
+	if (!directory || G_PluginCount >= PLUGIN_MAX) return 0;
+	const char* xid = path + strlen(path);
+	while (xid > path && xid[-1] != '/' && xid[-1] != '\\') xid--;
+	if (!Plugin_XidValid(xid)) return 0;
+	int image = 0;
+	char root[PLUGIN_PATH_MAX];
+	xvalue* manifest = PluginContent_LoadApproved(xid, &image, root, sizeof(root));
+	if (!manifest && !image) {
+		char* file = xrtPathJoin(path, "plugin.json");
+		manifest = file ? Plugin_LoadFlatJson(file) : NULL;
+		xrtFree(file);
+	}
+	if (!manifest) return 0;
+
+	xvalue* compat = ValueGet(manifest, "compat");
+	xvalue* build = ValueGet(manifest, "build");
+	const char* name = ValueText(manifest, "xid");
+	const char* maxHost = ValueText(compat, "maxHostVersion");
+	const char* minHost = ValueText(compat, "minHostVersion");
+	if (ValueInt(manifest, "formatVersion") != 4 || ValueInt(compat, "abiVersion") > XADMIN_ABI_VERSION ||
+		!build || !ValueText(build, "entry") || !ValueText(manifest, "name") || !ValueText(manifest, "title") ||
+		!ValueText(manifest, "version") || !ValueText(manifest, "kind") || (name && strcmp(name, xid)) ||
+		(maxHost && *maxHost && Plugin_CompareVersion(maxHost, PLUGIN_HOST_VERSION) < 0)) {
+		printf("[plugin][warn] manifest invalid, skipped: %s\n", xid);
+		xrtValueRelease(manifest);
+		return 0;
+	}
+	if (minHost && *minHost && Plugin_CompareVersion(minHost, PLUGIN_HOST_VERSION) > 0)
+		printf("[plugin][warn] %s requires host >= %s (running %s)\n", xid, minHost, PLUGIN_HOST_VERSION);
+	PluginInstance* inst = Plugin_AddInstance(image ? root : path, xid, manifest);
+	if (inst) inst->contentImage = image;
+	else {
+		printf("[plugin][warn] data path unavailable, skipped: %s\n", xid);
+		xrtValueRelease(manifest);
 	}
 	return 0;
 }
 
-/* 按 xid 匹配旧台账，保留原 package_id、启用状态和代际。
- * 两个子查询分别返回 NULL（缺失）、0（需刷新）或 1（全部一致）。 */
 static bool Plugin_SyncDatabase(void)
 {
-	sqlite3_stmt *check = NULL, *addPackage = NULL, *addRuntime = NULL, *updatePackage = NULL, *updateRuntime = NULL;
+	PluginCatalog catalog = {0};
 	if (!G_PluginCount) return true;
 	/* 在读快照前取得写权限，避免宿主换代时与旧代写入相互等待。 */
 	if (!Plugin_Exec("BEGIN IMMEDIATE")) return false;
-	bool ok = sqlite3_prepare_v2(G_DB,
-		"SELECT (SELECT min(install_path IS ?2 AND manifest_json IS ?3) FROM plugin_package WHERE xid=?1),"
-		"(SELECT min(data_path IS ?4 AND private_db_path IS ?5) FROM plugin_runtime WHERE xid=?1)",
-		-1, &check, NULL) == SQLITE_OK &&
-		sqlite3_prepare_v2(G_DB, "INSERT INTO plugin_package(package_id,plugin_id,version,source_type,install_path,"
-		"checksum,signature,trust_level,manifest_json,install_time,xid) VALUES(?1,?1,?4,'local',?2,'','','system',?3,?5,?1)",
-		-1, &addPackage, NULL) == SQLITE_OK &&
-		sqlite3_prepare_v2(G_DB, "INSERT INTO plugin_runtime(package_id,xid,mount_path,data_path,private_db_path,"
-		"enabled,installed,config_json,status,active_generation,create_time,update_time) "
-		"VALUES(?1,?1,'',?2,?3,0,0,'','discovered',0,?4,?4)", -1, &addRuntime, NULL) == SQLITE_OK &&
-		sqlite3_prepare_v2(G_DB, "UPDATE plugin_package SET install_path=?2,manifest_json=?3 WHERE xid=?1",
-			-1, &updatePackage, NULL) == SQLITE_OK &&
-		sqlite3_prepare_v2(G_DB, "UPDATE plugin_runtime SET data_path=?2,private_db_path=?3 WHERE xid=?1",
-			-1, &updateRuntime, NULL) == SQLITE_OK;
+	bool ok = Plugin_PrepareCatalog(&catalog);
 	for (size_t i = 0; ok && i < G_PluginCount; ) {
 		PluginInstance* inst = &G_Plugins[i];
-		char* path = xrtPathJoin(inst->rootPath, "plugin.json");
 		size_t size = 0;
-		char* text = path ? (char*)xrtFileReadAll(path, &size) : NULL;
-		xrtFree(path);
-		Plugin_BindText(check, 1, inst->xid);
-		Plugin_BindText(check, 2, inst->rootPath);
-		Plugin_BindText(check, 4, inst->dataPath);
-		Plugin_BindText(check, 5, inst->dbPath);
-		bool read = text && size <= INT_MAX && sqlite3_bind_text(check, 3, text, (int)size, SQLITE_STATIC) == SQLITE_OK &&
-			sqlite3_step(check) == SQLITE_ROW;
-		sqlite3_stmt *package = NULL, *runtime = NULL;
-		if (read) {
-			if (sqlite3_column_type(check, 0) == SQLITE_NULL) package = addPackage;
-			else if (!sqlite3_column_int(check, 0)) package = updatePackage;
-			if (sqlite3_column_type(check, 1) == SQLITE_NULL) runtime = addRuntime;
-			else if (!sqlite3_column_int(check, 1)) runtime = updateRuntime;
-		}
-		DB_ResetStatement(check);
-		bool changed = package || runtime;
-		if (changed && !DB_BeginWrite()) { xrtFree(text); ok = false; break; }
-		bool saved = read;
-		if (saved && package) {
-			Plugin_BindText(package, 1, inst->xid);
-			Plugin_BindText(package, 2, inst->rootPath);
-			sqlite3_bind_text(package, 3, text, (int)size, SQLITE_STATIC);
-			if (package == addPackage) {
-				Plugin_BindText(package, 4, ValueText(inst->manifest, "version"));
-				sqlite3_bind_int64(package, 5, XAdmin_UnixNowUs());
-			}
-			saved = DB_Write(package, true);
-		}
-		if (saved && runtime) {
-			Plugin_BindText(runtime, 1, inst->xid);
-			Plugin_BindText(runtime, 2, inst->dataPath);
-			Plugin_BindText(runtime, 3, inst->dbPath);
-			if (runtime == addRuntime) sqlite3_bind_int64(runtime, 4, XAdmin_UnixNowUs());
-			saved = DB_Write(runtime, true);
-		}
-		if (changed) saved = DB_EndWrite(saved);
+		char* text = Plugin_ReadManifest(inst->rootPath, &size);
+		bool saved = Plugin_SyncEntry(&catalog, inst, "local", text, size);
 		xrtFree(text);
 		if (saved) { ++i; continue; }
 		/* 单个包写入失败时，回滚这对记录，仅跳过该插件。启动前实例尚未对外发布。 */
@@ -2902,11 +2902,7 @@ static bool Plugin_SyncDatabase(void)
 		memmove(inst, inst + 1, (G_PluginCount - i) * sizeof(*inst));
 		ok = !sqlite3_get_autocommit(G_DB);
 	}
-	sqlite3_finalize(check);
-	sqlite3_finalize(addPackage);
-	sqlite3_finalize(addRuntime);
-	sqlite3_finalize(updatePackage);
-	sqlite3_finalize(updateRuntime);
+	Plugin_CloseCatalog(&catalog);
 	if (ok && Plugin_Exec("COMMIT")) return true;
 	Plugin_Exec("ROLLBACK");
 	return false;

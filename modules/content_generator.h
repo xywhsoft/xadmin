@@ -2909,7 +2909,7 @@ static bool Content_RunPluginGeneration(const XAdminGeneratedPluginSpec* spec, c
 		registered = Plugin_RegisterGenerated(paths.root, spec->xid);
 		published = registered != NULL;
 	}
-	bool written = published && Content_RefreshGeneratedPackageRow(spec->xid, manifest) &&
+	bool written = published && (registered || Content_RefreshGeneratedPackageRow(spec->xid, manifest)) &&
 		Content_FinishGenerationSuccess(record, output, advisor, XAdmin_UnixNowUs());
 	ok = DB_EndWrite(written);
 done:
