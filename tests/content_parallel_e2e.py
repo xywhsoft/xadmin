@@ -39,6 +39,15 @@ def main():
                            "INSERT INTO content_item(title,status,create_time,update_time,publish_time) "
                            "SELECT 'row '||i,1,64000000000000,64000000000000,64000000000000 FROM seq", (rows,))
 
+        def stats_for(xid):
+            code, _, raw = request(port, 'GET', '/admin/api/plugin/' + xid + '/reader-stats', cookie=cookie)
+            assert code == 200
+            return json.loads(raw)
+
+        for xid in models:
+            assert not json.loads(request(port, 'GET', '/api/plugin/' + xid + '/detail?id=0')[2])['result']
+            assert stats_for(xid)['borrowed'] == 0
+
         def exercise(i):
             xid = models[i % 2]
             api = '/api/plugin/' + xid
@@ -59,12 +68,23 @@ def main():
         with ThreadPoolExecutor(max_workers=8) as pool:
             elapsed = sorted(pool.map(exercise, range(108)))
         for xid in models:
-            code, _, raw = request(port, 'GET', '/admin/api/plugin/' + xid + '/reader-stats', cookie=cookie)
-            stats = json.loads(raw)
-            assert code == 200 and stats['poolSize'] == 2 and stats['active'] == 0 and stats['borrowed'] >= 40, stats
+            stats = stats_for(xid)
+            assert stats['poolSize'] == 2 and stats['active'] == 0 and stats['borrowed'] >= 40, stats
             assert 1 <= stats['peak'] <= 2 and stats['waitMs'] >= 0
             with closing(sqlite3.connect(site / 'data/db/plugin' / xid / 'plugin.db')) as db:
                 assert db.execute('SELECT count(*) FROM content_item').fetchone() == (rows+6,)
+        # Reuse the same two readers while other responses serialize large, distinct rows.
+        titles = {i: str(i) * 65536 for i in range(1, 9)}
+        with closing(sqlite3.connect(site / 'data/db/plugin' / models[0] / 'plugin.db')) as db, db:
+            db.executemany("UPDATE content_item SET title=? WHERE id=?", [(v, k) for k, v in titles.items()])
+
+        def large(i):
+            item = call(f'/api/plugin/{models[0]}/detail?id={i}')['data']
+            assert item['id'] == i and item['title'] == item['data']['title'] == titles[i]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(large, list(titles) * 4))
+        assert stats_for(models[0])['active'] == 0
         print(f'PASS two models, {rows} rows each, 8 clients, mixed operations p50 {elapsed[54]:.1f} ms p95 {elapsed[102]:.1f} ms')
 
 

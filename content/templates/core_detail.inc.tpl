@@ -4,7 +4,7 @@ static xvalue* Content_ReadDetail(sqlite3_stmt* statement, int64 id, bool public
 }
 
 static void Content_Detail(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, bool admin, bool html,
-	const char* key, sqlite3_stmt* reader)
+	const char* key)
 {
 	if (xsReqMethodID(req) != XHTTP_METHOD_GET && xsReqMethodID(req) != XHTTP_METHOD_HEAD) {
 		Content_ReplyRead(resp, 405, Core_Result("method not allowed"), !admin);
@@ -16,20 +16,37 @@ static void Content_Detail(XS_RequestObject req, XS_ResponseObject resp, xvalue*
 #ifdef CONTENT_DETAIL_KEY_COLUMN
 	char queryKey[512];
 #endif
-	if (!reader) Content_LockWriter();
-	if (id > 0)
-		item = reader ? Content_ReadDetail(reader, id, true, &status) : admin ? Content_ReadDetail(G_Content.adminDetail, id, false, &status) :
-			Content_LoadPublicDetail(id, req, session, true, &status);
-#ifdef CONTENT_DETAIL_KEY_COLUMN
-	else {
-		if (!key) {
-			int length = xsReqQueryValue(req, CONTENT_DETAIL_KEY_PARAMETER, queryKey, sizeof(queryKey));
-			if (length > 0 && (size_t)length < sizeof(queryKey) - 1) key = queryKey;
+#if CONTENT_PARALLEL_DETAIL
+	if (!admin && !html && id > 0) {
+		ContentStatements* reader = Content_BorrowReader();
+		bool ready = Content_ConnectReader(reader) && (reader->publicDetail ||
+			Content_PrepareProjection(reader->db, &reader->publicDetail, CONTENT_DETAIL_SELECT CONTENT_PUBLIC_WHERE
+				" AND content_item.id=?1", CONTENT_DETAIL_COLUMN_COUNT));
+		if (ready) item = Content_ReadDetail(reader->publicDetail, id, true, &status);
+		/* ReadDetail resets the statement and returns owned values. Serialization needs no reader. */
+		Content_ReturnReader(reader);
+		if (!ready) {
+			Content_ReplyRead(resp, 500, Core_Result("content reader unavailable"), true);
+			return;
 		}
-		if (key) item = Content_LoadDetailKey(key, req, session, admin, !admin, &status);
-	}
+	} else
 #endif
-	if (!reader) Content_UnlockWriter();
+	{
+		Content_LockWriter();
+		if (id > 0)
+			item = admin ? Content_ReadDetail(G_Content.adminDetail, id, false, &status) :
+				Content_LoadPublicDetail(id, req, session, true, &status);
+#ifdef CONTENT_DETAIL_KEY_COLUMN
+		else {
+			if (!key) {
+				int length = xsReqQueryValue(req, CONTENT_DETAIL_KEY_PARAMETER, queryKey, sizeof(queryKey));
+				if (length > 0 && (size_t)length < sizeof(queryKey) - 1) key = queryKey;
+			}
+			if (key) item = Content_LoadDetailKey(key, req, session, admin, !admin, &status);
+		}
+#endif
+		Content_UnlockWriter();
+	}
 #ifdef ContentPolicy_Describe
 	if (item && admin && !ContentPolicy_Describe(item, NULL)) {
 		xrtValueRelease(item);
@@ -69,35 +86,26 @@ static void Content_AdminDetail(XS_ServerObject server, XS_HostObject host,
 	XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host;
-	Content_Detail(req, resp, session, true, false, NULL, NULL);
+	Content_Detail(req, resp, session, true, false, NULL);
 }
 
 static void Content_PublicDetail(XS_ServerObject server, XS_HostObject host,
 	XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host;
-#if CONTENT_PARALLEL_DETAIL
-	ContentStatements* reader = Content_BorrowReader();
-	bool ready = Content_ConnectReader(reader) && (reader->publicDetail ||
-		Content_PrepareProjection(reader->db, &reader->publicDetail, CONTENT_DETAIL_SELECT CONTENT_PUBLIC_WHERE " AND content_item.id=?1", CONTENT_DETAIL_COLUMN_COUNT));
-	if (ready) Content_Detail(req, resp, session, false, false, NULL, reader->publicDetail);
-	else Content_ReplyRead(resp, 500, Core_Result("content reader unavailable"), true);
-	Content_ReturnReader(reader);
-#else
-	Content_Detail(req, resp, session, false, false, NULL, NULL);
-#endif
+	Content_Detail(req, resp, session, false, false, NULL);
 }
 
 static void Content_DetailPage(XS_ServerObject server, XS_HostObject host,
 	XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host;
-	Content_Detail(req, resp, session, false, true, NULL, NULL);
+	Content_Detail(req, resp, session, false, true, NULL);
 }
 
 #ifdef CONTENT_DETAIL_KEY_COLUMN
 void Content_RenderDetailKey(const char* key, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
-	Content_Detail(req, resp, session, false, true, key, NULL);
+	Content_Detail(req, resp, session, false, true, key);
 }
 #endif
