@@ -137,7 +137,7 @@ static bool XAdmin_RequireExtensions(void)
 
 /* 业务段启动：DB 打开/迁移 + 会话/路由/模块/插件全链。正常启动与安装向导
  * 完成后共用（向导在请求线程内调用，G_RequestLock 已序列化）。 */
-static bool XAdmin_BusinessStart(XS_HostInfo* host)
+static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 {
 	if (!XAdmin_RequireExtensions()) return false;
 	if (!DB_Init()) { printf("[xadmin][error] business start: DB_Init failed\n"); return false; }

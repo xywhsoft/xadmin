@@ -228,6 +228,8 @@ def verify_runtime(root, xserver, env):
                                      encoding='utf-8', timeout=20).strip()
     if banner != lock['version_banner'] or f'(commit {commit[:7]},' not in banner:
         raise ValueError('xs.exe version/extension banner differs from the clean runtime lock')
+    if '[xs] XRT memory debug: on' in banner.splitlines():
+        raise ValueError('xsd memory debug builds cannot be packaged as xs.exe')
     print(f'PASS xs.exe and XRT source lock at {commit}', flush=True)
     return commit
 

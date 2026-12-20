@@ -85,7 +85,7 @@ void Request_Tool_Reload_Host(XS_ServerObject objServer, XS_HostObject objHost, 
 		return;
 	}
 
-	iId = xsReloadHostSubmit((XS_HostInfo*)objHost);
+	iId = xsReloadHostSubmit(objHost);
 	ToolReloadReplySubmit(objResp, iId, "current host reload queued", "current host reload queue failed", false);
 }
 

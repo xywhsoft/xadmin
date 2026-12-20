@@ -60,6 +60,22 @@ def install_recovery(legacy_empty=False):
     seed = site / 'data/install/init.sql'
     backup = seed.with_suffix('.sql.saved')
     seed.rename(backup)
+    # Only shorten the disposable host's interval. Test initial registration and rearming.
+    host = site / 'test-host.c'
+    host.write_text('#define XADMIN_SESSION_SWEEP_MS 100\n' + host.read_text(encoding='utf-8'), encoding='utf-8')
+
+    def check_timer():
+        with closing(sqlite3.connect(database)) as db:
+            member = db.execute('INSERT INTO member DEFAULT VALUES').lastrowid
+            for _ in range(2):
+                db.execute("INSERT INTO member_session(sid,member_id,cookie_hash,csrf_hash,created_at,last_used,"
+                           "expires_at,ip,user_agent) VALUES('expired',?,'expired','',0,0,1,'','')", (member,))
+                db.commit()
+                deadline = time.monotonic() + 5
+                while db.execute("SELECT 1 FROM member_session WHERE sid='expired'").fetchone():
+                    assert time.monotonic() < deadline, 'session timer did not remove expired row'
+                    time.sleep(.025)
+
     user = 'review_installer'
     login = {'username': user, 'password': client_hash(user, PASSWORD)}
     with server(site, port, '/'):
@@ -68,9 +84,11 @@ def install_recovery(legacy_empty=False):
         backup.rename(seed)
         assert json.loads(request(port, 'POST', '/', login)[2])['result']
         assert json.loads(request(port, 'POST', '/admin/login', login)[2])['result']
+        check_timer()
     with server(site, port):
         assert json.loads(request(port, 'POST', '/admin/login', login)[2])['result']
-    print('PASS installation retries and survives restart' + (' with an old empty database' if legacy_empty else ''))
+        check_timer()
+    print('PASS installation retries, restart and session timer rearming' + (' with an old empty database' if legacy_empty else ''))
 
 
 def main():

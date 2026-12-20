@@ -8,7 +8,7 @@
 #define SESSION_EXPIRE_MEMBER 86400
 static xvalue* G_AdminSessions;
 static xvalue* G_MemberSessions;
-static XS_HostInfo* G_SessionOwner;
+static const XS_HostInfo* G_SessionOwner;
 static uint64 G_SessionTimer;
 static int Session_AdminTimeoutSeconds(void)
 {
@@ -202,6 +202,10 @@ static void Session_RevokeRole(int64 role_id)
 	}
 	Session_Prune(G_AdminSessions);
 }
+/* xs 要求初次登记和续订都在所属脚本回调内执行。 */
+#ifndef XADMIN_SESSION_SWEEP_MS
+#define XADMIN_SESSION_SWEEP_MS 300000
+#endif
 static void Session_Tick(void* unused)
 {
 	(void)unused;
@@ -209,13 +213,14 @@ static void Session_Tick(void* unused)
 	Session_Prune(G_AdminSessions); Session_Prune(G_MemberSessions);
 	XA_SessionMaintenance();
 	CacheRetireSweep();
-	G_SessionTimer = xsTimerAfter(G_SessionOwner, 300000, Session_Tick, NULL);
+	G_SessionTimer = xsTimerAfter(G_SessionOwner, XADMIN_SESSION_SWEEP_MS, Session_Tick, NULL);
 	xrtMutexUnlock(G_RequestLock);
 }
-static void Session_StartTimer(XS_HostInfo* host)
+static void Session_StartTimer(const XS_HostInfo* host)
 {
 	G_SessionOwner = host;
-	G_SessionTimer = xsTimerAfter(host, 300000, Session_Tick, NULL);
+	G_SessionTimer = xsTimerAfter(host, XADMIN_SESSION_SWEEP_MS, Session_Tick, NULL);
+	if (!G_SessionTimer) printf("[xadmin][warn] session maintenance timer was not registered\n");
 }
 static bool Session_Init(void)
 {

@@ -7,7 +7,7 @@ static char G_SearchTestMarker[65];
 static void Search_TestState(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
     (void)server; (void)req; (void)session;
-    XS_ReloadId id = xsReqMethodID(req) == XHTTP_METHOD_POST ? xsReloadHostSubmit((XS_HostInfo*)host) : 0;
+    XS_ReloadId id = xsReqMethodID(req) == XHTTP_METHOD_POST ? xsReloadHostSubmit(host) : 0;
     HttpReplyFormat(resp,200,HTTP_CT_JSON,"{\"marker\":\"%s\",\"reload_id\":%llu}",G_SearchTestMarker,(unsigned long long)id);
 }
 

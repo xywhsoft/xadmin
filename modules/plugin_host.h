@@ -2804,7 +2804,7 @@ static bool PluginHost_Reload(const char* sXid)
 
 /* 宿主公共段填充：路径取自 v3 实际布局；xs 无 exe 路径 API，按部署约定
  * AppPath/xs.exe 派生。派生串本代持有不释放（与静态路径同生命周期）。 */
-static void PluginHost_ContextInit(XS_HostInfo* host)
+static void PluginHost_ContextInit(const XS_HostInfo* host)
 {
 	memset(&G_PluginHostContextTemplate, 0, sizeof(G_PluginHostContextTemplate));
 	G_PluginHostContextTemplate.size = (uint32_t)sizeof(XAdminHostContext);

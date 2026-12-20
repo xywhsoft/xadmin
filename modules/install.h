@@ -8,7 +8,7 @@ static bool G_Install;     /* install.lock 存在 */
 static bool G_InstallMode; /* 向导接管中（未安装） */
 static bool G_InstallBusy; /* 安装事务执行中（防并发重复提交） */
 
-static bool XAdmin_BusinessStart(XS_HostInfo* host); /* main.c 后段定义 */
+static bool XAdmin_BusinessStart(const XS_HostInfo* host); /* main.c 后段定义 */
 
 /* The previous installer could leave an empty SQLite file before reading
  * the seed. Only that recognizable empty file is eligible for replacement. */
@@ -206,7 +206,7 @@ static void Install_RequestWizard(const XS_HostInfo* host, XAdminRequest* req)
 	}
 	/* A restart can resume business initialization from the published database. */
 	G_InstallMode = false;
-	if (!XAdmin_BusinessStart((XS_HostInfo*)host)) {
+	if (!XAdmin_BusinessStart(host)) {
 		G_InstallBusy = false;
 		xrtValueRelease(form);
 		Install_ReplyJSON(req, 503, false, "database installed; business initialization failed");

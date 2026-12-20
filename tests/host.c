@@ -60,7 +60,7 @@ static void ProbeAdminSession(XS_ServerObject s, XS_HostObject h, XS_RequestObje
 static void ProbeReload(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	XS_ReloadId id; (void)s; (void)req; (void)session;
-	id = xsReloadHostSubmit((XS_HostInfo*)h);
+	id = xsReloadHostSubmit(h);
 	xsHttpReplyFormat(resp, id ? 202 : 500, HTTP_CT_JSON, "{\"id\":%llu}", (unsigned long long)id);
 }
 static void ProbeEcho(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
