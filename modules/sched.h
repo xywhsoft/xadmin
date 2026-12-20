@@ -1659,6 +1659,7 @@ void Sched_Init(void)
 	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_due ON sched_task(enabled, isDelete, nextRunAt)", NULL, NULL, NULL);
 	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_pending ON sched_task(pendingRun, enabled, isDelete, nextRunAt) WHERE pendingRun=1", NULL, NULL, NULL);
 	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_run_log_task ON sched_run_log(taskId, id)", NULL, NULL, NULL);
+	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_run_log_time ON sched_run_log(startTime, status)", NULL, NULL, NULL);
 	{
 		sqlite3_stmt* columns = NULL; bool found = false, revision = false;
 		if (sqlite3_prepare_v3(G_DB, "PRAGMA table_info(sched_task)", -1, 0, &columns, NULL) == SQLITE_OK)
@@ -1673,7 +1674,9 @@ void Sched_Init(void)
 		sqlite3_exec(G_DB, "CREATE UNIQUE INDEX IF NOT EXISTS idx_sched_task_system ON sched_task(systemKey) WHERE systemKey IS NOT NULL", NULL, NULL, NULL);
 		if (sqlite3_exec(G_DB,
 			"BEGIN IMMEDIATE;"
-			"UPDATE sched_run_log SET status='interrupted',message='Service stopped before task completion' WHERE status='running';"
+			/* Find unfinished runs in the covering index before touching their output. */
+			"UPDATE sched_run_log SET status='interrupted',message='Service stopped before task completion' "
+			"WHERE id IN (SELECT id FROM sched_run_log WHERE status='running');"
 			"UPDATE sched_task SET isRunning=0,runningCount=0,pendingRun=0,lastStatus='interrupted',"
 			"nextRunAt=CASE WHEN enabled=1 AND nextRunAt<=0 AND misfirePolicy='run_once' THEN 1 ELSE nextRunAt END,"
 			"enabled=CASE WHEN scheduleType='once' AND nextRunAt<=0 AND misfirePolicy<>'run_once' THEN 0 ELSE enabled END "
