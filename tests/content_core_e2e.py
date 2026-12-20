@@ -73,6 +73,13 @@ def main():
             call('GET', api + f'/detail?id={draft}', success=False)
             rows = call('GET', api + '/list?sortBy=id&sortDir=asc&limit=1&page=2')
             assert rows['count'] == 2 and [row['id'] for row in rows['data']] == [second]
+            empty = call('GET', api + '/list?sortBy=createTime&limit=2&page=2')
+            assert empty['count'] == 2 and empty['page'] == 2 and empty['pageSize'] == 2 and not empty['data']
+            empty = call('GET', admin_api + '/list?limit=1&page=9223372036854775807')
+            assert empty['count'] == 3 and not empty['data']
+            assert request(port, 'GET', api + '/list?limit=2&page=9223372036854775807')[0] == 400
+            empty = call('GET', api + '/list?cursor=start&count=1&status=77')
+            assert not empty['data'] and empty['count'] == 0 and not empty['hasMore'] and not empty['nextCursor']
             cursor = call('GET', api + '/list?sortBy=id&sortDir=asc&limit=1&cursor=start')
             assert 'count' not in cursor and cursor['hasMore'] and cursor['data'][0]['id'] == first
             end = call('GET', api + '/list?sortBy=id&sortDir=asc&limit=1&count=1&cursor=' + cursor['nextCursor'])

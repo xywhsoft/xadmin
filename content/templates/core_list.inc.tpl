@@ -88,18 +88,26 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 	/* Keep the count cursor on its result while the rows are selected, so both
 	 * statements see the same SQLite snapshot. */
 	bool ok = items && bound && (!count || (Content_BindList(count, status, draft, search, req, publicOnly, category) &&
-		sqlite3_step(count) == SQLITE_ROW)) && Content_BindList(rows, status, draft, search, req, publicOnly, category) &&
-		sqlite3_bind_int64(rows, 4, limit + cursorMode) == SQLITE_OK;
+		sqlite3_step(count) == SQLITE_ROW));
+	int64 total = ok && count ? sqlite3_column_int64(count, 0) : 0;
+	int64 offset = cursorMode ? 0 : (page - 1) * limit;
+	/* LIMIT 0 bypasses the row scan and sorter for an empty or out-of-range page. */
+	int64 take = count && offset >= total ? 0 : limit + cursorMode;
+	ok = ok && Content_BindList(rows, status, draft, search, req, publicOnly, category) &&
+		sqlite3_bind_int64(rows, 4, take) == SQLITE_OK;
 	if (ok && after)
 		ok = sqlite3_bind_int64(rows, CONTENT_CURSOR_FIRST_PARAMETER, cursorKey) == SQLITE_OK &&
 			(byId || sqlite3_bind_int64(rows, CONTENT_CURSOR_SECOND_PARAMETER, cursorId) == SQLITE_OK);
-	if (ok && !cursorMode) ok = sqlite3_bind_int64(rows, 5, (page - 1) * limit) == SQLITE_OK;
+	if (ok && !cursorMode) ok = sqlite3_bind_int64(rows, 5, offset) == SQLITE_OK;
 	int rc = SQLITE_ERROR;
 	bool more = false;
+	int64 seen = 0;
 	while (ok && (rc = sqlite3_step(rows)) == SQLITE_ROW) {
-		if (cursorMode && ValueCount(items) == (size_t)limit) { more = true; break; }
-		cursorId = sqlite3_column_int64(rows, 0);
-		cursorKey = sqlite3_column_int64(rows, 5);
+		if (cursorMode && ++seen >= limit) {
+			if (seen > limit) { more = true; break; }
+			cursorId = sqlite3_column_int64(rows, 0);
+			if (!byId) cursorKey = sqlite3_column_int64(rows, 5);
+		}
 		xvalue* item = Content_ReadItem(rows, publicOnly ? CONTENT_PROJECT_LIST : CONTENT_PROJECT_ADMIN);
 		ok = item && ValueArrayOwn(items, item);
 	}
@@ -110,7 +118,7 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 		else if (more) snprintf(next, sizeof(next), "xrt:%lld:%lld", (long long)cursorKey, (long long)cursorId);
 		result = Core_Result(NULL);
 		if (result) {
-			ok = (!count || ValueSetInt(result, "count", sqlite3_column_int64(count, 0))) &&
+			ok = (!count || ValueSetInt(result, "count", total)) &&
 				(cursorMode ? ValueSetText(result, "nextCursor", next) && ValueSetBool(result, "hasMore", more) : ValueSetInt(result, "page", page)) &&
 				ValueSetInt(result, "pageSize", limit) && ValueSetBool(result, "scanLimitReached", false) &&
 				(category <= 0 || ValueSetInt(result, "categoryId", category)) &&
