@@ -8,12 +8,12 @@ import shutil
 import sqlite3
 import subprocess
 import time
-from smoke import ROOT, USER, PASSWORD, client_hash, fixture, request
+from smoke import DEFAULT_EXECUTABLE, ROOT, USER, PASSWORD, client_hash, fixture, request
 
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument('--exe',type=Path,default=ROOT/'xs.exe')
+    p.add_argument('--exe',type=Path,default=DEFAULT_EXECUTABLE)
     p.add_argument('--port',type=int,default=19185)
     args=p.parse_args();target=fixture(args.port)
     shutil.copytree(ROOT/'tests/plugins/billing-sdk',target/'plugin/billing-sdk')

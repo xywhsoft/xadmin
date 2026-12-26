@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
-from smoke import ROOT, USER, PASSWORD, client_hash, fixture, request
+from smoke import DEFAULT_EXECUTABLE, ROOT, USER, PASSWORD, client_hash, fixture, request
 
 
 def main():
@@ -32,7 +32,7 @@ def main():
 
     def launch():
         with log.open('ab') as output:
-            return subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
+            return subprocess.Popen([str(DEFAULT_EXECUTABLE), str(target / 'xs.json')], cwd=ROOT,
                 stdout=output, stderr=subprocess.STDOUT,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
 
