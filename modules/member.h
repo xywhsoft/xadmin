@@ -68,9 +68,9 @@ void Member_Init()
 		"UPDATE member SET isDelete = 1, updateTime = ? WHERE id = ?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_del, NULL);
 	
-	// member 表 - 检查用户名是否已存在
+	/* 显式匹配 member_account_key 的部分索引条件。软删除的账号仍然占名。 */
 	sqlite3_prepare_v3(db,
-		"SELECT COUNT(*) FROM member WHERE lower(username) = lower(?)",
+		"SELECT 1 FROM member WHERE username IS NOT NULL AND lower(username)=?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_chk, NULL);
 	
 	// member 表 - 修改用户密码
@@ -187,7 +187,15 @@ void Member_Init()
 		-1, SQL_PREPARE_DEFAULT, &stmt_cache_mgroup, NULL);
 }
 
-
+/* 在请求锁内使用 XA_AccountKey 的结果，返回 ROW、DONE 或数据库错误。 */
+static int Member_CheckAccountKey(const char* key)
+{
+	if (!stmt_member_chk) return SQLITE_ERROR;
+	int rc = sqlite3_bind_text(stmt_member_chk, 1, key, -1, SQLITE_STATIC);
+	if (rc == SQLITE_OK) rc = sqlite3_step(stmt_member_chk);
+	DB_ResetStatement(stmt_member_chk);
+	return rc;
+}
 
 // 卸载前台用户模块
 void Member_Unit()

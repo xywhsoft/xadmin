@@ -136,6 +136,11 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
                 assert access(session, table == 'member') == 200, 'failed deletion revoked a session'
         call('DELETE', path + '?id=' + str(row_id))
         assert query(f'SELECT isDelete FROM "{table}" WHERE id=?', (row_id,)) == [(1,)]
+        if table == 'member':
+            reserved = {'username': fields['username'].upper(), 'password': password}
+            _, duplicate = call('POST', path, reserved, success=False)
+            assert duplicate['message'] == '用户名已存在！', duplicate
+            api('POST', '/api/v1/register', reserved, code=409)
         for session in sessions:
             assert access(session, table == 'member') == revoked_status(table == 'member'), 'deleted account session still accepted'
         call('DELETE', path + '?id=2147483647', success=False)
@@ -357,7 +362,7 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
             assert result.get('data') is None
         assert snapshot('member') == before
     member_id = api('POST', '/api/v1/register', registration)['data']['id']
-    member_cookie = login(username, member=True)
+    member_cookie = login(username.upper(), member=True)
     before = snapshot('member')
     with fail('member'):
         api('PUT', '/api/v1/profile', {'nickname': 'write_api_after'}, member_cookie, code=500)

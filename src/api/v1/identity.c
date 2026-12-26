@@ -40,8 +40,7 @@ static void XA_RegisterAPI(XAdminRequest* req,xvalue* body)
     int interval=atoi(Option_GetGlobalText("registerIntervalSecond","60"));
     if(interval<0)interval=60;
     if(interval>0&&Register_WaitSeconds(req->remote,interval)>0){XA_Reply(req,429,"registration is too frequent",NULL,NULL);return;}
-    s=XA_SQL("SELECT id FROM member WHERE lower(username)=?");XA_BindText(s,1,key);
-    int rc=s?sqlite3_step(s):SQLITE_ERROR;sqlite3_finalize(s);
+    int rc=Member_CheckAccountKey(key);
     if(rc==SQLITE_ROW){XA_Reply(req,409,"account name is reserved",NULL,NULL);return;}
     if(rc!=SQLITE_DONE){XA_Reply(req,500,"registration unavailable",NULL,NULL);return;}
     xrtMutexUnlock(G_RequestLock);bool hashed=XA_PasswordHash(password,record);xrtMutexLock(G_RequestLock);

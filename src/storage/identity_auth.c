@@ -57,7 +57,7 @@ static bool XA_AccountByID(int64 id,XAAccount* a)
 static bool XA_AccountByIdentifier(const XAIdentifier* identifier,XAAccount* a)
 {
     const char* sql=identifier->kind==XA_IDENTIFIER_ACCOUNT?
-        "SELECT id,username,salt,pwd,groupId,authLevel,balance,nickname,status FROM member WHERE lower(username)=? AND isDelete=0":
+        "SELECT id,username,salt,pwd,groupId,authLevel,balance,nickname,status FROM member WHERE username IS NOT NULL AND lower(username)=? AND isDelete=0":
         identifier->kind==XA_IDENTIFIER_PHONE?
         "SELECT id,username,salt,pwd,groupId,authLevel,balance,nickname,status FROM member WHERE phone_key=? AND phone_verified_at>0 AND isDelete=0":
         "SELECT id,username,salt,pwd,groupId,authLevel,balance,nickname,status FROM member WHERE email_key=? AND email_verified_at>0 AND isDelete=0";

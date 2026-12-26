@@ -174,7 +174,6 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
-		str username = ValueText(tblForm, "username");
 		str password = ValueText(tblForm, "password");
 		xstrview account = {0}; char accountKey[65];
 		if (!xrtValueGetString(ValueGet(tblForm,"username"), &account) || !XA_AccountKey(account.Data, account.Size, accountKey)) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"账号格式无效，须含字母，3至64个ASCII字母、数字、点、下划线或连字符\"}",0); xrtValueRelease(tblForm); return; }
@@ -183,20 +182,17 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		int64 groupId = ValueInt(tblForm, "groupId");
 		int64 authLevel = ValueInt(tblForm, "authLevel");
 		int64 status = ValueInt(tblForm, "status");
-		if ( !username || strlen(username) == 0 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"用户名不能为空！\"}", 0); xrtValueRelease(tblForm); return; }
+		const char* username = account.Data;
 		if ( !password || strlen(password) == 0 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"密码不能为空！\"}", 0); xrtValueRelease(tblForm); return; }
 		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( strlen(username) > 64 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"用户名最多64个字符！\"}", 0); xrtValueRelease(tblForm); return; }
 		if ( strlen(password) > 128 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"密码最多128个字符！\"}", 0); xrtValueRelease(tblForm); return; }
 		if ( nickname && strlen(nickname) > 64 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"昵称最多64个字符！\"}", 0); xrtValueRelease(tblForm); return; }
 		if ( groupId < 1 ) groupId = 1;
 		if ( status != 0 && status != 1 ) status = 1;
 		
-		sqlite3_bind_text(stmt_member_chk, 1, username, -1, NULL);
-		int iCount = 0;
-		if ( sqlite3_step(stmt_member_chk) == SQLITE_ROW ) iCount = sqlite3_column_int(stmt_member_chk, 0);
-		sqlite3_reset(stmt_member_chk);
-		if ( iCount > 0 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"用户名已存在！\"}", 0); xrtValueRelease(tblForm); return; }
+		int rc = Member_CheckAccountKey(accountKey);
+		if (rc == SQLITE_ROW) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"用户名已存在！\"}", 0); xrtValueRelease(tblForm); return; }
+		if (ReplyIfWriteFailed(objResp, rc == SQLITE_DONE)) { xrtValueRelease(tblForm); return; }
 		
 		if (!XA_PasswordPolicy(password)) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"密码须为8至128字节\"}",0); xrtValueRelease(tblForm); return; }
 		char record[257]={0}; xrtMutexUnlock(G_RequestLock); bool hashed=XA_PasswordHash(password,record); xrtMutexLock(G_RequestLock);
