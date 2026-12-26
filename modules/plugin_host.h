@@ -1168,12 +1168,17 @@ int XAdmin_RegisterDynamicRoute(XAdminPluginHandle plugin_handle, const XAdminDy
 	}
 	Plugin_SetDynamicRoute(&routes[slot], inst, decl);
 	xpattern* matcher = NULL;
-	if (!RouteHTTP_BuildDynamic(routes, count, &matcher)) {
+	bool ok = RouteHTTP_BuildDynamic(routes, count, &matcher);
+	if (ok && adding) {
+		const char* key = decl->path ? decl->path : decl->pattern;
+		ok = DB_BeginWrite() && DB_EndWrite(Plugin_LedgerAdd(inst, "route", key, decl->pattern, "auto_unload"));
+	}
+	if (!ok) {
+		xrtPatternRelease(matcher);
 		if (adding) Plugin_FreeDynamicRoute(&routes[slot]);
 		return -1;
 	}
 	RouteHTTP_InstallDynamic(routes, count, matcher);
-	if (adding) Plugin_LedgerAdd(inst, "route", decl->path ? decl->path : decl->pattern, decl->pattern, "auto_unload");
 	if (token) *token = (XAdminRouteToken)(uintptr_t)&G_DynamicRoutes[slot];
 	return 0;
 }
@@ -1250,16 +1255,21 @@ int XAdmin_CommitDynamicRouteGroup(XAdminDynamicRoutePlan plan)
 	if (!plan || plan->revision != G_DynamicRevision || !plan->owner->started ||
 		plan->owner->generation != plan->generation) return -1;
 	PluginInstance* inst = plan->owner;
-	for (size_t i = 0; i < G_DynamicCount; i++) {
+	/* 旧路径和新匹配器分别由当前路由表和 plan 持有，台账提交后再移交。 */
+	if (!DB_BeginWrite()) return -1;
+	bool ok = true;
+	for (size_t i = 0; ok && i < G_DynamicCount; i++) {
 		const RouteInfo* route = &G_DynamicRoutes[i];
-		if (!Plugin_RouteInGroup(route, inst, plan->group)) continue;
-		Plugin_LedgerRemove(inst->xid, inst->generation, "route", route->Path);
-		Plugin_FreeDynamicRoute(route);
+		if (Plugin_RouteInGroup(route, inst, plan->group))
+			ok = Plugin_LedgerRemove(inst->xid, inst->generation, "route", route->Path);
 	}
+	for (size_t i = plan->kept; ok && i < plan->count; i++)
+		ok = Plugin_LedgerAdd(inst, "route", plan->keys[i - plan->kept], plan->routes[i].Path, "auto_unload");
+	if (!DB_EndWrite(ok)) return -1;
+	for (size_t i = 0; i < G_DynamicCount; i++)
+		if (Plugin_RouteInGroup(&G_DynamicRoutes[i], inst, plan->group)) Plugin_FreeDynamicRoute(&G_DynamicRoutes[i]);
 	RouteHTTP_InstallDynamic(plan->routes, plan->count, plan->matcher);
 	plan->matcher = NULL;
-	for (size_t i = plan->kept; i < plan->count; i++)
-		Plugin_LedgerAdd(inst, "route", plan->keys[i - plan->kept], G_DynamicRoutes[i].Path, "auto_unload");
 	plan->count = plan->kept;
 	return 0;
 }

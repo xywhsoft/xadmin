@@ -150,6 +150,7 @@ def main():
 
         for event in ("INSERT ON uris WHEN NEW.uri='/api/plugin/hello-sdk/ping'",
                       "INSERT ON plugin_resource WHEN NEW.resource_type='member_uri_auth'",
+                      "INSERT ON plugin_resource WHEN NEW.resource_ref='/api/plugin/hello-sdk/dyn/{name}'",
                       f"INSERT ON uris WHEN NEW.uri='{fallback}'",
                       f"INSERT ON plugin_resource WHEN NEW.resource_type='route' AND NEW.resource_ref='{fallback}'",
                       "INSERT ON menu", "INSERT ON plugin_resource WHEN NEW.resource_type='menu'"):
@@ -158,6 +159,7 @@ def main():
             sql('DROP TRIGGER skip_resource')
             assert not sql('SELECT id FROM menu WHERE plugin_xid=?', (xid,)), event
             assert not sql("SELECT id FROM uris WHERE plugin_xid=? AND isPersistent=1", (xid,)), event
+            assert request(port, 'GET', '/api/plugin/hello-sdk/dyn/item')[0] == 404
             assert request(port, 'GET', fallback, cookie=cookie)[0] == 404
             if fallback in event:
                 assert not sql('SELECT 1 FROM uris WHERE uri=?', (fallback,)), event

@@ -49,9 +49,9 @@ def main():
                 else:
                     assert status == 200 and raw == body.encode(), (path, status, raw)
 
-            def change(op):
+            def change(op, ok=True):
                 status, _, raw = request(port, 'GET', f'/admin/api/plugin/{xid}/change?op={op}', cookie=cookie)
-                assert status == 200 and json.loads(raw)['result'], (op, status, raw)
+                assert status == 200 and json.loads(raw)['result'] is ok, (op, status, raw)
 
             build(xid)
             admin('/admin/plugin/enable', {'name': xid})
@@ -63,6 +63,22 @@ def main():
                 hit('new/a')
                 hit('leak/a')
                 hit('keep/a', 'stable')
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+                def ledger():
+                    return db.execute("SELECT id,status FROM plugin_resource WHERE xid=? AND resource_type='route' "
+                                      "ORDER BY id", (xid,)).fetchall()
+
+                original = ledger()
+                for event in ("UPDATE ON plugin_resource WHEN OLD.resource_ref='/group-test/old/{item}'",
+                              "INSERT ON plugin_resource WHEN NEW.resource_ref='/group-test/exact/{item}'"):
+                    db.execute(f"CREATE TRIGGER reject_swap BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
+                    change('swap-and-reject-stale', ok=False)
+                    db.execute('DROP TRIGGER reject_swap')
+                    assert ledger() == original
+                    hit('old/a', 'old')
+                    hit('exact/dynamic', 'old')
+                    hit('new/a')
+                    hit('keep/a', 'stable')
             change('swap-and-reject-stale')
             hit('old/a')
             hit('new/a', 'new')
