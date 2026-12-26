@@ -1,4 +1,11 @@
-
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>防火墙规则</title>
+  <link href="/layui/css/layui.css" rel="stylesheet">
+</head>
+<body>
   <div class="layui-card">
     <div class="layui-card-body">
       <div class="layui-form-item" style="margin-bottom: 15px;">
@@ -38,11 +45,13 @@
     </div>
   </div>
 
+<script src="/layui/layui.js"></script>
 <script>
-layui.use(['layer', 'form'], function(){
+layui.use(['layer', 'form', 'util'], function(){
   var layer = layui.layer;
   var form = layui.form;
-
+  var escapeText = layui.util.escape;
+  var csrfToken = '';
   var rulesData = [];
   var liveStatsMap = {};
 
@@ -51,6 +60,7 @@ layui.use(['layer', 'form'], function(){
       .then(response => response.json())
       .then(result => {
         if ( result.result && result.rules ) {
+          csrfToken = result.csrf_token;
           rulesData = result.rules;
           liveStatsMap = {};
           if ( result.liveStats && result.liveStats.length ) {
@@ -60,6 +70,7 @@ layui.use(['layer', 'form'], function(){
             }
           }
           renderTable();
+          if (!result.liveStatsAvailable) layer.msg('暂时无法获取实时统计', {icon: 2});
         } else {
           layer.msg(result.message || '数据加载失败', {icon: 2});
         }
@@ -103,11 +114,11 @@ layui.use(['layer', 'form'], function(){
 
         html += '<tr>';
         html += '<td>' + rule.id + '</td>';
-        html += '<td><span class="layui-badge ' + protocolClass + '">' + rule.protocol + '</span></td>';
-        html += '<td>' + (rule.port || '-') + '</td>';
-        html += '<td>' + (rule.source_ip || '任意') + '</td>';
-        html += '<td><span class="layui-badge ' + actionClass + '">' + rule.action + '</span></td>';
-        html += '<td>' + (rule.comment || '-') + '</td>';
+        html += '<td><span class="layui-badge ' + protocolClass + '">' + escapeText(rule.protocol) + '</span></td>';
+        html += '<td>' + escapeText(rule.port || '-') + '</td>';
+        html += '<td>' + escapeText(rule.source_ip || '任意') + '</td>';
+        html += '<td><span class="layui-badge ' + actionClass + '">' + escapeText(rule.action) + '</span></td>';
+        html += '<td>' + escapeText(rule.comment || '-') + '</td>';
         html += '<td>' + (live.packets || '0') + '</td>';
         html += '<td>' + (live.bytes || '0') + '</td>';
         html += '<td>' + statusHtml + '</td>';
@@ -120,6 +131,27 @@ layui.use(['layer', 'form'], function(){
     }
 
     tbody.innerHTML = html;
+  }
+
+  async function writeRule(action, data, message, dialog) {
+    if (!csrfToken) return layer.msg('请先刷新规则列表', {icon: 2});
+    var loading = layer.load(2);
+    try {
+      var response = await fetch('/admin/api/plugin/firewall/' + action, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
+        body: JSON.stringify(data)
+      });
+      var result = await response.json();
+      if (!result.result) return layer.msg(result.message || '操作失败', {icon: 2});
+      if (dialog != null) layer.close(dialog);
+      layer.msg(message, {icon: 1});
+      fetchRules();
+    } catch (error) {
+      layer.msg('请求失败', {icon: 2});
+    } finally {
+      layer.close(loading);
+    }
   }
 
   function addRule() {
@@ -182,30 +214,7 @@ layui.use(['layer', 'form'], function(){
         form.render();
 
         form.on('submit(addRuleSubmit)', function(data) {
-          var loading = layer.load(2);
-
-          fetch('/admin/api/plugin/firewall/add', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(data.field)
-          })
-          .then(response => response.json())
-          .then(result => {
-            layer.close(loading);
-            if ( result.result ) {
-              layer.msg('添加成功', {icon: 1});
-              layer.close(index);
-              fetchRules();
-            } else {
-              layer.msg(result.message || '添加失败', {icon: 2});
-            }
-          })
-          .catch(error => {
-            layer.close(loading);
-            console.error('Error:', error);
-            layer.msg('请求失败', {icon: 2});
-          });
-
+          writeRule('add', data.field, '添加成功', index);
           return false;
         });
       }
@@ -217,55 +226,12 @@ layui.use(['layer', 'form'], function(){
       icon: 3,
       title: '删除确认'
     }, function(index) {
-      var loading = layer.load(2);
-
-      fetch('/admin/api/plugin/firewall/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: id })
-      })
-      .then(response => response.json())
-      .then(result => {
-        layer.close(loading);
-        if ( result.result ) {
-          layer.msg('删除成功', {icon: 1});
-          layer.close(index);
-          fetchRules();
-        } else {
-          layer.msg(result.message || '删除失败', {icon: 2});
-        }
-      })
-      .catch(error => {
-        layer.close(loading);
-        console.error('Error:', error);
-        layer.msg('请求失败', {icon: 2});
-      });
+      writeRule('delete', {id: id}, '删除成功', index);
     });
   };
 
   window.toggleRule = function(id, enabled) {
-    var loading = layer.load(2);
-
-    fetch('/admin/api/plugin/firewall/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: id, enabled: enabled })
-    })
-    .then(response => response.json())
-    .then(result => {
-      layer.close(loading);
-      if ( result.result ) {
-        layer.msg(result.message, {icon: 1});
-        fetchRules();
-      } else {
-        layer.msg(result.message || '操作失败', {icon: 2});
-      }
-    })
-    .catch(error => {
-      layer.close(loading);
-      console.error('Error:', error);
-      layer.msg('请求失败', {icon: 2});
-    });
+    writeRule('toggle', {id: id, enabled: enabled}, enabled ? '已启用' : '已禁用');
   };
 
   document.getElementById('btnAddRule').addEventListener('click', addRule);
@@ -274,3 +240,5 @@ layui.use(['layer', 'form'], function(){
   fetchRules();
 });
 </script>
+</body>
+</html>

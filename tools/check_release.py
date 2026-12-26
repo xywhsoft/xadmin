@@ -34,6 +34,7 @@ RELEASE_TESTS = {
     'plugin_dynamic_group_e2e.py': (),
     'plugin_host_generation_e2e.py': (),
     'perfmon_lifecycle_e2e.py': (),
+    'firewall_e2e.py': (),
     'standalone_page_e2e.py': (),
     'shared_404_e2e.py': (),
     'content_core_e2e.py': (),

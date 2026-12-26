@@ -25,7 +25,7 @@ static void FW_SendJson(XS_ResponseObject resp, xvalue* data)
 {
 	size_t size = 0;
 	char* json = xrtJsonStringify(data, false, &size);
-	if (json) xsHttpReplyAuto(resp, 200, "Content-Type: application/json\r\n", json, size);
+	if (json) xsHttpReplyAuto(resp, 200, "Content-Type: application/json\r\nCache-Control: no-store\r\n", json, size);
 	xrtFree(json);
 	xrtValueRelease(data);
 }
@@ -95,505 +95,363 @@ static void FW_Unavailable(XS_ServerObject server, XS_HostObject host, XS_Reques
 #else
 #define FW_API(name) FW_Req_Api##name
 
-static void FW_SendOk(XS_ResponseObject resp, const char* message)
+/* Fixed programs and arguments. Only validated rule fields enter the filter batch. */
+static bool FW_Run(const char* program, const char* const* args, size_t count, xstrview input, xprocessresult* result)
 {
-	FW_SendJson(resp, FW_CreateResult(true, message));
+	xprocessconfig config;
+	xprocessrunoptions options;
+	xrtProcessConfigInit(&config);
+	config.Program = program;
+	config.Args = args;
+	config.ArgCount = count;
+	xrtProcessRunOptionsInit(&options);
+	options.Timeout = 5000;
+	options.Input = (xbytesview){(cbytes)input.Data, input.Size};
+	bool ok = xrtProcessRun(&config, &options, result) && xrtProcessResultSuccess(result) &&
+		result->InputWritten == input.Size && !result->StdoutTruncated;
+	if (!ok) printf("[firewall] %s failed (wait=%d, exit=%d, %lld ms)\n",
+		program, result->Wait, result->Status.Code, (long long)result->Duration);
+	return ok;
 }
 
-static xvalue* FW_ParseJsonBody(XS_RequestObject req)
+static bool FW_Number(const char** p, unsigned limit, unsigned* value)
 {
-	xvalue* body = XP_Body(req, 33562624);
-	if (xrtValueType(body) == XVALUE_OBJECT) return body;
-	xrtValueRelease(body);
-	return NULL;
-}
-
-static bool FW_SendAssetHtml(XS_ResponseObject resp, const char* file)
-{
-	size_t size = 0;
-	char* path = xrtPathJoin(G_FWRootPath, file);
-	bytes html = path ? xrtFileReadAll(path, &size) : NULL;
-	xrtFree(path);
-	if (!html) return false;
-	xsHttpReplyAuto(resp, 200, "Content-Type: text/html; charset=utf-8\r\n", html, size);
-	xrtFree(html);
+	const char* text = *p;
+	unsigned n = 0;
+	if (*text < '0' || *text > '9') return false;
+	if (*text == '0' && text[1] >= '0' && text[1] <= '9') return false;
+	do {
+		n = n * 10 + (*text++ - '0');
+		if (n > limit) return false;
+	} while (*text >= '0' && *text <= '9');
+	*p = text;
+	*value = n;
 	return true;
 }
 
-static char* FW_ReadQuery(XS_RequestObject req, const char* name)
+/* Use the same validation for submitted and previously stored rows. */
+static bool FW_Valid(const char* protocol, const char* port, const char* source, const char* action)
 {
-	char buf[256] = {0};
-	xsReqQueryValue(req, name, buf, sizeof(buf));
-	return buf[0] ? xrtStrDup(buf) : NULL;
-}
-
-static str FW_ExecCmd(const char* cmd)
-{
-	FILE* fp = popen(cmd, "r");
-	str sResult;
-	size_t iTotal = 0;
-	char sBuf[1024];
-
-	if ( !fp ) return NULL;
-
-	sResult = (str)xrtMalloc(65536);
-	if ( !sResult ) {
-		pclose(fp);
-		return NULL;
+	unsigned lo, hi;
+	if (!protocol || !action || !port || !source ||
+		(strcmp(action, "ACCEPT") && strcmp(action, "DROP") && strcmp(action, "REJECT"))) return false;
+	if (strcmp(protocol, "tcp") && strcmp(protocol, "udp")) {
+		if (*port || (strcmp(protocol, "icmp") && strcmp(protocol, "all"))) return false;
+	} else if (*port) {
+		if (!FW_Number(&port, 65535, &lo) || !lo) return false;
+		if (*port == ':') {
+			port++;
+			if (!FW_Number(&port, 65535, &hi) || hi < lo) return false;
+		}
+		if (*port) return false;
 	}
-
-	while ( fgets(sBuf, sizeof(sBuf), fp) ) {
-		size_t iLen = strlen(sBuf);
-		if ( iTotal + iLen < 65535 ) {
-			memcpy(sResult + iTotal, sBuf, iLen);
-			iTotal += iLen;
+	if (*source) {
+		for (int i = 0; i < 4; i++) {
+			if (i && *source++ != '.') return false;
+			if (!FW_Number(&source, 255, &lo)) return false;
+		}
+		if (*source == '/') {
+			source++;
+			if (!FW_Number(&source, 32, &lo)) return false;
 		}
 	}
-	sResult[iTotal] = '\0';
-	pclose(fp);
-	return sResult;
+	return !*source;
 }
 
-static int FW_ApplyRule(int iId, const char* sProtocol, const char* sPort, const char* sSourceIp, const char* sAction)
+static bool FW_Desired(sqlite3* db, int64_t only, xstrbuf* rules)
 {
-	char sCmd[2048];
-	char sPortSpec[128] = "";
-	char sSourceSpec[256] = "";
-	char sProtoSpec[32] = "";
-
-	if ( strcmp(sProtocol, "all") != 0 ) {
-		snprintf(sProtoSpec, sizeof(sProtoSpec), "-p %s", sProtocol);
+	sqlite3_stmt* stmt = XP_SQL(db, "SELECT id,protocol,coalesce(port,''),coalesce(source_ip,''),action "
+		"FROM firewall_rules WHERE enabled=1 AND id BETWEEN ?1 AND ?2 ORDER BY id");
+	if (!stmt) return false;
+	sqlite3_bind_int64(stmt, 1, only ? only : INT64_MIN);
+	sqlite3_bind_int64(stmt, 2, only ? only : INT64_MAX);
+	int rc;
+	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		int64 id = sqlite3_column_int64(stmt, 0);
+		const char* proto = (const char*)sqlite3_column_text(stmt, 1);
+		const char* port = (const char*)sqlite3_column_text(stmt, 2);
+		const char* ip = (const char*)sqlite3_column_text(stmt, 3);
+		const char* action = (const char*)sqlite3_column_text(stmt, 4);
+		if (id <= 0 || !FW_Valid(proto, port, ip, action) ||
+			sqlite3_column_bytes(stmt, 1) != strlen(proto) || sqlite3_column_bytes(stmt, 2) != strlen(port) ||
+			sqlite3_column_bytes(stmt, 3) != strlen(ip) || sqlite3_column_bytes(stmt, 4) != strlen(action)) break;
+		bool all = !strcmp(proto, "all");
+		if (!xrtStrBufAppendFormat(rules, "-A INPUT%s%s%s%s%s%s -m comment --comment xadmin_fw_%lld -j %s\n",
+			all ? "" : " -p ", all ? "" : proto, *ip ? " -s " : "", ip, *port ? " --dport " : "", port,
+			(long long)id, action)) break;
 	}
-	if ( sPort[0] && strcmp(sProtocol, "icmp") != 0 ) {
-		snprintf(sPortSpec, sizeof(sPortSpec), "--dport %s", sPort);
-	}
-	if ( sSourceIp[0] ) {
-		snprintf(sSourceSpec, sizeof(sSourceSpec), "-s %s", sSourceIp);
-	}
-
-	snprintf(sCmd, sizeof(sCmd),
-		"iptables -A INPUT %s %s %s -j %s -m comment --comment \"xadmin_fw_%d\"",
-		sProtoSpec, sSourceSpec, sPortSpec, sAction, iId);
-
-	return system(sCmd) == 0 ? 0 : -1;
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_DONE;
 }
 
-static int FW_ClearRules()
+/* iptables-save -c emits [packets:bytes] followed by one rule per line.
+ * Only exact numeric ownership comments in INPUT belong to this plugin. */
+static int64_t FW_Owner(const char* rule)
 {
-	str sOutput = FW_ExecCmd("iptables -L INPUT --line-numbers -n | grep 'xadmin_fw_' | awk '{print $1}' | tac");
-	if ( sOutput ) {
-		char* pLine = strtok((char*)sOutput, "\n");
-		while ( pLine ) {
-			int iLineNum = atoi(pLine);
-			if ( iLineNum > 0 ) {
-				char sCmd[256];
-				snprintf(sCmd, sizeof(sCmd), "iptables -D INPUT %d", iLineNum);
-				system(sCmd);
-			}
-			pLine = strtok(NULL, "\n");
+	const char* marker = " -m comment --comment ";
+	const char* p = strstr(rule, marker);
+	if (!p || memchr(rule, '"', p - rule)) return 0;
+	p += strlen(marker);
+	bool quoted = *p == '"';
+	if (quoted) p++;
+	if (strncmp(p, "xadmin_fw_", 10)) return 0;
+	p += 10;
+	size_t n = strspn(p, "0123456789");
+	char id[21];
+	if (!n || n >= sizeof(id) || *p == '0') return 0;
+	memcpy(id, p, n);
+	id[n] = 0;
+	p += n;
+	if (quoted && *p++ != '"') return 0;
+	int64_t value;
+	return (!*p || *p == ' ') && XP_Positive(id, &value) ? value : 0;
+}
+
+static void FW_StatField(xvalue* row, const char* rule, const char* flag, const char* key, const char* fallback)
+{
+	const char* text = strstr(rule, flag);
+	if (text) text += strlen(flag);
+	else text = fallback;
+	ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text, strcspn(text, " "))));
+}
+
+static bool FW_Snapshot(int64_t only, xstrbuf* rules, xstrbuf* undo, xvalue* stats)
+{
+	const char* args[] = {"-c", "-t", "filter"};
+	xprocessresult output = {0};
+	bool ok = FW_Run("iptables-save", args, 3, (xstrview){0}, &output);
+	bool filter = false, complete = false;
+	unsigned position = 0;
+	size_t pos = 0;
+	while (ok && pos < output.StdoutSize) {
+		char* line = (char*)output.Stdout + pos;
+		char* end = memchr(line, '\n', output.StdoutSize - pos);
+		if (!end || memchr(line, 0, end - line)) { ok = false; break; }
+		pos += (size_t)(end - line) + 1;
+		*end = 0;
+		if (!strcmp(line, "*filter")) { filter = true; continue; }
+		if (filter && !strcmp(line, "COMMIT")) { complete = true; break; }
+		if (!filter || !*line || *line == ':' || *line == '#') continue;
+		if (*line != '[') { ok = false; break; }
+		char* colon = strchr(line, ':');
+		char* close = strchr(line, ']');
+		if (!colon || !close || colon <= line+1 || close <= colon+1 ||
+			line+1+strspn(line+1, "0123456789") != colon || colon+1+strspn(colon+1, "0123456789") != close ||
+			strncmp(close + 1, " -A ", 4)) { ok = false; break; }
+		if (strncmp(close + 1, " -A INPUT ", 10)) continue;
+		position++;
+		char* rule = close + 2;
+		int64_t id = FW_Owner(rule);
+		if (!id || (only && only != id)) continue;
+		/* Restore the original position even when external rules are interleaved. */
+		if (rules) ok = xrtStrBufAppendFormat(rules, "%s\n", rule) &&
+			xrtStrBufAppendFormat(undo, "-I INPUT %u %s\n", position, rule + sizeof("-A INPUT ") - 1);
+		if (stats) {
+			*colon = *close = 0;
+			xvalue* row = ValueObject();
+			ValueSetInt(row, "id", id);
+			ValueSetText(row, "packets", line + 1);
+			ValueSetText(row, "bytes", colon + 1);
+			FW_StatField(row, rule, " -p ", "protocol", "all");
+			FW_StatField(row, rule, " -s ", "source_ip", "");
+			FW_StatField(row, rule, " --dport ", "port", "");
+			FW_StatField(row, rule, " -j ", "action", "");
+			ok = ValueArrayOwn(stats, row);
 		}
-		xrtFree(sOutput);
 	}
-	return 0;
+	xrtProcessResultUnit(&output);
+	return ok && complete;
 }
 
-static int FW_ApplyAllRules()
+/* One filter commit, independent of the number of rows. Delete by saved rule
+ * specification, never by the position of an unrelated or concurrently moved rule. */
+static bool FW_Replace(const xstrbuf* before, const xstrbuf* after)
 {
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
+	xstrbuf batch = {0};
+	bool ok = xrtStrBufAppend(&batch, XRT_STR_LITERAL("*filter\n"));
+	size_t offset = batch.Size;
+	if (ok && before->Size) ok = xrtStrBufAppend(&batch, xrtStrBufView(before));
+	for (size_t i = offset; ok && i < batch.Size; i++)
+		if (i == offset || batch.Data[i-1] == '\n') batch.Data[i+1] = 'D';
+	const char* args[] = {"--noflush", "--wait", "3"};
+	xprocessresult result = {0};
+	ok = ok && (!after->Size || xrtStrBufAppend(&batch, xrtStrBufView(after))) &&
+		xrtStrBufAppend(&batch, XRT_STR_LITERAL("COMMIT\n")) &&
+		FW_Run("iptables-restore", args, 3, xrtStrBufView(&batch), &result);
+	xrtProcessResultUnit(&result);
+	xrtStrBufFree(&batch);
+	return ok;
+}
 
-	FW_ClearRules();
+static bool FW_Persist(void)
+{
+	xprocessresult out = {0};
+	bool ok = FW_Run("iptables-save", NULL, 0, (xstrview){0}, &out);
+	xstrview text = xrtStrViewN((const char*)out.Stdout, out.StdoutSize);
+	size_t filter = ok ? xrtStrFind(text, XRT_STR_LITERAL("*filter\n"), 0) : XRT_NPOS;
+	ok = filter != XRT_NPOS && (!filter || text.Data[filter-1] == '\n') &&
+		xrtStrFind(text, XRT_STR_LITERAL("\nCOMMIT\n"), filter) != XRT_NPOS &&
+		!memchr(out.Stdout, 0, out.StdoutSize) &&
+		xrtFileWriteAtomic("/etc/iptables/rules.v4", (xbytesview){out.Stdout, out.StdoutSize});
+	xrtProcessResultUnit(&out);
+	return ok;
+}
 
-	if ( !FW_OpenDb(&pDb) ) return -1;
+static bool FW_Flag(const xvalue* form, int* enabled)
+{
+	bool value;
+	xvalue* field = ValueGet(form, "enabled");
+	if (xrtValueGetBool(field, &value)) { *enabled = value; return true; }
+	int64_t n;
+	if (XP_Int(form, "enabled", 0, 1, &n)) { *enabled = (int)n; return true; }
+	const char* text = XP_Text(form, "enabled", 1);
+	if (!text || (strcmp(text, "0") && strcmp(text, "1"))) return false;
+	*enabled = *text == '1';
+	return true;
+}
 
-	if ( sqlite3_prepare_v2(pDb, "SELECT id, protocol, port, source_ip, action FROM firewall_rules WHERE enabled = 1;", -1, &stmt, NULL) == SQLITE_OK ) {
-		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			int iId = sqlite3_column_int(stmt, 0);
-			const char* sProtocol = (const char*)sqlite3_column_text(stmt, 1);
-			const char* sPort = (const char*)sqlite3_column_text(stmt, 2);
-			const char* sSourceIp = (const char*)sqlite3_column_text(stmt, 3);
-			const char* sAction = (const char*)sqlite3_column_text(stmt, 4);
+static bool FW_Insert(sqlite3* db, sqlite3_stmt* stmt, const xvalue* row, bool single)
+{
+	const char* protocol = XP_Text(row, "protocol", 4);
+	const char* port = ValueHas(row, "port") ? XP_Text(row, "port", 11) : "";
+	const char* source = ValueHas(row, "source_ip") ? XP_Text(row, "source_ip", 18) : "";
+	const char* action = XP_Text(row, "action", 6);
+	const char* comment = ValueHas(row, "comment") ? XP_Text(row, "comment", SIZE_MAX) : "";
+	int enabled = single;
+	if (!comment || !FW_Valid(protocol, port, source, action) ||
+		(!single && ValueHas(row, "enabled") && !FW_Flag(row, &enabled))) return false;
+	const char* fields[] = {protocol, port, source, action, comment};
+	for (int i = 0; i < 5; i++)
+		if (sqlite3_bind_text(stmt, i+1, fields[i], -1, SQLITE_STATIC) != SQLITE_OK) return false;
+	return sqlite3_bind_int(stmt, 6, enabled) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE &&
+		sqlite3_changes(db) == 1 && sqlite3_reset(stmt) == SQLITE_OK;
+}
 
-			if ( sProtocol && sAction ) {
-				FW_ApplyRule(iId, sProtocol, sPort ? sPort : "", sSourceIp ? sSourceIp : "", sAction);
-			}
-		}
+static bool FW_Edit(sqlite3* db, const char* action, const xvalue* form, int64_t* only)
+{
+	bool single = !strcmp(action, "add");
+	if (single || !strcmp(action, "save")) {
+		xvalue* rules = ValueGet(form, "rules");
+		if (!single && (xrtValueType(rules) != XVALUE_ARRAY ||
+			sqlite3_exec(db, "DELETE FROM firewall_rules", NULL, NULL, NULL) != SQLITE_OK)) return false;
+		sqlite3_stmt* stmt = XP_SQL(db, "INSERT INTO firewall_rules(protocol,port,source_ip,action,comment,enabled) "
+			"VALUES(?,?,?,?,?,?)");
+		bool ok = stmt != NULL;
+		size_t count = single ? 1 : ValueCount(rules);
+		for (size_t i = 0; ok && i < count; i++)
+			ok = FW_Insert(db, stmt, single ? form : xrtValueArrayGet(rules, i), single);
 		sqlite3_finalize(stmt);
-	}
-
-	FW_CloseDb(pDb);
-
-	system("iptables-save > /etc/iptables/rules.v4 2>/dev/null || true");
-	return 0;
-}
-
-static int FW_DeleteIptablesRule(int iRuleId)
-{
-	char sSearch[64];
-	char sCmd[256];
-	str sOutput;
-
-	snprintf(sSearch, sizeof(sSearch), "xadmin_fw_%d", iRuleId);
-	sOutput = FW_ExecCmd("iptables -L INPUT --line-numbers -n | grep 'xadmin_fw_' | awk '{print $1, $0}'");
-
-	if ( sOutput ) {
-		char* pLine = strtok((char*)sOutput, "\n");
-		while ( pLine ) {
-			if ( strstr(pLine, sSearch) ) {
-				int iLineNum;
-				sscanf(pLine, "%d", &iLineNum);
-				snprintf(sCmd, sizeof(sCmd), "iptables -D INPUT %d", iLineNum);
-				system(sCmd);
-				break;
-			}
-			pLine = strtok(NULL, "\n");
-		}
-		xrtFree(sOutput);
-	}
-
-	system("iptables-save > /etc/iptables/rules.v4 2>/dev/null || true");
-	return 0;
-}
-
-static xvalue FW_GetIptablesStats()
-{
-	xvalue arrRules = xvoCreateArray();
-	str sOutput = FW_ExecCmd("iptables -L INPUT -n -v --line-numbers");
-
-	if ( sOutput ) {
-		char* pLine = strtok((char*)sOutput, "\n");
-		int iLineCount = 0;
-		while ( pLine && iLineCount < 2 ) {
-			pLine = strtok(NULL, "\n");
-			iLineCount++;
-		}
-
-		while ( pLine ) {
-			if ( strstr(pLine, "xadmin_fw_") ) {
-				char sNum[16], sPkts[32], sBytes[32], sTarget[32], sProt[16], sOpt[16];
-				char sIn[16], sOut[16], sSource[64], sDest[64];
-				char sExtra[512] = "";
-
-				int n = sscanf(pLine, "%s %s %s %s %s %s %s %s %s %s %[^\n]",
-					sNum, sPkts, sBytes, sTarget, sProt, sOpt, sIn, sOut, sSource, sDest, sExtra);
-
-				if ( n >= 10 ) {
-					char* pComment = strstr(pLine, "xadmin_fw_");
-					int iRuleId = 0;
-					char sPort[64] = "";
-
-					if ( pComment ) {
-						iRuleId = atoi(pComment + 10);
-					}
-
-					{
-						char* pDpt = strstr(sExtra, "dpt:");
-						if ( pDpt ) {
-							sscanf(pDpt + 4, "%s", sPort);
-						}
-					}
-
-					{
-						xvalue tblRow = xvoCreateTable();
-						xvoTableSetInt(tblRow, "id", 2, iRuleId);
-						xvoTableSetText(tblRow, "protocol", 8, (str)sProt, 0, FALSE);
-						xvoTableSetText(tblRow, "port", 4, (str)sPort, 0, FALSE);
-						xvoTableSetText(tblRow, "source_ip", 9, (str)(strcmp(sSource, "0.0.0.0/0") == 0 ? "" : sSource), 0, FALSE);
-						xvoTableSetText(tblRow, "action", 6, (str)sTarget, 0, FALSE);
-						xvoTableSetText(tblRow, "packets", 7, (str)sPkts, 0, FALSE);
-						xvoTableSetText(tblRow, "bytes", 5, (str)sBytes, 0, FALSE);
-						xvoArrayAppendValue(arrRules, tblRow, TRUE);
-					}
-				}
-			}
-			pLine = strtok(NULL, "\n");
-		}
-		xrtFree(sOutput);
-	}
-
-	return arrRules;
-}
-
-void FW_Req_ViewPage(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
-{
-	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
-	if ( !FW_SendAssetHtml(objResp, "page/firewall.html") ) {
-		xsHttpReplyAuto(objResp, 500, "Content-Type: text/plain\r\n", "page not found", 0);
-	}
-}
-
-void FW_Req_ApiList(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
-{
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	xvalue arrDbRules = xvoCreateArray();
-	xvalue arrLiveStats = NULL;
-	xvalue tblRet;
-
-	(void)objServer; (void)objHost; (void)objSession;
-
-	if ( !(xsReqMethodID(objReq) == XHTTPD_METHOD_GET) ) {
-		xsHttpReplyAuto(objResp, 405, "Content-Type: text/plain\r\n", "method not allowed", 0);
-		return;
-	}
-
-	if ( !FW_OpenDb(&pDb) ) {
-		FW_SendError(objResp, "database error");
-		return;
-	}
-
-	if ( sqlite3_prepare_v2(pDb, "SELECT id, protocol, port, source_ip, action, comment, enabled FROM firewall_rules ORDER BY id;", -1, &stmt, NULL) == SQLITE_OK ) {
-		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			xvalue tblRow = xvoCreateTable();
-			xvoTableSetInt(tblRow, "id", 2, sqlite3_column_int64(stmt, 0));
-			xvoTableSetText(tblRow, "protocol", 8, (str)sqlite3_column_text(stmt, 1), 0, FALSE);
-			xvoTableSetText(tblRow, "port", 4, (str)sqlite3_column_text(stmt, 2), 0, FALSE);
-			xvoTableSetText(tblRow, "source_ip", 9, (str)sqlite3_column_text(stmt, 3), 0, FALSE);
-			xvoTableSetText(tblRow, "action", 6, (str)sqlite3_column_text(stmt, 4), 0, FALSE);
-			xvoTableSetText(tblRow, "comment", 7, (str)sqlite3_column_text(stmt, 5), 0, FALSE);
-			xvoTableSetInt(tblRow, "enabled", 7, sqlite3_column_int(stmt, 6));
-			xvoArrayAppendValue(arrDbRules, tblRow, TRUE);
-		}
-		sqlite3_finalize(stmt);
-	}
-
-	FW_CloseDb(pDb);
-
-	arrLiveStats = FW_GetIptablesStats();
-
-	tblRet = FW_CreateResult(TRUE, "success");
-	xvoTableSetInt(tblRet, "code", 4, 0);
-	xvoTableSetValue(tblRet, "rules", 5, arrDbRules, TRUE);
-	xvoTableSetValue(tblRet, "liveStats", 9, arrLiveStats, TRUE);
-	FW_SendJson(objResp, tblRet);
-}
-
-void FW_Req_ApiAdd(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
-{
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	xvalue tblForm;
-	str sProtocol, sPort, sSourceIp, sAction, sComment;
-
-	(void)objServer; (void)objHost; (void)objSession;
-
-	if ( !(xsReqMethodID(objReq) == XHTTPD_METHOD_POST) ) {
-		xsHttpReplyAuto(objResp, 405, "Content-Type: text/plain\r\n", "method not allowed", 0);
-		return;
-	}
-
-	tblForm = FW_ParseJsonBody(objReq);
-	if ( tblForm == NULL ) {
-		FW_SendError(objResp, "invalid request body");
-		return;
-	}
-
-	sProtocol = xvoTableGetText(tblForm, "protocol", 8);
-	sPort = xvoTableGetText(tblForm, "port", 4);
-	sSourceIp = xvoTableGetText(tblForm, "source_ip", 9);
-	sAction = xvoTableGetText(tblForm, "action", 6);
-	sComment = xvoTableGetText(tblForm, "comment", 7);
-
-	if ( !sProtocol || !sProtocol[0] || !sAction || !sAction[0] ) {
-		xvoUnref(tblForm);
-		FW_SendError(objResp, "protocol and action are required");
-		return;
-	}
-
-	if ( !FW_OpenDb(&pDb) ) {
-		xvoUnref(tblForm);
-		FW_SendError(objResp, "database error");
-		return;
-	}
-
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO firewall_rules (protocol, port, source_ip, action, comment, enabled) VALUES (?, ?, ?, ?, ?, 1);", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, (char*)sProtocol, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 2, sPort ? (char*)sPort : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 3, sSourceIp ? (char*)sSourceIp : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 4, (char*)sAction, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 5, sComment ? (char*)sComment : "", -1, SQLITE_TRANSIENT);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	}
-
-	{
-		int64 iNewId = sqlite3_last_insert_rowid(pDb);
-		FW_CloseDb(pDb);
-
-		FW_ApplyRule((int)iNewId, (char*)sProtocol, sPort ? (char*)sPort : "", sSourceIp ? (char*)sSourceIp : "", (char*)sAction);
-		system("iptables-save > /etc/iptables/rules.v4 2>/dev/null || true");
-	}
-
-	xvoUnref(tblForm);
-	FW_SendOk(objResp, "rule added");
-}
-
-void FW_Req_ApiDelete(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
-{
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	xvalue tblForm;
-	str sIdStr;
-	int64 iId;
-
-	(void)objServer; (void)objHost; (void)objSession;
-
-	if ( !(xsReqMethodID(objReq) == XHTTPD_METHOD_POST) ) {
-		xsHttpReplyAuto(objResp, 405, "Content-Type: text/plain\r\n", "method not allowed", 0);
-		return;
-	}
-
-	tblForm = FW_ParseJsonBody(objReq);
-	if ( tblForm == NULL ) {
-		sIdStr = FW_ReadQuery(objReq, "id");
-	} else {
-		sIdStr = xvoTableGetText(tblForm, "id", 2);
-	}
-
-	if ( !sIdStr || !sIdStr[0] ) {
-		if ( tblForm ) xvoUnref(tblForm);
-		FW_SendError(objResp, "id is required");
-		return;
-	}
-
-	iId = xrtStrToI64((char*)sIdStr);
-	if ( iId <= 0 ) {
-		if ( tblForm ) xvoUnref(tblForm);
-		FW_SendError(objResp, "invalid id");
-		return;
-	}
-
-	FW_DeleteIptablesRule((int)iId);
-
-	if ( FW_OpenDb(&pDb) ) {
-		if ( sqlite3_prepare_v2(pDb, "DELETE FROM firewall_rules WHERE id = ?;", -1, &stmt, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int64(stmt, 1, iId);
-			sqlite3_step(stmt);
+		if (ok && single) *only = sqlite3_last_insert_rowid(db);
+		if (ok && !single) {
+			stmt = XP_SQL(db, "SELECT count(*) FROM firewall_rules");
+			ok = stmt && sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int64(stmt, 0) == (int64)count;
 			sqlite3_finalize(stmt);
 		}
-		FW_CloseDb(pDb);
+		return ok;
 	}
-
-	if ( tblForm ) xvoUnref(tblForm);
-	FW_SendOk(objResp, "rule deleted");
+	int64_t id;
+	if (!XP_Int(form, "id", 1, INT64_MAX, &id) && !XP_Positive(XP_Text(form, "id", 19), &id)) return false;
+	bool remove = !strcmp(action, "delete");
+	int enabled = 0;
+	if (!remove && (strcmp(action, "toggle") || !FW_Flag(form, &enabled))) return false;
+	sqlite3_stmt* stmt = XP_SQL(db, remove ? "DELETE FROM firewall_rules WHERE id=?1" :
+		"UPDATE firewall_rules SET enabled=?2 WHERE id=?1");
+	if (!stmt) return false;
+	sqlite3_bind_int64(stmt, 1, id);
+	if (remove) *only = id;
+	else sqlite3_bind_int(stmt, 2, enabled);
+	return XP_Done(stmt) && sqlite3_changes(db) == 1;
 }
 
-void FW_Req_ApiToggle(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
+/* A private write transaction serializes edits through the final publish.
+ * Startup and toggles preserve database order. Add/delete keep other counters. */
+static const char* FW_Apply(const char* action, const xvalue* form)
 {
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	xvalue tblForm;
-	str sIdStr, sEnabledStr;
-	int64 iId;
-	int iEnabled;
-
-	(void)objServer; (void)objHost; (void)objSession;
-
-	if ( !(xsReqMethodID(objReq) == XHTTPD_METHOD_POST) ) {
-		xsHttpReplyAuto(objResp, 405, "Content-Type: text/plain\r\n", "method not allowed", 0);
-		return;
+	sqlite3* db = NULL;
+	xstrbuf before = {0}, after = {0}, undo = {0};
+	int64_t only = 0;
+	const char* error = "database unavailable";
+	if (!FW_OpenDb(&db) || sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) goto done;
+	error = "invalid rule or database write failed";
+	if ((action && !FW_Edit(db, action, form, &only)) || !FW_Desired(db, only, &after)) goto done;
+	error = "could not read live firewall rules";
+	if (!FW_Snapshot(only, &before, &undo, NULL)) goto done;
+	bool changed = before.Size || after.Size;
+	error = "could not apply firewall rules";
+	if (changed && !FW_Replace(&before, &after)) goto done;
+	bool persisted = !changed || FW_Persist();
+	if (persisted && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) error = NULL;
+	else {
+		error = "could not persist firewall rules";
+		if (changed && (!FW_Replace(&after, &undo) || (persisted && !FW_Persist())))
+			error = "firewall rollback failed; check live and saved rules";
 	}
-
-	tblForm = FW_ParseJsonBody(objReq);
-	if ( tblForm == NULL ) {
-		FW_SendError(objResp, "invalid request body");
-		return;
-	}
-
-	sIdStr = xvoTableGetText(tblForm, "id", 2);
-	sEnabledStr = xvoTableGetText(tblForm, "enabled", 7);
-
-	if ( !sIdStr || !sIdStr[0] ) {
-		xvoUnref(tblForm);
-		FW_SendError(objResp, "id is required");
-		return;
-	}
-
-	iId = xrtStrToI64((char*)sIdStr);
-	iEnabled = sEnabledStr ? atoi((char*)sEnabledStr) : 0;
-
-	if ( FW_OpenDb(&pDb) ) {
-		if ( sqlite3_prepare_v2(pDb, "UPDATE firewall_rules SET enabled = ? WHERE id = ?;", -1, &stmt, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int(stmt, 1, iEnabled);
-			sqlite3_bind_int64(stmt, 2, iId);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
-		FW_CloseDb(pDb);
-	}
-
-	xvoUnref(tblForm);
-
-	FW_ApplyAllRules();
-
-	FW_SendOk(objResp, iEnabled ? "rule enabled" : "rule disabled");
+done:
+	if (db && !sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+	FW_CloseDb(db);
+	xrtStrBufFree(&before);
+	xrtStrBufFree(&after);
+	xrtStrBufFree(&undo);
+	return error;
 }
 
-void FW_Req_ApiSave(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
+static void FW_Req_ViewPage(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
-	sqlite3* pDb = NULL;
-	xvalue tblForm;
-	xvalue arrRules;
-	int iRuleCount;
-	int i;
+	(void)server; (void)host; (void)req; (void)session;
+	char* file = xrtPathJoin(G_FWRootPath, "page/firewall.html");
+	size_t size = 0;
+	bytes page = file ? xrtFileReadAll(file, &size) : NULL;
+	if (page) xsHttpReplyAuto(resp, 200, "Content-Type: text/html; charset=utf-8\r\n", page, size);
+	else xsHttpReplyAuto(resp, 500, "Content-Type: text/plain\r\n", "page not found", 0);
+	xrtFree(file);
+	xrtFree(page);
+}
 
-	(void)objServer; (void)objHost; (void)objSession;
-
-	if ( !(xsReqMethodID(objReq) == XHTTPD_METHOD_POST) ) {
-		xsHttpReplyAuto(objResp, 405, "Content-Type: text/plain\r\n", "method not allowed", 0);
+static void FW_Req_ApiList(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host;
+	if (xsReqMethodID(req) != XHTTP_METHOD_GET) {
+		xsHttpReplyAuto(resp, 405, "Content-Type: text/plain\r\n", "method not allowed", 0);
 		return;
 	}
+	const char* csrf = XAdmin_AdminCSRFToken(session);
+	if (!csrf) { FW_SendError(resp, "CSRF unavailable"); return; }
+	sqlite3* db = NULL;
+	xvalue* rows = FW_OpenDb(&db) ? XP_Rows(XP_SQL(db,
+		"SELECT id,protocol,port,source_ip,action,comment,enabled FROM firewall_rules ORDER BY id")) : NULL;
+	FW_CloseDb(db);
+	if (!rows) { FW_SendError(resp, "database error"); return; }
+	xvalue* stats = ValueArray();
+	bool available = FW_Snapshot(0, NULL, NULL, stats);
+	if (!available) { xrtValueRelease(stats); stats = ValueArray(); }
+	xvalue* result = FW_CreateResult(true, "success");
+	ValueSetInt(result, "code", 0);
+	ValueSetText(result, "csrf_token", csrf);
+	ValueSetOwn(result, "rules", rows);
+	ValueSetOwn(result, "liveStats", stats);
+	ValueSetBool(result, "liveStatsAvailable", available);
+	FW_SendJson(resp, result);
+}
 
-	tblForm = FW_ParseJsonBody(objReq);
-	if ( tblForm == NULL ) {
-		FW_SendError(objResp, "invalid request body");
+static void FW_Req_ApiWrite(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	(void)server; (void)host;
+	if (xsReqMethodID(req) != XHTTP_METHOD_POST) {
+		xsHttpReplyAuto(resp, 405, "Content-Type: text/plain\r\n", "method not allowed", 0);
 		return;
 	}
-
-	arrRules = xvoTableGetValue(tblForm, "rules", 5);
-	if ( arrRules == NULL || xvoType(arrRules) != XVO_DT_ARRAY ) {
-		xvoUnref(tblForm);
-		FW_SendError(objResp, "rules array is required");
-		return;
+	if (!XAdmin_CheckAdminCSRF(req, session)) { XP_Reply(resp, 403, "CSRF verification failed", NULL); return; }
+	const char* action = strrchr(XAdmin_ReqPath(req), '/') + 1;
+	xvalue* body = XP_Body(req, 33562624);
+	if (!XAdmin_ReqBodyLen(req) && !strcmp(action, "delete")) {
+		char id[21] = {0};
+		xsReqQueryValue(req, "id", id, sizeof(id));
+		body = ValueObject();
+		ValueSetText(body, "id", id);
 	}
-
-	iRuleCount = (int)xvoArrayLength(arrRules);
-
-	if ( FW_OpenDb(&pDb) ) {
-		sqlite3_exec(pDb, "DELETE FROM firewall_rules;", NULL, NULL, NULL);
-
-		for ( i = 0; i < iRuleCount; i++ ) {
-			xvalue tblRule = xvoArrayGetValue(arrRules, i);
-			if ( tblRule && xvoType(tblRule) == XVO_DT_TABLE ) {
-				str sProtocol = xvoTableGetText(tblRule, "protocol", 8);
-				str sPort = xvoTableGetText(tblRule, "port", 4);
-				str sSourceIp = xvoTableGetText(tblRule, "source_ip", 9);
-				str sAction = xvoTableGetText(tblRule, "action", 6);
-				str sComment = xvoTableGetText(tblRule, "comment", 7);
-				int64 iEnabled = xvoTableGetInt(tblRule, "enabled", 7);
-				sqlite3_stmt* stmt = NULL;
-
-				if ( sqlite3_prepare_v2(pDb, "INSERT INTO firewall_rules (protocol, port, source_ip, action, comment, enabled) VALUES (?, ?, ?, ?, ?, ?);", -1, &stmt, NULL) == SQLITE_OK ) {
-					sqlite3_bind_text(stmt, 1, sProtocol ? (char*)sProtocol : "tcp", -1, SQLITE_TRANSIENT);
-					sqlite3_bind_text(stmt, 2, sPort ? (char*)sPort : "", -1, SQLITE_TRANSIENT);
-					sqlite3_bind_text(stmt, 3, sSourceIp ? (char*)sSourceIp : "", -1, SQLITE_TRANSIENT);
-					sqlite3_bind_text(stmt, 4, sAction ? (char*)sAction : "ACCEPT", -1, SQLITE_TRANSIENT);
-					sqlite3_bind_text(stmt, 5, sComment ? (char*)sComment : "", -1, SQLITE_TRANSIENT);
-					sqlite3_bind_int(stmt, 6, iEnabled ? 1 : 0);
-					sqlite3_step(stmt);
-					sqlite3_finalize(stmt);
-				}
-			}
-		}
-
-		FW_CloseDb(pDb);
-	}
-
-	xvoUnref(tblForm);
-
-	FW_ApplyAllRules();
-
-	FW_SendOk(objResp, "rules saved and applied");
+	const char* error = xrtValueType(body) == XVALUE_OBJECT ? FW_Apply(action, body) : "invalid request body";
+	xrtValueRelease(body);
+	FW_SendJson(resp, FW_CreateResult(!error, error ? error : "rules saved and applied"));
 }
 
 #endif
@@ -612,9 +470,6 @@ int FW_OnStart(XAdminPluginHandle handle)
 	XAdminAuthDecl auth;
 
 	if (!FW_EnsureSchema()) return -1;
-#ifndef _WIN32
-	if (G_FWAutoApply) FW_ApplyAllRules();
-#endif
 	memset(&authGroup, 0, sizeof(authGroup));
 	authGroup.scope = XADMIN_AUTH_SCOPE_ADMIN;
 	authGroup.name = "Firewall";
@@ -633,13 +488,20 @@ int FW_OnStart(XAdminPluginHandle handle)
 	const XAdminRouteDecl routes[] = {
 		{"/admin/view/plugin/firewall", FW_Req_ViewPage, true, true, iAuthId},
 		{"/admin/api/plugin/firewall/list", FW_API(List), true, true, iAuthId},
-		{"/admin/api/plugin/firewall/add", FW_API(Add), true, true, iAuthId},
-		{"/admin/api/plugin/firewall/delete", FW_API(Delete), true, true, iAuthId},
-		{"/admin/api/plugin/firewall/toggle", FW_API(Toggle), true, true, iAuthId},
-		{"/admin/api/plugin/firewall/save", FW_API(Save), true, true, iAuthId}
+		{"/admin/api/plugin/firewall/add", FW_API(Write), true, true, iAuthId},
+		{"/admin/api/plugin/firewall/delete", FW_API(Write), true, true, iAuthId},
+		{"/admin/api/plugin/firewall/toggle", FW_API(Write), true, true, iAuthId},
+		{"/admin/api/plugin/firewall/save", FW_API(Write), true, true, iAuthId}
 	};
-	for (size_t i = 0; i < sizeof(routes)/sizeof(routes[0]); i++)
+	for (size_t i = 0; i < sizeof(routes)/sizeof(routes[0]); i++) {
+#ifndef _WIN32
+		if (routes[i].proc == FW_Req_ApiWrite) {
+			if (XAdmin_RegisterIsolatedWriteRoute(handle, &routes[i]) != 0) return -1;
+			continue;
+		}
+#endif
 		if (XAdmin_RegisterRoute(handle, &routes[i], NULL) != 0) return -1;
+	}
 	memset(&menu, 0, sizeof(menu));
 	menu.title = "Firewall";
 	menu.icon = "layui-icon layui-icon-auz";
@@ -650,7 +512,12 @@ int FW_OnStart(XAdminPluginHandle handle)
 	menu.visible = true;
 	menu.remark = "Firewall rule management";
 	if ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) return -1;
-
+#ifndef _WIN32
+	if (G_FWAutoApply) {
+		const char* error = FW_Apply(NULL, NULL);
+		if (error) { printf("[firewall] %s\n", error); return -1; }
+	}
+#endif
 	printf("[firewall] started\n");
 	return 0;
 }
