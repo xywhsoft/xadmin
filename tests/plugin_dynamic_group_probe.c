@@ -2,6 +2,7 @@
 #include "pack_http.h"
 
 static XAdminPluginHandle Owner;
+static XAdminRouteToken ExactToken, SingleToken;
 
 #define GROUP_HANDLER(name, label) \
 	static void name(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session) \
@@ -43,9 +44,11 @@ bool GroupTest_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	if (!strcmp(xid, "qa.group_contender"))
 		return Publish("fixed", StableRoutes, sizeof(StableRoutes) / sizeof(*StableRoutes));
 	const XAdminRouteDecl exact = {.path = "/group-test/exact/static", .proc = Exact};
-	return XAdmin_RegisterRoute(handle, &exact, NULL) == 0 &&
+	const XAdminDynamicRouteDecl single = {.pattern = "/group-test/single/{item}", .proc = Stable};
+	return XAdmin_RegisterRoute(handle, &exact, &ExactToken) == 0 &&
 		Publish("fixed", StableRoutes, sizeof(StableRoutes) / sizeof(*StableRoutes)) &&
-		Publish("editable", Original, sizeof(Original) / sizeof(*Original));
+		Publish("editable", Original, sizeof(Original) / sizeof(*Original)) &&
+		XAdmin_RegisterDynamicRoute(handle, &single, &SingleToken) == 0;
 }
 
 void GroupTest_Change(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
@@ -55,7 +58,16 @@ void GroupTest_Change(XS_ServerObject server, XS_HostObject host, XS_RequestObje
 	char op[32];
 	xsReqQueryValue(req, "op", op, sizeof(op));
 	bool ok = false;
-	if (!strcmp(op, "bad-pattern")) {
+	if (!strcmp(op, "drop-single")) {
+		ok = XAdmin_UnregisterRoute(SingleToken) == 0;
+	} else if (!strcmp(op, "drop-static")) {
+		ok = XAdmin_UnregisterRoute(ExactToken) == 0;
+	} else if (!strcmp(op, "restore")) {
+		const XAdminRouteDecl exact = {.path = "/group-test/exact/static", .proc = Exact};
+		const XAdminDynamicRouteDecl single = {.pattern = "/group-test/single/{item}", .proc = New};
+		ok = XAdmin_RegisterRoute(Owner, &exact, NULL) == 0 &&
+			XAdmin_RegisterDynamicRoute(Owner, &single, NULL) == 0;
+	} else if (!strcmp(op, "bad-pattern")) {
 		const XAdminDynamicRouteDecl invalid[] = {
 			{.pattern = "/group-test/leak/{item}", .proc = New},
 			{.pattern = "/group-test/invalid/{", .proc = New}

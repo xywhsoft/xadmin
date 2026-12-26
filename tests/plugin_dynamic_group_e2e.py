@@ -35,7 +35,7 @@ def main():
 
             def admin(path, body, *, ok=True):
                 status, _, raw = request(port, 'POST', path, body, cookie)
-                assert status == 200 and json.loads(raw)['result'] is ok, (path, status, raw)
+                assert status == 200 and json.loads(raw)['result'] is ok, (path, status, raw[:300])
 
             def build(name):
                 admin('/admin/content/save', {'xid': name, 'title': name,
@@ -45,9 +45,9 @@ def main():
             def hit(path, body=None):
                 status, _, raw = request(port, 'GET', '/group-test/' + path)
                 if body is None:
-                    assert status == 404, (path, status, raw)
+                    assert status == 404, (path, status, raw[:300])
                 else:
-                    assert status == 200 and raw == body.encode(), (path, status, raw)
+                    assert status == 200 and raw == body.encode(), (path, status, raw[:300])
 
             def change(op, ok=True):
                 status, _, raw = request(port, 'GET', f'/admin/api/plugin/{xid}/change?op={op}', cookie=cookie)
@@ -63,14 +63,14 @@ def main():
                 hit('new/a')
                 hit('leak/a')
                 hit('keep/a', 'stable')
-            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
-                def ledger():
-                    return db.execute("SELECT id,status FROM plugin_resource WHERE xid=? AND resource_type='route' "
-                                      "ORDER BY id", (xid,)).fetchall()
+            def ledger(db):
+                return db.execute("SELECT id,status FROM plugin_resource WHERE xid=? AND resource_type='route' "
+                                  "ORDER BY id", (xid,)).fetchall()
 
-                original = ledger()
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+                original = ledger(db)
                 change('private-failure')
-                assert ledger() == original
+                assert ledger(db) == original
                 hit('old/a', 'old')
                 hit('new/a')
                 for event in ("UPDATE ON plugin_resource WHEN OLD.resource_ref='/group-test/old/{item}'",
@@ -78,7 +78,7 @@ def main():
                     db.execute(f"CREATE TRIGGER reject_swap BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
                     change('swap-and-reject-stale', ok=False)
                     db.execute('DROP TRIGGER reject_swap')
-                    assert ledger() == original
+                    assert ledger(db) == original
                     hit('old/a', 'old')
                     hit('exact/dynamic', 'old')
                     hit('new/a')
@@ -100,6 +100,31 @@ def main():
             hit('priority/example')
             hit('keep/a', 'stable')
             hit('exact/static', 'exact')
+
+            # Replacing the preceding group moved the individually registered dynamic route.
+            hit('single/a', 'stable')
+            change('swap-and-reject-stale')
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+                original = ledger(db)
+                for timing, effect in [('BEFORE', 'IGNORE'), ('AFTER', "FAIL, 'denied'")]:
+                    db.execute(f"CREATE TRIGGER reject_remove {timing} UPDATE ON plugin_resource "
+                               f"WHEN OLD.resource_type='route' BEGIN SELECT RAISE({effect}); END")
+                    change('drop-single', ok=False)
+                    change('drop-static', ok=False)
+                    db.execute('DROP TRIGGER reject_remove')
+                    assert ledger(db) == original
+                    hit('single/a', 'stable')
+                    hit('exact/static', 'exact')
+            change('drop-single')
+            hit('single/a')
+            change('drop-static')
+            hit('exact/static', 'new')
+            change('restore')
+            change('drop-single', ok=False)
+            change('drop-static', ok=False)
+            hit('single/a', 'new')
+            hit('exact/static', 'exact')
+            hit('new/a', 'new')
 
             build('qa.group_contender')
             admin('/admin/plugin/enable', {'name': 'qa.group_contender'}, ok=False)

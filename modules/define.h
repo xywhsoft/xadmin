@@ -29,9 +29,10 @@ typedef struct RouteInfo {
 	bool bParallelRead;
 	bool bIsolatedWrite;
 	uint32 AuthID, AuthLevel;
+	int DynamicPriority;
 	void* PluginOwner; /* internal admission gate while a plugin joins channels */
 	const char* DynamicGroup;
-	int DynamicPriority;
+	uint64 Registration; /* plugin_resource.id，随动态路由一起换位 */
 } RouteInfo;
 static xmap* G_StaticRouteTableHTTP;
 static const xhttpmethod G_Methods[10] = {

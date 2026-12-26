@@ -78,7 +78,7 @@ typedef struct PluginInstance {
 	int activeIo; /* callbacks or gate waiters pinning this generation outside the request lock */
 	bool started;
 	bool stopping; /* unlocked channel join: reject concurrent restart/unload */
-	str routePaths[PLUGIN_ROUTES_MAX]; /* RouteInfo.Path 指针的所有权在实例 */
+	RouteInfo* routes[PLUGIN_ROUTES_MAX]; /* xmap 扩容保持值地址稳定，删除前取出 Path */
 	size_t routeCount;
 	PluginPeriodicTask periodic[PLUGIN_PERIODIC_TASKS_MAX];
 	size_t periodicCount;
@@ -827,13 +827,13 @@ static void Plugin_ConvertLegacyPaths(void)
 
 /* ==================== 台账 ==================== */
 
-static bool Plugin_LedgerAdd(PluginInstance* inst, const char* sType, const char* sKey, const char* sRef, const char* sPolicy)
+static sqlite3_int64 Plugin_LedgerAdd(PluginInstance* inst, const char* sType, const char* sKey, const char* sRef, const char* sPolicy)
 {
 	sqlite3_stmt* stmt = NULL;
 	if (sqlite3_prepare_v2(G_DB,
 		"INSERT INTO plugin_resource (instance_id, generation, owner_scope, resource_type, resource_key, resource_ref, destroy_policy, create_time, status, xid) "
 		"VALUES (NULL, ?, 'generation', ?, ?, ?, ?, ?, 'active', ?);", -1, &stmt, NULL) != SQLITE_OK)
-		return false;
+		return 0;
 	sqlite3_bind_int(stmt, 1, inst->generation);
 	Plugin_BindText(stmt, 2, sType);
 	Plugin_BindText(stmt, 3, sKey);
@@ -843,20 +843,22 @@ static bool Plugin_LedgerAdd(PluginInstance* inst, const char* sType, const char
 	Plugin_BindText(stmt, 7, inst->xid);
 	bool ok = DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
-	return ok;
+	return ok ? Plugin_LastRow() : 0;
 }
 
-static bool Plugin_LedgerRemove(const char* sXid, int iGeneration, const char* sType, const char* sRef)
+static bool Plugin_LedgerRemove(PluginInstance* inst, const char* type, const char* ref, sqlite3_int64 registration)
 {
+	/* 路由按登记主键注销。菜单和权限复用同一业务行时一并撤销该行的登记。 */
+	const char* sql = registration
+		? "UPDATE plugin_resource SET status='removed' WHERE xid=? AND generation=? AND resource_type=? AND id=? AND status='active'"
+		: "UPDATE plugin_resource SET status='removed' WHERE xid=? AND generation=? AND resource_type=? AND resource_ref=? AND status='active'";
 	sqlite3_stmt* stmt = NULL;
-	if (sqlite3_prepare_v2(G_DB,
-		"UPDATE plugin_resource SET status='removed' WHERE xid=? AND generation=? AND resource_type=? AND resource_ref=? AND status='active';",
-		-1, &stmt, NULL) != SQLITE_OK)
-		return false;
-	Plugin_BindText(stmt, 1, sXid);
-	sqlite3_bind_int(stmt, 2, iGeneration);
-	Plugin_BindText(stmt, 3, sType);
-	Plugin_BindText(stmt, 4, sRef);
+	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) != SQLITE_OK) return false;
+	Plugin_BindText(stmt, 1, inst->xid);
+	sqlite3_bind_int(stmt, 2, inst->generation);
+	Plugin_BindText(stmt, 3, type);
+	if (registration) sqlite3_bind_int64(stmt, 4, registration);
+	else Plugin_BindText(stmt, 4, ref);
 	bool ok = DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
 	return ok;
@@ -1024,20 +1026,20 @@ static bool Plugin_DefaultURI(PluginInstance* inst, RouteInfo* route)
 	return ok;
 }
 
-int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl* decl, XAdminRouteToken* token)
+static RouteInfo* Plugin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl* decl)
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
 	RouteInfo* route;
 	bool added = false;
 	if (!inst || !inst->started || !decl || !decl->path || decl->path[0] != '/' || !decl->proc)
-		return -1;
+		return NULL;
 	if (inst->routeCount == PLUGIN_ROUTES_MAX)
-		return -1;
+		return NULL;
 	route = xrtMapGetOrAdd(G_StaticRouteTableHTTP, KeyView(decl->path), &added);
-	if (!route) return -1;
+	if (!route) return NULL;
 	if (!added) {
 		printf("[plugin][warn] duplicate route %s from %s\n", decl->path, inst->xid);
-		return -1;
+		return NULL;
 	}
 	memset(route, 0, sizeof(*route));
 	route->Path = xrtStrDup(decl->path);
@@ -1047,59 +1049,61 @@ int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl
 	route->AuthLevel = (uint32)decl->auth_level;
 	route->bPluginNamedAuth = decl->need_auth && decl->auth_id > 1;
 	bool fallback = decl->need_auth && decl->auth_id <= 0;
-	if (!route->Path || !DB_BeginWrite() ||
-		!DB_EndWrite((!fallback || Plugin_DefaultURI(inst, route)) &&
-			Plugin_LedgerAdd(inst, "route", decl->path, decl->path, "auto_unload"))) {
+	bool ok = route->Path && DB_BeginWrite();
+	if (ok) {
+		if (!fallback || Plugin_DefaultURI(inst, route))
+			route->Registration = Plugin_LedgerAdd(inst, "route", decl->path, decl->path, "auto_unload");
+		ok = DB_EndWrite(route->Registration != 0);
+	}
+	if (!ok) {
 		xrtFree((void*)route->Path);
 		xrtMapRemove(G_StaticRouteTableHTTP, KeyView(decl->path));
-		return -1;
+		return NULL;
 	}
 	RouteSetMethods(route, XHTTP_METHOD_ANY, (XAdminRouteProc)decl->proc);
 	route->PluginOwner = inst;
-	inst->routePaths[inst->routeCount++] = (str)route->Path;
-	if (token) *token = (XAdminRouteToken)(uintptr_t)route;
+	inst->routes[inst->routeCount++] = route;
+	return route;
+}
+
+int XAdmin_RegisterRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl, XAdminRouteToken* token)
+{
+	RouteInfo* route = Plugin_RegisterRoute(handle, decl);
+	if (!route) return -1;
+	if (token) *token = route->Registration;
 	return 0;
 }
 
 int XAdmin_RegisterParallelReadRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl)
 {
-	XAdminRouteToken token = 0;
 	if (!decl || !decl->path || strncmp(decl->path, "/api/plugin/", sizeof("/api/plugin/") - 1) ||
-		decl->need_auth || decl->admin_only || XAdmin_RegisterRoute(handle, decl, &token) != 0) return -1;
-	((RouteInfo*)(uintptr_t)token)->bParallelRead = true;
+		decl->need_auth || decl->admin_only) return -1;
+	RouteInfo* route = Plugin_RegisterRoute(handle, decl);
+	if (!route) return -1;
+	route->bParallelRead = true;
 	return 0;
 }
 
 int XAdmin_RegisterIsolatedWriteRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl)
 {
-	XAdminRouteToken token = 0;
 	if (!decl || !decl->path || strncmp(decl->path, "/admin/api/plugin/", sizeof("/admin/api/plugin/") - 1) ||
-		!decl->need_auth || !decl->admin_only || XAdmin_RegisterRoute(handle, decl, &token) != 0) return -1;
-	((RouteInfo*)(uintptr_t)token)->bIsolatedWrite = true;
+		!decl->need_auth || !decl->admin_only) return -1;
+	RouteInfo* route = Plugin_RegisterRoute(handle, decl);
+	if (!route) return -1;
+	route->bIsolatedWrite = true;
 	return 0;
 }
 
-int XAdmin_UnregisterRoute(XAdminRouteToken token)
+static void Plugin_DropStaticRoute(RouteInfo* route)
 {
-	RouteInfo* route = (RouteInfo*)(uintptr_t)token;
-	size_t i, j;
-	if (!route || !route->Path) return -1;
-	for (i = 0; i < G_PluginCount; i++) {
-		PluginInstance* inst = &G_Plugins[i];
-		for (j = 0; j < inst->routeCount; j++) {
-			/* DictRemove 会释放映射条目，Path 必须先取到本地再使用。 */
-			if (inst->routePaths[j] == route->Path) {
-				const char* sPath = inst->routePaths[j];
-				xrtMapRemove(G_StaticRouteTableHTTP, KeyView(sPath));
-				Plugin_LedgerRemove(inst->xid, inst->generation, "route", sPath);
-				xrtFree((void*)sPath);
-				memmove(&inst->routePaths[j], &inst->routePaths[j + 1], (inst->routeCount - j - 1) * sizeof(str));
-				inst->routeCount--;
-				return 0;
-			}
-		}
-	}
-	return -1;
+	const char* path = route->Path;
+	xrtMapRemove(G_StaticRouteTableHTTP, KeyView(path));
+	xrtFree((void*)path);
+}
+
+static bool Plugin_RemoveRouteRow(const RouteInfo* route)
+{
+	return route->Registration && Plugin_LedgerRemove(route->PluginOwner, "route", NULL, route->Registration);
 }
 
 /* ---- 动态（pattern 参数）路由族 ABI：cms.article slug 伪静态等场景 ---- */
@@ -1171,7 +1175,11 @@ int XAdmin_RegisterDynamicRoute(XAdminPluginHandle plugin_handle, const XAdminDy
 	bool ok = RouteHTTP_BuildDynamic(routes, count, &matcher);
 	if (ok && adding) {
 		const char* key = decl->path ? decl->path : decl->pattern;
-		ok = DB_BeginWrite() && DB_EndWrite(Plugin_LedgerAdd(inst, "route", key, decl->pattern, "auto_unload"));
+		ok = DB_BeginWrite();
+		if (ok) {
+			routes[slot].Registration = Plugin_LedgerAdd(inst, "route", key, decl->pattern, "auto_unload");
+			ok = DB_EndWrite(routes[slot].Registration != 0);
+		}
 	}
 	if (!ok) {
 		xrtPatternRelease(matcher);
@@ -1179,8 +1187,43 @@ int XAdmin_RegisterDynamicRoute(XAdminPluginHandle plugin_handle, const XAdminDy
 		return -1;
 	}
 	RouteHTTP_InstallDynamic(routes, count, matcher);
-	if (token) *token = (XAdminRouteToken)(uintptr_t)&G_DynamicRoutes[slot];
+	if (token) *token = routes[slot].Registration;
 	return 0;
+}
+
+/* 令牌只用于匹配当前登记。动态路由可能因其他组替换而移动，不能保存槽地址。 */
+int XAdmin_UnregisterRoute(XAdminRouteToken token)
+{
+	if (!token) return -1;
+	for (size_t i = 0; i < G_PluginCount; i++) {
+		PluginInstance* inst = &G_Plugins[i];
+		for (size_t j = 0; j < inst->routeCount; j++) {
+			RouteInfo* route = inst->routes[j];
+			if (route->Registration != token) continue;
+			if (!DB_BeginWrite() || !DB_EndWrite(Plugin_RemoveRouteRow(route))) return -1;
+			Plugin_DropStaticRoute(route);
+			inst->routes[j] = inst->routes[--inst->routeCount];
+			return 0;
+		}
+	}
+	for (size_t i = 0; i < G_DynamicCount; i++) {
+		RouteInfo* route = &G_DynamicRoutes[i];
+		if (route->Registration != token || route->DynamicGroup) continue;
+		RouteInfo routes[ROUTE_DYNAMIC_MAX];
+		size_t count = G_DynamicCount - 1;
+		memcpy(routes, G_DynamicRoutes, i * sizeof(*routes));
+		memcpy(routes + i, route + 1, (count - i) * sizeof(*routes));
+		xpattern* matcher = NULL;
+		if (!RouteHTTP_BuildDynamic(routes, count, &matcher)) return -1;
+		if (!DB_BeginWrite() || !DB_EndWrite(Plugin_RemoveRouteRow(route))) {
+			xrtPatternRelease(matcher);
+			return -1;
+		}
+		Plugin_FreeDynamicRoute(route);
+		RouteHTTP_InstallDynamic(routes, count, matcher);
+		return 0;
+	}
+	return -1;
 }
 
 struct XAdminDynamicRoutePlan {
@@ -1261,10 +1304,13 @@ static int Plugin_CommitRouteGroup(XAdminDynamicRoutePlan plan, sqlite3* private
 	for (size_t i = 0; ok && i < G_DynamicCount; i++) {
 		const RouteInfo* route = &G_DynamicRoutes[i];
 		if (Plugin_RouteInGroup(route, inst, plan->group))
-			ok = Plugin_LedgerRemove(inst->xid, inst->generation, "route", route->Path);
+			ok = Plugin_RemoveRouteRow(route);
 	}
-	for (size_t i = plan->kept; ok && i < plan->count; i++)
-		ok = Plugin_LedgerAdd(inst, "route", plan->keys[i - plan->kept], plan->routes[i].Path, "auto_unload");
+	for (size_t i = plan->kept; ok && i < plan->count; i++) {
+		RouteInfo* route = &plan->routes[i];
+		route->Registration = Plugin_LedgerAdd(inst, "route", plan->keys[i - plan->kept], route->Path, "auto_unload");
+		ok = route->Registration != 0;
+	}
 	/* 先检查主库台账，私库提交失败时仍可撤回本次登记。 */
 	if (ok && privateDB) ok = sqlite3_exec(privateDB, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
 	if (!DB_EndWrite(ok)) return -1;
@@ -1311,9 +1357,8 @@ static int Plugin_CommitResource(PluginInstance* inst, int id, const char* type,
 {
 	char ref[24];
 	snprintf(ref, sizeof(ref), "%d", id);
-	bool ok = id > 0 && Plugin_LedgerAdd(inst, type, key, ref, policy);
-	sqlite3_int64 registration = ok && token ? Plugin_LastRow() : 0;
-	if (!DB_EndWrite(ok)) return 0;
+	sqlite3_int64 registration = id > 0 ? Plugin_LedgerAdd(inst, type, key, ref, policy) : 0;
+	if (!DB_EndWrite(registration > 0)) return 0;
 	if (token) *token = (uintptr_t)registration;
 	return id;
 }
@@ -1336,7 +1381,7 @@ static int Plugin_UnregisterResource(uintptr_t token, const char* typeA, const c
 		const char* ref = (const char*)sqlite3_column_text(stmt, 3);
 		ok = inst && inst->generation == sqlite3_column_int(stmt, 1) && type && ref &&
 			Plugin_RemoveOwnedRow(inst, type, ref) && sqlite3_changes(G_DB) == 1 &&
-			Plugin_LedgerRemove(inst->xid, inst->generation, type, ref);
+			Plugin_LedgerRemove(inst, type, ref, 0);
 	}
 	sqlite3_finalize(stmt);
 	if (!DB_EndWrite(ok)) return -1;
@@ -2445,10 +2490,7 @@ static bool Content_ApplyPluginRevision(PluginInstance* inst);
 
 static void Plugin_RemoveRoutes(PluginInstance* inst)
 {
-	for (size_t i = 0; i < inst->routeCount; i++) {
-		xrtMapRemove(G_StaticRouteTableHTTP, KeyView(inst->routePaths[i]));
-		xrtFree(inst->routePaths[i]);
-	}
+	for (size_t i = 0; i < inst->routeCount; i++) Plugin_DropStaticRoute(inst->routes[i]);
 	inst->routeCount = 0;
 	RouteInfo routes[ROUTE_DYNAMIC_MAX];
 	size_t count = 0;

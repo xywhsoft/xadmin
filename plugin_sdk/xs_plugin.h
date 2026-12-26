@@ -58,6 +58,7 @@ typedef struct XAdminChannelConfig {
 		size_t size, void* data);
 	void (*on_close)(XAdminChannel channel, uint16_t code, void* data);
 } XAdminChannelConfig;
+/* 单条路由的令牌仅在本次登记有效，重载后不得复用。组内路由通过组接口替换或清空。 */
 typedef uintptr_t XAdminRouteToken;
 typedef struct XAdminDynamicRoutePlan* XAdminDynamicRoutePlan;
 /* 菜单、权限分类、权限和 URI 令牌仅供当前插件代调用对应的注销接口。
