@@ -73,6 +73,21 @@ void Request_Tool_Reload_Template(XS_ServerObject objServer, XS_HostObject objHo
 	xrtValueRelease(tblRet);
 }
 
+/* 新宿主启动会清理未批准的镜像，不能与旧宿主的候选编译交叠。 */
+static bool ToolReloadReady(XS_RequestObject req, XS_ResponseObject resp, bool withCount)
+{
+	if (!ToolReloadActionAllowed(req)) {
+		LoadPage(resp, 404, HTTP_CT_HTML, "status/404.html");
+		return false;
+	}
+	for (size_t i = 0; i < G_PluginCount; i++) {
+		if (!G_Plugins[i].compiling) continue;
+		ToolReloadReplySubmit(resp, 0, NULL, "插件正在编译，请稍后重试", withCount);
+		return false;
+	}
+	return true;
+}
+
 void Request_Tool_Reload_Host(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	XS_ReloadId iId;
@@ -80,11 +95,7 @@ void Request_Tool_Reload_Host(XS_ServerObject objServer, XS_HostObject objHost, 
 	(void)objServer;
 	(void)objSession;
 
-	if ( !ToolReloadActionAllowed(objReq) ) {
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		return;
-	}
-
+	if (!ToolReloadReady(objReq, objResp, false)) return;
 	iId = xsReloadHostSubmit(objHost);
 	ToolReloadReplySubmit(objResp, iId, "current host reload queued", "current host reload queue failed", false);
 }
@@ -96,11 +107,7 @@ void Request_Tool_Reload_Server(XS_ServerObject objServer, XS_HostObject objHost
 	(void)objServer;
 	(void)objSession;
 
-	if ( !ToolReloadActionAllowed(objReq) ) {
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		return;
-	}
-
+	if (!ToolReloadReady(objReq, objResp, true)) return;
 	iId = (objHost && objHost->Server) ? xsReloadServerSubmit(objHost->Server->Name) : 0;
 	ToolReloadReplySubmit(objResp, iId, "current server reload queued", "current server reload queue failed", true);
 }
@@ -113,11 +120,7 @@ void Request_Tool_Reload_XS(XS_ServerObject objServer, XS_HostObject objHost, XS
 	(void)objHost;
 	(void)objSession;
 
-	if ( !ToolReloadActionAllowed(objReq) ) {
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		return;
-	}
-
+	if (!ToolReloadReady(objReq, objResp, true)) return;
 	iId = xsReloadAllSubmit();
 	ToolReloadReplySubmit(objResp, iId, "xs reload queued", "xs reload queue failed", true);
 }

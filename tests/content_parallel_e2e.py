@@ -12,15 +12,37 @@ from smoke import USER, PASSWORD, client_hash, fixture, request
 def main():
     port = spare_port()
     site = fixture(port)
+    # Pause only the disposable host, first in TCC source loading and then in a parallel reader.
+    def pause_at(header, marker, name):
+        path = site / 'modules' / header
+        hold, entered = site / f'hold-{name}', site / f'entered-{name}'
+        pause = f"""if (xrtFileExists("{hold.as_posix()}")) {{
+            xrtFileWriteAtomic("{entered.as_posix()}", (xbytesview){{(cbytes)"1", 1}});
+            for (int i=0; i<2000 && xrtFileExists("{hold.as_posix()}"); i++) xrtSleep(10);
+        }}
+        """
+        code = path.read_text(encoding='utf8')
+        assert code.count(marker) == 1
+        path.write_text(code.replace(marker, pause + marker), encoding='utf8')
+        return hold, entered
+
+    def wait_for(path):
+        deadline = time.monotonic() + 15
+        while not path.exists():
+            assert time.monotonic() < deadline, path
+            time.sleep(.01)
+
+    compiler, compiling = pause_at('plugin_host.h', 'const xvalue* build = ValueGet(inst->manifest, "build");', 'compile')
+    reader, reading = pause_at('protocol.h', 'proc(req->raw->server, req->raw->host, req, req, snapshot);', 'read')
     rows = int(os.getenv('XADMIN_BENCH_ROWS','10000'))
     with server(site, port):
         _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
         cookie = headers['Set-Cookie'].split(';')[0]
 
-        def call(path, data=None):
-            status, _, body = request(port, 'GET' if data is None else 'POST', path, data, cookie if data else None)
+        def call(path, data=None, ok=True):
+            status, _, body = request(port, 'GET' if data is None else 'POST', path, data, cookie if data is not None else None)
             value = json.loads(body)
-            assert status == 200 and value['result'], (path, body[:250])
+            assert status == 200 and value['result'] is ok, (path, body[:250])
             return value
 
         models = ['qa.counts', 'qa.labels']
@@ -85,6 +107,34 @@ def main():
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(large, list(titles) * 4))
         assert stats_for(models[0])['active'] == 0
+        xid = models[0]
+        plugin = {'name': xid}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            compiler.touch()
+            reload = pool.submit(call, '/admin/plugin/reload', plugin, False)
+            try:
+                wait_for(compiling)
+                large(1)  # The old generation still serves requests.
+                for action in ('disable', 'reload', 'enable'):
+                    call('/admin/plugin/' + action, plugin, ok=False)
+                call('/admin/content/generate', {'xid': xid}, ok=False)
+                for scope in ('host', 'server', 'xs'):
+                    blocked = call('/admin/tool/reload/' + scope, {}, ok=False)
+                    assert not blocked['data']['queued'] and ('reloadCount' in blocked['data']) == (scope != 'host')
+                assert not reload.done()
+                reader.touch()
+                pinned = pool.submit(large, 2)
+                wait_for(reading)
+                compiler.unlink()
+                reload.result(timeout=15)
+                assert not pinned.done()
+            finally:
+                compiler.unlink(missing_ok=True)
+                reader.unlink(missing_ok=True)
+            pinned.result()
+        call('/admin/plugin/reload?name=' + xid, {})
+        large(3)
+        print('PASS live reads during compilation, conflicting operations, pinned reader and retry')
         print(f'PASS two models, {rows} rows each, 8 clients, mixed operations p50 {elapsed[54]:.1f} ms p95 {elapsed[102]:.1f} ms')
 
 

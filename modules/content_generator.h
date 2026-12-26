@@ -3037,6 +3037,11 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	modelTitle = ValueText(model, "title");
 	specJson = ValueText(model, "specJson");
 
+	PluginInstance* live = Plugin_Find(pluginXid);
+	if (live && live->compiling) {
+		if (error) *error = xrtStrDup("插件正在编译，请稍后重试");
+		goto cleanup;
+	}
 	if (!Content_TargetAvailable(xid, pluginXid)) {
 		if (error) *error = xrtStrDup("目标插件 ID 已被其他内容模型使用");
 		goto cleanup;

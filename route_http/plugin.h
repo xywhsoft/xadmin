@@ -107,83 +107,52 @@ void Request_Plugin_Get(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	xrtValueRelease(tblRet);
 }
 
+static PluginInstance* PluginRoute_Target(XS_RequestObject req, XS_ResponseObject resp)
+{
+	if (xsReqMethodID(req) != XHTTP_METHOD_POST) {
+		PluginRoute_SendResult(resp, false, "请求方法不允许");
+		return NULL;
+	}
+	char query[PLUGIN_NAME_MAX + 1] = {0}; /* 保留超长标识的第一个越界字符以拒绝截断。 */
+	xsReqQueryValue(req, "name", query, sizeof(query));
+	xvalue* body = query[0] ? NULL : JsonParseN((str)xsReqBody(req), xsReqBodyLen(req));
+	const char* name = query[0] ? query : ValueText(body, "name");
+	bool valid = Plugin_XidValid(name);
+	PluginInstance* inst = valid ? Plugin_Find(name) : NULL;
+	xrtValueRelease(body);
+	if (inst && !inst->compiling) return inst;
+	PluginRoute_SendResult(resp, false, !valid ? "缺少插件 xid" :
+		inst ? "插件正在编译，请稍后重试" : "插件不存在");
+	return NULL;
+}
+
 void Request_Plugin_Enable(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char sName[PLUGIN_NAME_MAX] = {0};
 	(void)objServer; (void)objHost; (void)objSession;
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		PluginRoute_SendResult(objResp, false, "请求方法不允许");
-		return;
-	}
-	xsReqQueryValue(objReq, "name", sName, sizeof(sName));
-	if (sName[0] == '\0') {
-		xvalue* tblBody = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		str s = ValueText(tblBody, "name");
-		if (s) snprintf(sName, sizeof(sName), "%s", s);
-		xrtValueRelease(tblBody);
-	}
-	if (!Plugin_XidValid(sName)) {
-		PluginRoute_SendResult(objResp, false, "缺少插件 xid");
-		return;
-	}
-	{ /* 启用含编译+启动，失败原因已打到服务端日志；消息须与结果一致 */
-		bool bOk = PluginHost_SetEnabled(sName, true);
-		PluginRoute_SendResult(objResp, bOk, bOk ? "插件已启用" : "插件启用失败（详见服务端日志）");
-	}
+	PluginInstance* inst = PluginRoute_Target(objReq, objResp);
+	if (!inst) return;
+	bool ok = PluginHost_SetEnabled(inst, true, true);
+	PluginRoute_SendResult(objResp, ok, ok ? "插件已启用" : "插件启用失败（详见服务端日志）");
 }
 
 void Request_Plugin_Disable(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char sName[PLUGIN_NAME_MAX] = {0};
 	(void)objServer; (void)objHost; (void)objSession;
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		PluginRoute_SendResult(objResp, false, "请求方法不允许");
-		return;
-	}
-	xsReqQueryValue(objReq, "name", sName, sizeof(sName));
-	if (sName[0] == '\0') {
-		xvalue* tblBody = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		str s = ValueText(tblBody, "name");
-		if (s) snprintf(sName, sizeof(sName), "%s", s);
-		xrtValueRelease(tblBody);
-	}
-	if (!Plugin_XidValid(sName)) {
-		PluginRoute_SendResult(objResp, false, "缺少插件 xid");
-		return;
-	}
-	{ /* 禁用失败（插件不存在/启动窗口）时消息须与结果一致 */
-		bool bOk = PluginHost_SetEnabled(sName, false);
-		PluginInstance* inst = Plugin_Find(sName);
-		PluginRoute_SendResult(objResp, bOk, bOk ? "插件已禁用" :
-			inst && inst->activeIo ? "插件仍有请求执行中，请稍后重试" : "插件禁用失败");
-	}
+	PluginInstance* inst = PluginRoute_Target(objReq, objResp);
+	if (!inst) return;
+	bool ok = PluginHost_SetEnabled(inst, false, true);
+	PluginRoute_SendResult(objResp, ok, ok ? "插件已禁用" :
+		inst->activeIo ? "插件仍有请求执行中，请稍后重试" : "插件禁用失败");
 }
 
 void Request_Plugin_Reload(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char sName[PLUGIN_NAME_MAX] = {0};
 	(void)objServer; (void)objHost; (void)objSession;
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		PluginRoute_SendResult(objResp, false, "请求方法不允许");
-		return;
-	}
-	xsReqQueryValue(objReq, "name", sName, sizeof(sName));
-	if (sName[0] == '\0') {
-		xvalue* tblBody = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		str s = ValueText(tblBody, "name");
-		if (s) snprintf(sName, sizeof(sName), "%s", s);
-		xrtValueRelease(tblBody);
-	}
-	if (!Plugin_XidValid(sName)) {
-		PluginRoute_SendResult(objResp, false, "缺少插件 xid");
-		return;
-	}
-	{
-		PluginInstance* inst = Plugin_Find(sName);
-		bool ok = Plugin_WaitPeriodicForReload(inst) && PluginHost_Reload(sName);
-		PluginRoute_SendResult(objResp, ok, ok ? "插件已重载" :
-			inst && inst->activeIo ? "插件仍有请求执行中，请稍后重试" : "插件重载失败（详见服务端日志）");
-	}
+	PluginInstance* inst = PluginRoute_Target(objReq, objResp);
+	if (!inst) return;
+	bool ok = Plugin_WaitPeriodicForReload(inst) && PluginHost_Reload(inst, true);
+	PluginRoute_SendResult(objResp, ok, ok ? "插件已重载" :
+		inst->activeIo ? "插件仍有请求执行中，请稍后重试" : "插件重载失败（详见服务端日志）");
 }
 
 void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -247,7 +216,7 @@ void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, X
 				}
 			}
 		}
-		if (inst->stopping || inst->activeIo || inst->periodicPaused) {
+		if (inst->stopping || inst->compiling || inst->activeIo || inst->periodicPaused) {
 			PluginRoute_SendResult(objResp, false, "插件正在处理请求或换代，请稍后重试");
 			xrtValueRelease(tblBody);
 			return;

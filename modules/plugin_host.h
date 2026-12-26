@@ -35,9 +35,6 @@ static bool XAdmin_MultipartNext(const char* sBody, size_t iBodySize, const char
 	return true;
 }
 
-static bool PluginHost_SetEnabled(const char* sXid, bool bEnable);
-static bool PluginHost_Reload(const char* sXid);
-
 #define PLUGIN_MAX        32
 #define PLUGIN_NAME_MAX   64
 #define PLUGIN_PATH_MAX   420
@@ -78,6 +75,7 @@ typedef struct PluginInstance {
 	int activeIo; /* callbacks or gate waiters pinning this generation outside the request lock */
 	bool started;
 	bool deferAuth, authDirty; /* 原生内容包在启动事务提交后统一刷新权限 */
+	bool compiling; /* 正在编译私有候选镜像，旧版仍可处理请求 */
 	bool stopping; /* unlocked channel join: reject concurrent restart/unload */
 	RouteInfo* routes[PLUGIN_ROUTES_MAX]; /* xmap 扩容保持值地址稳定，删除前取出 Path */
 	size_t routeCount;
@@ -89,6 +87,9 @@ typedef struct PluginInstance {
 	XAdminStaticResponder staticResponder;
 	XAdminHostContext hostContext;     /* 聚合宿主上下文（注入槽位 7；实例存续期有效） */
 } PluginInstance;
+
+static bool PluginHost_SetEnabled(PluginInstance* inst, bool bEnable, bool adminRequest);
+static bool PluginHost_Reload(PluginInstance* inst, bool adminRequest);
 
 static XAdminHostContext G_PluginHostContextTemplate; /* 宿主公共段，业务启动时填充一次 */
 static xcond* G_PluginPeriodicIdle;
@@ -2085,7 +2086,7 @@ int XAdmin_GeneratePlugin(XAdminPluginHandle plugin_handle, const XAdminGenerate
 	}
 	xrtFree(root);
 	if (spec->auto_enable)
-		return PluginHost_SetEnabled(spec->xid, true) ? 0 : -1;
+		return PluginHost_SetEnabled(Plugin_Find(spec->xid), true, false) ? 0 : -1;
 	return 0;
 }
 
@@ -2112,13 +2113,13 @@ const char* XAdmin_ReqPath(XS_RequestObject objReq)
 int XAdmin_ReloadPlugin(XAdminPluginHandle plugin_handle, const char* xid)
 {
 	(void)plugin_handle;
-	return PluginHost_Reload(xid) ? 0 : -1;
+	return PluginHost_Reload(Plugin_Find(xid), false) ? 0 : -1;
 }
 
 int XAdmin_SetPluginEnabled(XAdminPluginHandle plugin_handle, const char* xid, int enabled)
 {
 	(void)plugin_handle;
-	return PluginHost_SetEnabled(xid, enabled ? true : false) ? 0 : -1;
+	return PluginHost_SetEnabled(Plugin_Find(xid), enabled != 0, false) ? 0 : -1;
 }
 
 /* ==================== ABI：HTTP 便捷函数 ==================== */
@@ -2275,7 +2276,7 @@ static bool Plugin_CompileSources(TCCState* tcc, PluginInstance* inst, char* err
 	return ok;
 }
 
-static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize)
+static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize, bool releaseLock)
 {
 	TCCState* tcc;
 	char* sSdk = xrtPathJoin(AppPath, "plugin_sdk");
@@ -2442,7 +2443,11 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 		for (i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++)
 			tcc_add_symbol(tcc, symbols[i].name, symbols[i].ptr);
 	}
-	if (!Plugin_CompileSources(tcc, inst, sError, iErrorSize)) goto failed;
+	/* 仅后台请求的独立快照可在锁外编译。重定位、插件回调和主库操作仍在请求锁内。 */
+	if (releaseLock) xrtMutexUnlock(G_RequestLock);
+	bool compiled = Plugin_CompileSources(tcc, inst, sError, iErrorSize);
+	if (releaseLock) xrtMutexLock(G_RequestLock);
+	if (!compiled) goto failed;
 	if (tcc_relocate(tcc) < 0) {
 		Plugin_AppendError(sError, iErrorSize, "relocate failed");
 		goto failed;
@@ -2684,7 +2689,7 @@ static bool Plugin_Start(PluginInstance* inst, char* error, size_t size)
 			return false;
 		}
 	}
-	if (!Plugin_Compile(inst, error, size)) {
+	if (!Plugin_Compile(inst, error, size, false)) {
 		Plugin_RecordCompileFailure(inst, error);
 		return false;
 	}
@@ -2746,22 +2751,20 @@ static bool Plugin_StopInstance(PluginInstance* inst, bool keepImage, bool disab
 
 /* ==================== 管理操作（供路由与插件 API） ==================== */
 
-static bool PluginHost_SetEnabled(const char* sXid, bool bEnable)
+static bool PluginHost_SetEnabled(PluginInstance* inst, bool bEnable, bool adminRequest)
 {
-	PluginInstance* inst = Plugin_Find(sXid);
 	char sError[2096] = {0};
 	if (!inst) return false;
-	if (inst->stopping || inst->periodicPaused) return false;
+	if (inst->stopping || inst->compiling || inst->periodicPaused) return false;
 	if (G_PluginChannelCallbacks || G_PluginChannelsStopping) return false;
 	if (!bEnable && inst->activeIo) return false;
 	if (G_PluginRegIdx >= 0) return false; /* GR3：插件启动期间禁止换代操作（防重入） */
 	if (bEnable) {
 		if (inst->started) return true;
-		const char* managed = ValueText(ValueGet(inst->manifest, "runtime"), "xadminManaged");
-		if (managed && !strcmp(managed, "content")) return PluginHost_Reload(sXid);
+		if (PluginContent_IsManaged(inst->manifest)) return PluginHost_Reload(inst, adminRequest);
 		if (!Plugin_Start(inst, sError, sizeof(sError))) {
-			printf("[plugin] enable failed %s: %s\n", sXid, sError);
-			Plugin_Exec(xrtFormat("UPDATE plugin_runtime SET status='error' WHERE xid='%s';", sXid));
+			printf("[plugin] enable failed %s: %s\n", inst->xid, sError);
+			Plugin_Exec(xrtFormat("UPDATE plugin_runtime SET status='error' WHERE xid='%s';", inst->xid));
 			return false;
 		}
 		return true;
@@ -2786,10 +2789,9 @@ static bool Plugin_WaitPeriodicForReload(PluginInstance* inst)
 	return !inst->activeIo;
 }
 
-static bool PluginHost_Reload(const char* sXid)
+static bool PluginHost_Reload(PluginInstance* inst, bool adminRequest)
 {
-	PluginInstance* inst = Plugin_Find(sXid);
-	if (!inst || inst->stopping || inst->periodicPaused || inst->activeIo || inst->activeLeases) return false;
+	if (!inst || inst->stopping || inst->compiling || inst->periodicPaused || inst->activeIo || inst->activeLeases) return false;
 	if (G_PluginChannelCallbacks || G_PluginChannelsStopping || G_PluginRegIdx >= 0) return false;
 
 	char error[2096] = {0};
@@ -2799,7 +2801,7 @@ static bool PluginHost_Reload(const char* sXid)
 	xvalue* manifest = path ? Plugin_LoadFlatJson(path) : NULL;
 	xrtFree(path);
 	const char* manifestXid = ValueText(manifest, "xid");
-	if (!manifestXid || strcmp(manifestXid, sXid) || !package ||
+	if (!manifestXid || strcmp(manifestXid, inst->xid) || !package ||
 		strlen(package) >= sizeof(inst->rootPath) ||
 		PluginContent_IsManaged(inst->manifest) != PluginContent_IsManaged(manifest)) {
 		xrtValueRelease(manifest);
@@ -2812,15 +2814,19 @@ static bool PluginHost_Reload(const char* sXid)
 	xrtFree(package);
 	candidate.manifest = manifest;
 	if (PluginContent_IsManaged(manifest) &&
-		((!inst->started && !PluginContent_Recover(inst)) || !PluginContent_SaveLegacyState(inst) ||
-		 !PluginContent_Snapshot(&candidate))) {
+		((!inst->started && !PluginContent_Recover(inst)) || !PluginContent_Snapshot(&candidate))) {
 		xrtValueRelease(manifest);
 		return false;
 	}
-	if (!Plugin_Compile(&candidate, error, sizeof(error))) {
+	inst->compiling = adminRequest && candidate.contentImage;
+	bool compiled = Plugin_Compile(&candidate, error, sizeof(error), inst->compiling);
+	bool busy = compiled && inst->compiling && (!Plugin_WaitPeriodicForReload(inst) ||
+		inst->activeLeases || G_PluginChannelCallbacks || G_PluginChannelsStopping);
+	inst->compiling = false;
+	if (!compiled) {
 		Plugin_RecordCompileFailure(&candidate, error);
 		PluginContent_Discard(candidate.xid, candidate.contentImage, true);
-		printf("[plugin] reload compile failed %s: %s\n", sXid, error);
+		printf("[plugin] reload compile failed %s: %s\n", inst->xid, error);
 		xrtValueRelease(manifest);
 		return false;
 	}
@@ -2833,7 +2839,9 @@ static bool PluginHost_Reload(const char* sXid)
 	void (*previousGlobals)(int, void*) = inst->setGlobal;
 	xvalue* previousManifest = inst->manifest;
 	xvalue* previousConfig = inst->started ? xrtValueRetain(inst->config) : NULL;
-	if (inst->started && !Plugin_StopInstance(inst, true, false)) {
+	/* 编译期间旧版可能取得新租约、处理读写或写入待迁移文件。 */
+	if (busy || (candidate.contentImage && !PluginContent_SaveLegacyState(inst)) ||
+		(inst->started && !Plugin_StopInstance(inst, true, false))) {
 		xsDestroyTCC(candidate.tcc);
 		PluginContent_Discard(candidate.xid, candidate.contentImage, true);
 		xrtValueRelease(previousConfig);
@@ -2847,7 +2855,7 @@ static bool PluginHost_Reload(const char* sXid)
 	inst->desc = candidate.desc;
 	inst->setGlobal = candidate.setGlobal;
 	if (!Plugin_StartCompiled(inst, NULL, error, sizeof(error))) {
-		printf("[plugin] reload start failed %s: %s\n", sXid, error);
+		printf("[plugin] reload start failed %s: %s\n", inst->xid, error);
 		xrtValueRelease(manifest);
 		inst->manifest = previousManifest;
 		strcpy(inst->rootPath, previousRoot);
@@ -2863,11 +2871,11 @@ static bool PluginHost_Reload(const char* sXid)
 			inst->setGlobal = previousGlobals;
 			error[0] = 0;
 			if (!Plugin_StartCompiled(inst, previousConfig, error, sizeof(error)))
-				printf("[plugin][error] previous generation could not restart %s: %s\n", sXid, error);
+				printf("[plugin][error] previous generation could not restart %s: %s\n", inst->xid, error);
 		} else {
 			if (previousImage) xsDestroyTCC(previousImage);
 			xrtValueRelease(previousConfig);
-			if (!recovered) printf("[plugin][error] private database recovery pending for %s\n", sXid);
+			if (!recovered) printf("[plugin][error] private database recovery pending for %s\n", inst->xid);
 		}
 		return false;
 	}
