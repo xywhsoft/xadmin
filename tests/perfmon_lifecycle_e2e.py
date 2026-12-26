@@ -95,6 +95,13 @@ def exercise(site, port, process):
     assert request(port, 'GET', current_path, cookie=cookie)[0] == 404
     assert installed() == 0
     private_db.rmdir()
+    # SQLite can report success while a trigger skips the host's install marker.
+    with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+        db.execute("""CREATE TRIGGER skip_install BEFORE UPDATE OF installed ON plugin_runtime
+                      WHEN NEW.xid='perfmon' AND NEW.installed=1 BEGIN SELECT RAISE(IGNORE); END""")
+        post('enable', False)
+        assert installed() == 0 and request(port, 'GET', current_path, cookie=cookie)[0] == 404
+        db.execute('DROP TRIGGER skip_install')
     interval(60)
     post('enable')
     assert installed() == 1
@@ -128,7 +135,11 @@ def exercise(site, port, process):
     interval(60)
     post('enable')
     until(lambda: rows() == count + 1)
-    post('reload')  # must wake the idle worker rather than wait 60 seconds
+    # An already installed plugin must not need another install write.
+    with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+        db.execute("CREATE TRIGGER no_reinstall BEFORE UPDATE OF installed ON plugin_runtime BEGIN SELECT RAISE(IGNORE); END")
+        post('reload')  # must wake the idle worker rather than wait 60 seconds
+        db.execute('DROP TRIGGER no_reinstall')
     until(lambda: rows() == count + 2)
 
     # Reject host activation after perfmon's OnStart has successfully created

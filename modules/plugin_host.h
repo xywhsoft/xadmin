@@ -2542,6 +2542,26 @@ static bool Plugin_RecordActive(PluginInstance* inst)
 	return ok && PluginContent_Approve(inst);
 }
 
+static bool Plugin_InstallOnce(PluginInstance* inst, XAdminPluginHandle handle)
+{
+	if (!inst->desc->OnInstall) return true;
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB, "SELECT installed FROM plugin_runtime WHERE xid=?", -1, &stmt, NULL) != SQLITE_OK)
+		return false;
+	Plugin_BindText(stmt, 1, inst->xid);
+	int rc = sqlite3_step(stmt);
+	bool installed = rc == SQLITE_ROW && sqlite3_column_int(stmt, 0);
+	sqlite3_finalize(stmt);
+	if (installed) return true;
+	if (rc != SQLITE_ROW || inst->desc->OnInstall(handle) != 0) return false;
+	if (sqlite3_prepare_v2(G_DB, "UPDATE plugin_runtime SET installed=1 WHERE xid=?", -1, &stmt, NULL) != SQLITE_OK)
+		return false;
+	Plugin_BindText(stmt, 1, inst->xid);
+	bool saved = DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	return saved;
+}
+
 static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sError, size_t iErrorSize)
 {
 	void* handle = inst;
@@ -2607,21 +2627,9 @@ static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sEr
 	inst->setGlobal(XADMIN_GLOBAL_PLUGIN_ROOT_PATH, inst->rootPath);
 	inst->setGlobal(XADMIN_GLOBAL_PLUGIN_DATA_PATH, inst->dataPath);
 	inst->setGlobal(XADMIN_GLOBAL_PLUGIN_PRIVATE_DB_PATH, inst->dbPath);
-	{
-		sqlite3_stmt* rt = NULL;
-		bool bInstalled = false;
-		if (sqlite3_prepare_v2(G_DB, "SELECT installed FROM plugin_runtime WHERE xid=?;", -1, &rt, NULL) == SQLITE_OK) {
-			Plugin_BindText(rt, 1, inst->xid);
-			if (sqlite3_step(rt) == SQLITE_ROW) bInstalled = sqlite3_column_int(rt, 0) != 0;
-			sqlite3_finalize(rt);
-		}
-		if (!bInstalled && inst->desc->OnInstall) {
-			if (inst->desc->OnInstall(handle) != 0) {
-				snprintf(sError, iErrorSize, "OnInstall failed");
-				goto rollback;
-			}
-			Plugin_Exec(xrtFormat("UPDATE plugin_runtime SET installed=1 WHERE xid='%s';", inst->xid));
-		}
+	if (!Plugin_InstallOnce(inst, handle)) {
+		snprintf(sError, iErrorSize, "could not install plugin or record installation");
+		goto rollback;
 	}
 	if (inst->desc->OnConfigChanged && inst->desc->OnConfigChanged(handle, inst->config) != 0) {
 		snprintf(sError, iErrorSize, "OnConfigChanged rejected initial configuration");
