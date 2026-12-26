@@ -1249,10 +1249,8 @@ void Request_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		xrtValueRelease(tblForm);
 		if (ReplyIfWriteFailed(objResp, written)) return;
 		
-		// 更新路由表和权限缓存
+		// 路由上的权限 ID 实时生效，角色和用户组的授权列表未变。
 		Auth_UpdateURIS();
-		Auth_ReloadCache();
-		MemberAuth_ReloadCache();
 		
 		// 响应请求
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"接口信息修改成功！\"}", 0);

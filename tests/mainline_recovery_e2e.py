@@ -96,7 +96,7 @@ def route_recovery():
     site = fixture(port)
     with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
         db.executescript("""
-            INSERT INTO uris(uri) VALUES(NULL),('/obsolete-auto');
+            INSERT INTO uris(uri,isBackend) VALUES(NULL,0),(NULL,1),('/obsolete-auto',1);
             INSERT INTO uris(uri,authID) VALUES('/admin/tool/reload/host',0);
             CREATE TRIGGER reject_route BEFORE INSERT ON uris
               WHEN NEW.uri='/admin/tool/reload/template'
@@ -107,7 +107,7 @@ def route_recovery():
             assert not db.execute("SELECT 1 FROM uris WHERE uri='/admin/tool/reload/server'").fetchone()
         db.execute("DROP TRIGGER reject_route")
         with server(site, port):
-            assert db.execute("SELECT 1 FROM uris WHERE uri IS NULL").fetchone()
+            assert db.execute("SELECT count(*) FROM uris WHERE uri IS NULL").fetchone() == (2,)
             assert not db.execute("SELECT 1 FROM uris WHERE uri='/obsolete-auto'").fetchone()
             assert db.execute("SELECT authID FROM uris WHERE uri='/admin/tool/reload/server'").fetchone() == (1,)
             assert db.execute("SELECT authID FROM uris WHERE uri='/admin/tool/reload/host'").fetchone() == (0,)

@@ -862,14 +862,9 @@ static void Plugin_LedgerRemove(const char* sXid, int iGeneration, const char* s
 
 static void Plugin_ReloadPermissionCaches(void)
 {
-	ReloadCache_Auth_Auth();
-	ReloadCache_Auth_Group();
-	Auth_ReloadCache();
-	ReloadCache_MemberAuth();
-	ReloadCache_MemberAuthGroup();
-	MemberAuth_ReloadCache();
-	/* At boot, reconcile once after all plugin routes are registered. */
-	if (G_Ready) Auth_UpdateURIS();
+	if (!G_Ready) return;
+	Auth_UpdateURIS();
+	Auth_ReloadAll();
 }
 
 /* A successor can reuse a resource row while this XS host is draining.

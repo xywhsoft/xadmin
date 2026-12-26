@@ -470,7 +470,6 @@ static bool Auth_SyncURIS(void)
 		printf("[xadmin] route synchronization failed\n");
 		return false;
 	}
-	Auth_ReloadCache();
 	return true;
 }
 

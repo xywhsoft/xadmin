@@ -185,11 +185,6 @@ void Member_Init()
 	sqlite3_prepare_v3(db,
 		"SELECT id, name, authList, authLevel FROM memberGroup WHERE isDelete = 0 ORDER BY id ASC",
 		-1, SQL_PREPARE_DEFAULT, &stmt_cache_mgroup, NULL);
-	
-	// 缓存用 SQL - 获取所有前台 URI 记录（从 uris 表筛选 isBackend=0 的前台接口）
-	sqlite3_prepare_v3(db,
-		"SELECT id, authID, uri, desc, sort FROM uris WHERE isBackend = 0 ORDER BY sort ASC",
-		-1, SQL_PREPARE_DEFAULT, &stmt_cache_muris, NULL);
 }
 
 
@@ -242,7 +237,6 @@ void Member_Unit()
 	if (stmt_cache_mauth) sqlite3_finalize(stmt_cache_mauth);
 	if (stmt_cache_magroup) sqlite3_finalize(stmt_cache_magroup);
 	if (stmt_cache_mgroup) sqlite3_finalize(stmt_cache_mgroup);
-	if (stmt_cache_muris) sqlite3_finalize(stmt_cache_muris);
 }
 
 
