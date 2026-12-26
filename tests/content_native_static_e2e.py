@@ -88,11 +88,12 @@ def main():
         assert 'no-store' in headers.get('Cache-Control', '')
         legacy_file = plugin / 'static' / f'archives/deadbeef-{first}.html'
         assert legacy_file.is_file()
-        legacy_file.write_text('stale legacy bytes must not reach native clients', encoding='utf-8')
         stored_rules = query('SELECT * FROM static_rule ORDER BY id')
         stored_tasks = query('SELECT * FROM static_task ORDER BY id')
         stored_artifacts = query('SELECT * FROM static_artifact ORDER BY id')
 
+    # Seed the stale file offline, after Windows releases the legacy download handle.
+    legacy_file.write_text('stale legacy bytes must not reach native clients', encoding='utf-8')
     manifest_file.write_bytes((root / 'pack.json').read_bytes())
     model['fields'].append({'name': 'privateNote', 'type': 'text', 'public': False})
     with server(site, port):
