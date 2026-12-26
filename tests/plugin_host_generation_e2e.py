@@ -1,6 +1,7 @@
 """Persisted plugin ownership across XS host generations and settings saves."""
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 import time
@@ -276,6 +277,20 @@ def main():
         assert ownership() == (0, 'disabled', 0)
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND status='active'", (xid,))
         assert request(port, 'GET', '/api/plugin/hello-sdk/ping')[0] == 404
+
+        if os.name == 'nt':
+            # The Windows release ships the Linux-only plugin's explanatory page.
+            page = '/admin/view/plugin/firewall'
+            submit('/admin/plugin/enable', {'name': 'firewall'})
+            assert b'only available on Linux' in request(port, 'GET', page, cookie=cookie)[2]
+            submit('/admin/plugin/reload', {'name': 'firewall'})
+            for api in ('list', 'add', 'delete', 'toggle', 'save'):
+                path = '/admin/api/plugin/firewall/' + api
+                status, _, body = request(port, 'GET' if api == 'list' else 'POST', path, None if api == 'list' else {}, cookie)
+                assert status == 200 and not json.loads(body)['result'] and b'only available on Linux' in body
+            submit('/admin/plugin/disable', {'name': 'firewall'})
+            assert request(port, 'GET', page, cookie=cookie)[0] == 404
+            print('PASS Windows firewall plugin lifecycle and platform responses')
     print('PASS periodic dispatch, registration and stop rollback, settings persistence and ownership after host reload')
 
 

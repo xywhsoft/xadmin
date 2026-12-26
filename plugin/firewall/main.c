@@ -1,17 +1,9 @@
-#include "xs_plugin.h"
+#include "plugin_support.h"
+#include <stdlib.h>
 
-typedef struct {
-	int bAutoApplyOnStart;
-} FWConfigState;
-
-static XAdminPluginHandle G_FWHandle = NULL;
-static sqlite3* G_FWMainDb = NULL;
-static const char* G_FWXid = NULL;
-static const char* G_FWRootPath = NULL;
-static const char* G_FWDataPath = NULL;
-static const char* G_FWPrivateDbPath = NULL;
-static FWConfigState G_FWConfig = { 1 };
-
+static const char* G_FWRootPath;
+static const char* G_FWPrivateDbPath;
+static bool G_FWAutoApply = true;
 static const char* G_FWSchemaSql =
 	"CREATE TABLE IF NOT EXISTS firewall_rules ("
 	"id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -25,97 +17,30 @@ static const char* G_FWSchemaSql =
 
 XADMIN_EXPORT void XAdmin_PluginSetGlobalData(int idx, void* ptr)
 {
-	if ( idx == XADMIN_GLOBAL_MAIN_DB ) {
-		G_FWMainDb = (sqlite3*)ptr;
-	} else if ( idx == XADMIN_GLOBAL_PLUGIN_XID ) {
-		G_FWXid = (const char*)ptr;
-	} else if ( idx == XADMIN_GLOBAL_PLUGIN_ROOT_PATH ) {
-		G_FWRootPath = (const char*)ptr;
-	} else if ( idx == XADMIN_GLOBAL_PLUGIN_DATA_PATH ) {
-		G_FWDataPath = (const char*)ptr;
-	} else if ( idx == XADMIN_GLOBAL_PLUGIN_PRIVATE_DB_PATH ) {
-		G_FWPrivateDbPath = (const char*)ptr;
-	}
+	if (idx == XADMIN_GLOBAL_PLUGIN_ROOT_PATH) G_FWRootPath = ptr;
+	if (idx == XADMIN_GLOBAL_PLUGIN_PRIVATE_DB_PATH) G_FWPrivateDbPath = ptr;
 }
 
-void FW_SendJson(XS_ResponseObject objResp, xvalue tblData)
+static void FW_SendJson(XS_ResponseObject resp, xvalue* data)
 {
-	size_t iSize = 0;
-	str sJson = xrtStringifyJSON(tblData, FALSE, &iSize);
-	if ( sJson ) {
-		xsHttpReplyAuto(objResp, 200, "Content-Type: application/json\r\n", sJson, iSize);
-		xrtFree(sJson);
-	}
-	xvoUnref(tblData);
+	size_t size = 0;
+	char* json = xrtJsonStringify(data, false, &size);
+	if (json) xsHttpReplyAuto(resp, 200, "Content-Type: application/json\r\n", json, size);
+	xrtFree(json);
+	xrtValueRelease(data);
 }
 
-xvalue FW_CreateResult(bool bResult, const char* sMessage)
+static xvalue* FW_CreateResult(bool ok, const char* message)
 {
-	xvalue tblRet = xvoCreateTable();
-	if ( tblRet == NULL ) return NULL;
-	xvoTableSetBool(tblRet, "result", 6, bResult);
-	if ( sMessage ) {
-		xvoTableSetText(tblRet, "message", 7, (str)sMessage, 0, FALSE);
-	}
-	return tblRet;
+	xvalue* result = ValueObject();
+	ValueSetBool(result, "result", ok);
+	ValueSetText(result, "message", message);
+	return result;
 }
 
-void FW_SendError(XS_ResponseObject objResp, const char* sMessage)
+static void FW_SendError(XS_ResponseObject resp, const char* message)
 {
-	FW_SendJson(objResp, FW_CreateResult(FALSE, sMessage));
-}
-
-void FW_SendOk(XS_ResponseObject objResp, const char* sMessage)
-{
-	FW_SendJson(objResp, FW_CreateResult(TRUE, sMessage));
-}
-
-bool FW_SendAssetHtml(XS_ResponseObject objResp, const char* sFileName)
-{
-	str sPath;
-	ptr pData;
-	size_t iSize = 0;
-
-	if ( (G_FWRootPath == NULL) || (sFileName == NULL) ) return FALSE;
-	sPath = xrtPathJoin(2, G_FWRootPath, (str)sFileName);
-	if ( (sPath == NULL) || !xrtFileExists(sPath) ) {
-		if ( sPath ) xrtFree(sPath);
-		return FALSE;
-	}
-	pData = xrtFileGetAll(sPath, &iSize);
-	xrtFree(sPath);
-	if ( pData == NULL ) return FALSE;
-	xsHttpReplyAuto(objResp, 200, "Content-Type: text/html; charset=utf-8\r\n", pData, iSize);
-	xrtFree(pData);
-	return TRUE;
-}
-
-xvalue FW_ParseJsonBody(XS_RequestObject objReq)
-{
-	xvalue tblForm = xrtParseJSON((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-	if ( (tblForm == NULL) || (xvoType(tblForm) != XVO_DT_TABLE) ) {
-		if ( tblForm ) xvoUnref(tblForm);
-		return NULL;
-	}
-	return tblForm;
-}
-
-int FW_ReadIntQuery(XS_RequestObject objReq, const char* sName, int iDefault)
-{
-	char sBuf[32];
-	memset(sBuf, 0, sizeof(sBuf));
-	xsReqQueryValue(objReq, sName, sBuf, sizeof(sBuf));
-	if ( sBuf[0] == '\0' ) return iDefault;
-	return atoi(sBuf);
-}
-
-str FW_ReadQuery(XS_RequestObject objReq, const char* sName)
-{
-	char sBuf[256];
-	memset(sBuf, 0, sizeof(sBuf));
-	xsReqQueryValue(objReq, sName, sBuf, sizeof(sBuf));
-	if ( sBuf[0] == '\0' ) return NULL;
-	return xrtCopyStr(sBuf, 0);
+	FW_SendJson(resp, FW_CreateResult(false, message));
 }
 
 bool FW_OpenDb(sqlite3** ppDb)
@@ -123,15 +48,15 @@ bool FW_OpenDb(sqlite3** ppDb)
 	sqlite3* pDb = NULL;
 	int iRet;
 	if ( ppDb ) *ppDb = NULL;
-	if ( (ppDb == NULL) || (G_FWPrivateDbPath == NULL) || (G_FWPrivateDbPath[0] == '\0') ) return FALSE;
+	if ( (ppDb == NULL) || (G_FWPrivateDbPath == NULL) || (G_FWPrivateDbPath[0] == '\0') ) return false;
 	iRet = sqlite3_open_v2(G_FWPrivateDbPath, &pDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
 	if ( iRet != SQLITE_OK ) {
 		if ( pDb ) sqlite3_close(pDb);
-		return FALSE;
+		return false;
 	}
 	sqlite3_busy_timeout(pDb, 3000);
 	*ppDb = pDb;
-	return TRUE;
+	return true;
 }
 
 void FW_CloseDb(sqlite3* pDb)
@@ -139,64 +64,68 @@ void FW_CloseDb(sqlite3* pDb)
 	if ( pDb ) sqlite3_close(pDb);
 }
 
-bool FW_EnsureSchema()
+static bool FW_EnsureSchema(void)
 {
 	sqlite3* pDb = NULL;
-	char* sError = NULL;
-	if ( !FW_OpenDb(&pDb) ) return FALSE;
-	if ( sqlite3_exec(pDb, G_FWSchemaSql, NULL, NULL, &sError) != SQLITE_OK ) {
-		if ( sError ) sqlite3_free(sError);
-		FW_CloseDb(pDb);
-		return FALSE;
-	}
-	if ( sError ) sqlite3_free(sError);
+	if ( !FW_OpenDb(&pDb) ) return false;
+	bool ok = sqlite3_exec(pDb, G_FWSchemaSql, NULL, NULL, NULL) == SQLITE_OK;
 	FW_CloseDb(pDb);
-	return TRUE;
+	return ok;
 }
 
 #ifdef _WIN32
 
-void FW_Req_ViewPage(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
+static void FW_Req_ViewPage(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
-	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
-	xsHttpReplyAuto(objResp, 200, "Content-Type: text/html; charset=utf-8\r\n",
+	(void)server; (void)host; (void)req; (void)session;
+	xsHttpReplyAuto(resp, 200, "Content-Type: text/html; charset=utf-8\r\n",
 		"<div style=\"padding:40px;text-align:center;\">"
 		"<h3>Firewall management is only available on Linux</h3>"
 		"<p>This plugin requires iptables which is not available on Windows.</p>"
 		"</div>", 0);
 }
 
-void FW_Req_ApiList(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
+static void FW_Unavailable(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
-	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
-	FW_SendError(objResp, "Firewall management is only available on Linux");
+	(void)server; (void)host; (void)req; (void)session;
+	FW_SendError(resp, "Firewall management is only available on Linux");
 }
-
-void FW_Req_ApiAdd(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
-{
-	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
-	FW_SendError(objResp, "Firewall management is only available on Linux");
-}
-
-void FW_Req_ApiDelete(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
-{
-	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
-	FW_SendError(objResp, "Firewall management is only available on Linux");
-}
-
-void FW_Req_ApiToggle(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
-{
-	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
-	FW_SendError(objResp, "Firewall management is only available on Linux");
-}
-
-void FW_Req_ApiSave(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue objSession)
-{
-	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
-	FW_SendError(objResp, "Firewall management is only available on Linux");
-}
+#define FW_API(name) FW_Unavailable
 
 #else
+#define FW_API(name) FW_Req_Api##name
+
+static void FW_SendOk(XS_ResponseObject resp, const char* message)
+{
+	FW_SendJson(resp, FW_CreateResult(true, message));
+}
+
+static xvalue* FW_ParseJsonBody(XS_RequestObject req)
+{
+	xvalue* body = XP_Body(req, 33562624);
+	if (xrtValueType(body) == XVALUE_OBJECT) return body;
+	xrtValueRelease(body);
+	return NULL;
+}
+
+static bool FW_SendAssetHtml(XS_ResponseObject resp, const char* file)
+{
+	size_t size = 0;
+	char* path = xrtPathJoin(G_FWRootPath, file);
+	bytes html = path ? xrtFileReadAll(path, &size) : NULL;
+	xrtFree(path);
+	if (!html) return false;
+	xsHttpReplyAuto(resp, 200, "Content-Type: text/html; charset=utf-8\r\n", html, size);
+	xrtFree(html);
+	return true;
+}
+
+static char* FW_ReadQuery(XS_RequestObject req, const char* name)
+{
+	char buf[256] = {0};
+	xsReqQueryValue(req, name, buf, sizeof(buf));
+	return buf[0] ? xrtStrDup(buf) : NULL;
+}
 
 static str FW_ExecCmd(const char* cmd)
 {
@@ -669,38 +598,23 @@ void FW_Req_ApiSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 
 #endif
 
-int FW_OnLoad(XAdminPluginHandle* out_handle)
-{
-	if ( out_handle ) G_FWHandle = *out_handle;
-	return 0;
-}
-
 int FW_OnInstall(XAdminPluginHandle handle)
 {
 	(void)handle;
-	FW_EnsureSchema();
-	return 0;
+	return FW_EnsureSchema() ? 0 : -1;
 }
 
 int FW_OnStart(XAdminPluginHandle handle)
 {
 	XAdminMenuDecl menu;
-	XAdminRouteDecl route;
-	int iAuthGroupId = 0;
-	int iAuthId = 0;
+	int iAuthGroupId = 0, iAuthId = 0;
 	XAdminAuthGroupDecl authGroup;
 	XAdminAuthDecl auth;
 
-	G_FWHandle = handle;
-
-	if ( !FW_EnsureSchema() ) return -1;
-
+	if (!FW_EnsureSchema()) return -1;
 #ifndef _WIN32
-	if ( G_FWConfig.bAutoApplyOnStart ) {
-		FW_ApplyAllRules();
-	}
+	if (G_FWAutoApply) FW_ApplyAllRules();
 #endif
-
 	memset(&authGroup, 0, sizeof(authGroup));
 	authGroup.scope = XADMIN_AUTH_SCOPE_ADMIN;
 	authGroup.name = "Firewall";
@@ -716,54 +630,16 @@ int FW_OnStart(XAdminPluginHandle handle)
 	auth.sort = 200001;
 	if ( XAdmin_RegisterAuth(handle, &auth, &iAuthId, NULL) != 0 ) return -1;
 
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/view/plugin/firewall";
-	route.proc = FW_Req_ViewPage;
-	route.need_auth = TRUE;
-	route.admin_only = TRUE;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/firewall/list";
-	route.proc = FW_Req_ApiList;
-	route.need_auth = TRUE;
-	route.admin_only = TRUE;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/firewall/add";
-	route.proc = FW_Req_ApiAdd;
-	route.need_auth = TRUE;
-	route.admin_only = TRUE;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/firewall/delete";
-	route.proc = FW_Req_ApiDelete;
-	route.need_auth = TRUE;
-	route.admin_only = TRUE;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/firewall/toggle";
-	route.proc = FW_Req_ApiToggle;
-	route.need_auth = TRUE;
-	route.admin_only = TRUE;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/firewall/save";
-	route.proc = FW_Req_ApiSave;
-	route.need_auth = TRUE;
-	route.admin_only = TRUE;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
+	const XAdminRouteDecl routes[] = {
+		{"/admin/view/plugin/firewall", FW_Req_ViewPage, true, true, iAuthId},
+		{"/admin/api/plugin/firewall/list", FW_API(List), true, true, iAuthId},
+		{"/admin/api/plugin/firewall/add", FW_API(Add), true, true, iAuthId},
+		{"/admin/api/plugin/firewall/delete", FW_API(Delete), true, true, iAuthId},
+		{"/admin/api/plugin/firewall/toggle", FW_API(Toggle), true, true, iAuthId},
+		{"/admin/api/plugin/firewall/save", FW_API(Save), true, true, iAuthId}
+	};
+	for (size_t i = 0; i < sizeof(routes)/sizeof(routes[0]); i++)
+		if (XAdmin_RegisterRoute(handle, &routes[i], NULL) != 0) return -1;
 	memset(&menu, 0, sizeof(menu));
 	menu.title = "Firewall";
 	menu.icon = "layui-icon layui-icon-auz";
@@ -771,7 +647,7 @@ int FW_OnStart(XAdminPluginHandle handle)
 	menu.open_type = "_iframe";
 	menu.href = "/admin/view/plugin/firewall";
 	menu.sort = 200;
-	menu.visible = TRUE;
+	menu.visible = true;
 	menu.remark = "Firewall rule management";
 	if ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) return -1;
 
@@ -779,15 +655,11 @@ int FW_OnStart(XAdminPluginHandle handle)
 	return 0;
 }
 
-int FW_OnConfigChanged(XAdminPluginHandle handle, xvalue new_cfg)
+int FW_OnConfigChanged(XAdminPluginHandle handle, xvalue* config)
 {
 	(void)handle;
-	memset(&G_FWConfig, 0, sizeof(G_FWConfig));
-	G_FWConfig.bAutoApplyOnStart = 1;
-	if ( new_cfg && (xvoType(new_cfg) == XVO_DT_TABLE) ) {
-		int64 iVal = xvoTableGetInt(new_cfg, "autoApplyOnStart", 16);
-		G_FWConfig.bAutoApplyOnStart = (iVal != 0) ? 1 : 0;
-	}
+	xvalue* apply = ValueGet(config, "autoApplyOnStart");
+	G_FWAutoApply = !apply || ValueBool(config, "autoApplyOnStart") || ValueInt(config, "autoApplyOnStart") != 0;
 	return 0;
 }
 
@@ -801,37 +673,10 @@ int FW_OnHealthCheck(XAdminPluginHandle handle, XAdminHealthReport* out_report)
 	return 0;
 }
 
-void FW_OnStop(XAdminPluginHandle handle)
-{
-	(void)handle;
-	G_FWHandle = NULL;
-	printf("[firewall] stopped\n");
-}
-
-void FW_OnUnload(XAdminPluginHandle handle)
-{
-	(void)handle;
-	G_FWHandle = NULL;
-	G_FWMainDb = NULL;
-	G_FWXid = NULL;
-	G_FWRootPath = NULL;
-	G_FWDataPath = NULL;
-	G_FWPrivateDbPath = NULL;
-}
-
-static XAdminPluginDescriptor G_FWPlugin = {
-	XADMIN_ABI_VERSION,
-	sizeof(XAdminPluginDescriptor),
-	"firewall",
-	"1.0.0",
-	"Firewall Manager",
-	FW_OnLoad,
-	FW_OnInstall,
-	FW_OnStart,
-	FW_OnConfigChanged,
-	FW_OnHealthCheck,
-	FW_OnStop,
-	FW_OnUnload
+static const XAdminPluginDescriptor G_FWPlugin = {
+	XADMIN_ABI_VERSION, sizeof(XAdminPluginDescriptor),
+	"firewall", "1.0.0", "Firewall Manager",
+	NULL, FW_OnInstall, FW_OnStart, FW_OnConfigChanged, FW_OnHealthCheck, NULL, NULL
 };
 
 XADMIN_DECLARE_PLUGIN(G_FWPlugin)
