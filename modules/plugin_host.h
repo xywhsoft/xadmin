@@ -827,13 +827,13 @@ static void Plugin_ConvertLegacyPaths(void)
 
 /* ==================== 台账 ==================== */
 
-static void Plugin_LedgerAdd(PluginInstance* inst, const char* sType, const char* sKey, const char* sRef, const char* sPolicy)
+static bool Plugin_LedgerAdd(PluginInstance* inst, const char* sType, const char* sKey, const char* sRef, const char* sPolicy)
 {
 	sqlite3_stmt* stmt = NULL;
 	if (sqlite3_prepare_v2(G_DB,
 		"INSERT INTO plugin_resource (instance_id, generation, owner_scope, resource_type, resource_key, resource_ref, destroy_policy, create_time, status, xid) "
 		"VALUES (NULL, ?, 'generation', ?, ?, ?, ?, ?, 'active', ?);", -1, &stmt, NULL) != SQLITE_OK)
-		return;
+		return false;
 	sqlite3_bind_int(stmt, 1, inst->generation);
 	Plugin_BindText(stmt, 2, sType);
 	Plugin_BindText(stmt, 3, sKey);
@@ -841,8 +841,9 @@ static void Plugin_LedgerAdd(PluginInstance* inst, const char* sType, const char
 	Plugin_BindText(stmt, 5, sPolicy);
 	sqlite3_bind_int64(stmt, 6, XAdmin_UnixNowUs());
 	Plugin_BindText(stmt, 7, inst->xid);
-	sqlite3_step(stmt);
+	bool ok = DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
+	return ok;
 }
 
 static void Plugin_LedgerRemove(const char* sXid, int iGeneration, const char* sType, const char* sRef)
@@ -1298,55 +1299,82 @@ int XAdmin_UnregisterMenu(XAdminMenuToken token)
 	return 0;
 }
 
+/* 默认角色按整数权限 ID 授权。只追加到有效数组，保留已有授权及重载幂等性。 */
+static bool Plugin_GrantDefaultRole(int id)
+{
+	if (Auth_DBRoleGetAccess(1, id, NULL)) return true;
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB, "UPDATE role SET authList=json_insert(authList,'$[#]',?1),updateTime=?2 "
+		"WHERE id=1 AND isDelete=0 AND json_valid(authList) AND json_type(authList)='array'",
+		-1, &stmt, NULL) != SQLITE_OK) return false;
+	sqlite3_bind_int(stmt, 1, id);
+	sqlite3_bind_int64(stmt, 2, XAdmin_UnixNowUs());
+	bool ok = DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	return ok;
+}
+
+/* 同插件同名记录复用原 ID。分组没有 groupID 列，其他字段和权限写入一致。 */
+static int Plugin_SavePermission(PluginInstance* inst, const XAdminAuthGroupDecl* fields, const int* groupID)
+{
+	bool member = fields->scope == XADMIN_AUTH_SCOPE_MEMBER;
+	const char* table = groupID ? (member ? "memberAuth" : "auth") : (member ? "memberAuthGroup" : "authGroup");
+	const char* type = groupID ? (member ? "member_auth" : "admin_auth") : (member ? "member_auth_group" : "admin_auth_group");
+	sqlite3_stmt* stmt = NULL;
+	if (!inst || !inst->started || !fields->name || !DB_BeginWrite()) return 0;
+	char* sql = xrtFormat("SELECT id FROM %s WHERE plugin_xid=? AND name=? ORDER BY id DESC LIMIT 1", table);
+	bool ok = sql && sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK;
+	xrtFree(sql);
+	int64 id = 0;
+	if (ok) {
+		Plugin_BindText(stmt, 1, inst->xid);
+		Plugin_BindText(stmt, 2, fields->name);
+		int rc = sqlite3_step(stmt);
+		if (rc == SQLITE_ROW) id = sqlite3_column_int64(stmt, 0);
+		ok = rc == SQLITE_DONE || (rc == SQLITE_ROW && id > 0 && id <= INT_MAX);
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	}
+	if (ok) {
+		sql = id ? xrtFormat("UPDATE %s SET name=?1,[desc]=?2,sort=?3,updateTime=?4,isDelete=0%s WHERE id=?5",
+				table, groupID ? ",groupID=?6" : "")
+			: xrtFormat("INSERT INTO %s(name,[desc],sort,createTime,updateTime,isDelete,plugin_xid%s) "
+				"VALUES(?1,?2,?3,?4,?4,0,?5%s)", table, groupID ? ",groupID" : "", groupID ? ",?6" : "");
+		ok = sql && sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK;
+		xrtFree(sql);
+	}
+	if (ok) {
+		Plugin_BindText(stmt, 1, fields->name);
+		Plugin_BindText(stmt, 2, fields->description);
+		sqlite3_bind_int(stmt, 3, fields->sort);
+		sqlite3_bind_int64(stmt, 4, XAdmin_UnixNowUs());
+		if (id) sqlite3_bind_int64(stmt, 5, id);
+		else Plugin_BindText(stmt, 5, inst->xid);
+		if (groupID) sqlite3_bind_int(stmt, 6, *groupID);
+		ok = DB_Write(stmt, true);
+		sqlite3_finalize(stmt);
+		if (ok && !id) id = Plugin_LastRow();
+		ok = ok && id > 0 && id <= INT_MAX;
+	}
+	/* 权限、默认授权和台账必须一起提交，失败时不得返回旧的 last_insert_rowid。 */
+	if (ok && groupID && fields->scope == XADMIN_AUTH_SCOPE_ADMIN) ok = Plugin_GrantDefaultRole((int)id);
+	if (ok) {
+		char ref[24];
+		snprintf(ref, sizeof(ref), "%d", (int)id);
+		ok = Plugin_LedgerAdd(inst, type, fields->key ? fields->key : fields->name, ref, "soft_delete");
+	}
+	if (!DB_EndWrite(ok)) return 0;
+	Plugin_ReloadPermissionCaches();
+	return (int)id;
+}
+
 int XAdmin_RegisterAuthGroup(XAdminPluginHandle plugin_handle, const XAdminAuthGroupDecl* decl, int* out_group_id, XAdminAuthGroupToken* token)
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
-	sqlite3_stmt* stmt = NULL;
-	const char* sTable = (decl && decl->scope == XADMIN_AUTH_SCOPE_MEMBER) ? "memberAuthGroup" : "authGroup";
-	int id;
-	if (!inst || !inst->started || !decl || !decl->name) return -1;
-	/* 幂等 upsert：同插件同 name 复用并复活旧行 */
-	id = 0;
-	if (sqlite3_prepare_v2(G_DB, xrtFormat(
-		"SELECT id FROM %s WHERE plugin_xid=? AND name=? ORDER BY id DESC LIMIT 1;", sTable),
-		-1, &stmt, NULL) == SQLITE_OK) {
-		Plugin_BindText(stmt, 1, inst->xid);
-		Plugin_BindText(stmt, 2, decl->name);
-		if (sqlite3_step(stmt) == SQLITE_ROW) id = sqlite3_column_int(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
-	if (id > 0) {
-		if (sqlite3_prepare_v2(G_DB, xrtFormat(
-			"UPDATE %s SET name=?, [desc]=?, sort=?, updateTime=?, isDelete=0 WHERE id=?;", sTable),
-			-1, &stmt, NULL) != SQLITE_OK)
-			return -1;
-		Plugin_BindText(stmt, 1, decl->name);
-		Plugin_BindText(stmt, 2, decl->description);
-		sqlite3_bind_int(stmt, 3, decl->sort);
-		sqlite3_bind_int64(stmt, 4, XAdmin_UnixNowUs());
-		sqlite3_bind_int(stmt, 5, id);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	} else {
-		if (sqlite3_prepare_v2(G_DB, xrtFormat(
-			"INSERT INTO %s (name, [desc], sort, createTime, updateTime, isDelete, plugin_xid) VALUES (?, ?, ?, ?, ?, 0, ?);", sTable),
-			-1, &stmt, NULL) != SQLITE_OK)
-			return -1;
-		Plugin_BindText(stmt, 1, decl->name);
-		Plugin_BindText(stmt, 2, decl->description);
-		sqlite3_bind_int(stmt, 3, decl->sort);
-		sqlite3_bind_int64(stmt, 4, XAdmin_UnixNowUs());
-		sqlite3_bind_int64(stmt, 5, XAdmin_UnixNowUs());
-		Plugin_BindText(stmt, 6, inst->xid);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-		id = (int)Plugin_LastRow();
-	}
+	int id = decl ? Plugin_SavePermission(inst, decl, NULL) : 0;
+	if (!id) return -1;
 	if (out_group_id) *out_group_id = id;
-	Plugin_LedgerAdd(inst, (decl->scope == XADMIN_AUTH_SCOPE_MEMBER) ? "member_auth_group" : "admin_auth_group",
-		decl->key ? decl->key : decl->name, xrtFormat("%d", id), "soft_delete");
 	if (token) *token = ((XAdminAuthGroupToken)3 << 40) | (uint64)id;
-	Plugin_ReloadPermissionCaches();
 	return 0;
 }
 
@@ -1361,76 +1389,12 @@ int XAdmin_UnregisterAuthGroup(XAdminAuthGroupToken token)
 int XAdmin_RegisterAuth(XAdminPluginHandle plugin_handle, const XAdminAuthDecl* decl, int* out_auth_id, XAdminAuthToken* token)
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
-	sqlite3_stmt* stmt = NULL;
-	const char* sTable = (decl && decl->scope == XADMIN_AUTH_SCOPE_MEMBER) ? "memberAuth" : "auth";
-	int id;
-	if (!inst || !inst->started || !decl || !decl->name) return -1;
-	/* 幂等 upsert：同插件同 name 复用并复活旧行 */
-	id = 0;
-	if (sqlite3_prepare_v2(G_DB, xrtFormat(
-		"SELECT id FROM %s WHERE plugin_xid=? AND name=? ORDER BY id DESC LIMIT 1;", sTable),
-		-1, &stmt, NULL) == SQLITE_OK) {
-		Plugin_BindText(stmt, 1, inst->xid);
-		Plugin_BindText(stmt, 2, decl->name);
-		if (sqlite3_step(stmt) == SQLITE_ROW) id = sqlite3_column_int(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
-	if (id > 0) {
-		if (sqlite3_prepare_v2(G_DB, xrtFormat(
-			"UPDATE %s SET groupID=?, name=?, [desc]=?, sort=?, updateTime=?, isDelete=0 WHERE id=?;", sTable),
-			-1, &stmt, NULL) != SQLITE_OK)
-			return -1;
-		sqlite3_bind_int(stmt, 1, decl->group_id);
-		Plugin_BindText(stmt, 2, decl->name);
-		Plugin_BindText(stmt, 3, decl->description);
-		sqlite3_bind_int(stmt, 4, decl->sort);
-		sqlite3_bind_int64(stmt, 5, XAdmin_UnixNowUs());
-		sqlite3_bind_int(stmt, 6, id);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	} else {
-		if (sqlite3_prepare_v2(G_DB, xrtFormat(
-			"INSERT INTO %s (groupID, name, [desc], sort, createTime, updateTime, isDelete, plugin_xid) VALUES (?, ?, ?, ?, ?, ?, 0, ?);", sTable),
-			-1, &stmt, NULL) != SQLITE_OK)
-			return -1;
-		sqlite3_bind_int(stmt, 1, decl->group_id);
-		Plugin_BindText(stmt, 2, decl->name);
-		Plugin_BindText(stmt, 3, decl->description);
-		sqlite3_bind_int(stmt, 4, decl->sort);
-		sqlite3_bind_int64(stmt, 5, XAdmin_UnixNowUs());
-		sqlite3_bind_int64(stmt, 6, XAdmin_UnixNowUs());
-		Plugin_BindText(stmt, 7, inst->xid);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-		id = (int)Plugin_LastRow();
-	}
+	if (!decl) return -1;
+	XAdminAuthGroupDecl fields = {decl->scope, decl->key, decl->name, decl->description, decl->sort};
+	int id = Plugin_SavePermission(inst, &fields, &decl->group_id);
+	if (!id) return -1;
 	if (out_auth_id) *out_auth_id = id;
-	Plugin_LedgerAdd(inst, (decl->scope == XADMIN_AUTH_SCOPE_MEMBER) ? "member_auth" : "admin_auth",
-		decl->key ? decl->key : decl->name, xrtFormat("%d", id), "soft_delete");
 	if (token) *token = ((XAdminAuthToken)4 << 40) | (uint64)id;
-	/* v1 GrantDefaultAdminRoleAuth：后台新权限自动授予超管（role 1）。
-	 * v3 权限模型无 role 1 旁路，不授予则超管访问新插件管理路由 403。 */
-	if (decl->scope == XADMIN_AUTH_SCOPE_ADMIN) {
-		str authList = NULL;
-		sqlite3_stmt* rt = NULL;
-		if (sqlite3_prepare_v2(G_DB, "SELECT authList FROM role WHERE id=1 AND isDelete=0;", -1, &rt, NULL) == SQLITE_OK) {
-			if (sqlite3_step(rt) == SQLITE_ROW) authList = (str)sqlite3_column_text(rt, 0);
-			/* 借出文本在 UPDATE 前完成解析判断 */
-			if (authList && authList[0]) {
-				xvalue* arr = JsonParseN(authList, 0);
-				bool has = false;
-				uint32 i;
-				if (arr && xrtValueType(arr) == XVALUE_ARRAY)
-					for (i = 0; i < ValueCount(arr); i++)
-						if (ValueIntOf(xrtValueArrayGet(arr, i)) == id) { has = true; break; }
-				xrtValueRelease(arr);
-				if (!has)
-					Plugin_Exec(xrtFormat("UPDATE role SET authList = trim(authList, ']') || ', %d]', updateTime=%lld WHERE id=1;", id, XAdmin_UnixNowUs()));
-			}
-			sqlite3_finalize(rt);
-		}
-	}
-	Plugin_ReloadPermissionCaches();
 	return 0;
 }
 

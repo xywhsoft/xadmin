@@ -117,7 +117,22 @@ def main():
                 hold.unlink()
             wait_for(lambda: not entered.exists(), 'callback did not finish')
 
+        # Failure at any permission registration step must leave no new role grant or permission.
+        original_grants = sql('SELECT authList FROM role WHERE id=1')[0][0] + ' \n'
+        sql('UPDATE role SET authList=? WHERE id=1', (original_grants,))
+        for event in ("INSERT ON authGroup", "INSERT ON auth", "UPDATE OF authList ON role",
+                      "INSERT ON plugin_resource WHEN NEW.resource_type='admin_auth'"):
+            sql(f"CREATE TRIGGER skip_grant BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
+            submit('/admin/plugin/enable', {'name': xid}, False)
+            sql('DROP TRIGGER skip_grant')
+            assert sql('SELECT authList FROM role WHERE id=1') == [(original_grants,)], event
+            assert not sql('SELECT id FROM auth WHERE plugin_xid=?', (xid,)), event
+            assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND status='active'", (xid,)), event
+
         submit('/admin/plugin/enable', {'name': xid})
+        permission = sql('SELECT id FROM auth WHERE plugin_xid=?', (xid,))[0][0]
+        expected = json.loads(original_grants) + [permission]
+        assert json.loads(sql('SELECT authList FROM role WHERE id=1')[0][0]) == expected
         check_dispatch('runtime-registration')
         label = 'release config test'
         submit('/admin/plugin/settings', {'name': xid, 'config': {'welcomeMessage': label}})
@@ -156,6 +171,7 @@ def main():
         row = refreshed[xid]
         assert row['title'] == title
         assert row['loaded'] and row['enabled'] and row['generation'] == new
+        assert json.loads(sql('SELECT authList FROM role WHERE id=1')[0][0]) == expected
         check_dispatch('startup-registration')
 
         # Failure on the second write must not reserve a registry slot or block retry.
