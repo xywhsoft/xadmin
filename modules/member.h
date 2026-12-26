@@ -85,7 +85,7 @@ void Member_Init()
 
 	// memberGroup 表 - 根据 ID 获取前台用户组记录
 	sqlite3_prepare_v3(db,
-		"SELECT id, name, desc, authList, authLevel, createTime, updateTime "
+		"SELECT id, name, desc, authList, authLevel, createTime, updateTime, isDelete "
 		"FROM memberGroup WHERE id = ? AND isDelete = 0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mgroup_get, NULL);
 	
@@ -182,7 +182,7 @@ void Member_Init()
 	
 	// 缓存用 SQL - 获取所有前台用户组数据
 	sqlite3_prepare_v3(db,
-		"SELECT id, name, desc, authList, authLevel FROM memberGroup WHERE isDelete = 0 ORDER BY id ASC",
+		"SELECT id, name, authList, authLevel FROM memberGroup WHERE isDelete = 0 ORDER BY id ASC",
 		-1, SQL_PREPARE_DEFAULT, &stmt_cache_mgroup, NULL);
 	
 	// 缓存用 SQL - 获取所有前台 URI 记录（从 uris 表筛选 isBackend=0 的前台接口）

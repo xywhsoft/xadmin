@@ -33,8 +33,7 @@ static void XAdmin_Dispatch(XAdminRequest* req, const RouteInfo* route, bool ali
 		if (route->bAdmin && route->bPutLog) Logs_Add(req, session, route->bMaskBody);
 		if (xrtValueType(session) == XVALUE_OBJECT) {
 			int64 role = ValueInt(session, route->bAdmin ? "roleID" : "groupId");
-			xvalue* rights = XAdminIDCacheGetValue(route->bAdmin ? G_CACHE_RoleAuth : G_CACHE_MemberGroupAuth, role);
-			ok = ValueBool(rights, route->Path);
+			ok = Auth_CachedGrant(route, role);
 			if (!ok && route->AuthID > 0) ok = route->bAdmin ? Auth_DBRoleGetAccess(role, route->AuthID, NULL)
 			                                : MemberAuth_DBGroupGetAccess(role, route->AuthID, NULL);
 			if (!ok) {

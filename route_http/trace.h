@@ -145,19 +145,11 @@ void Request_Trace_Overview(XS_ServerObject objServer, XS_HostObject objHost, XS
 
 	// 权限缓存信息
 	xvalue* tblAuth = ValueObject();
-	ValueSetBool(tblAuth, "roleAuth_exists", G_CACHE_RoleAuth != NULL);
+	ValueSetBool(tblAuth, "roleAuth_exists", G_CACHE_RoleGrants != NULL);
 	ValueSetBool(tblAuth, "auth_exists", G_CACHE_Auth != NULL);
 	ValueSetBool(tblAuth, "group_exists", G_CACHE_Group != NULL);
 	ValueSetBool(tblAuth, "role_exists", G_CACHE_Role != NULL);
-	if ( G_CACHE_RoleAuth != NULL ) {
-		if ( xrtValueType(G_CACHE_RoleAuth) == XVALUE_ARRAY ) {
-			ValueSetInt(tblAuth, "roleAuth_count", ValueCount(G_CACHE_RoleAuth));
-		} else if ( xrtValueType(G_CACHE_RoleAuth) == XVALUE_OBJECT ) {
-			ValueSetInt(tblAuth, "roleAuth_count", ValueCount(G_CACHE_RoleAuth));
-		} else if ( xrtValueType(G_CACHE_RoleAuth) == XVALUE_INT_MAP ) {
-			ValueSetInt(tblAuth, "roleAuth_count", ValueCount(G_CACHE_RoleAuth));
-		}
-	}
+	if (G_CACHE_RoleGrants) ValueSetInt(tblAuth, "roleAuth_count", ValueCount(G_CACHE_Role));
 	if ( G_CACHE_Auth != NULL ) {
 		ValueSetInt(tblAuth, "auth_count", ValueCount(G_CACHE_Auth));
 	}
@@ -266,20 +258,22 @@ void Request_Trace_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	xvalue* tblData = ValueObject();
 
 	if ( (strcmp(sType, "all") == 0) || (strcmp(sType, "roleAuth") == 0) ) {
-		if ( G_CACHE_RoleAuth != NULL ) {
+		/* 诊断接口沿用角色列表的顺序和元数据，不暴露内部授权集合。 */
+		if (G_CACHE_RoleGrants) {
 			xvalue* tblRoleAuth = ValueObject();
-			xvalue* objRole1 = XAdminIDCacheGetValue(G_CACHE_RoleAuth, 1);
-			xvalue* objRole2 = XAdminIDCacheGetValue(G_CACHE_RoleAuth, 2);
-			xvalue* objItem0 = (xrtValueType(G_CACHE_RoleAuth) == XVALUE_ARRAY && xrtValueCount(G_CACHE_RoleAuth) > 0) ? xrtValueArrayGet(G_CACHE_RoleAuth, 0) : NULL;
-			xvalue* objItem1 = (xrtValueType(G_CACHE_RoleAuth) == XVALUE_ARRAY && xrtValueCount(G_CACHE_RoleAuth) > 1) ? xrtValueArrayGet(G_CACHE_RoleAuth, 1) : NULL;
-			ValueSetInt(tblRoleAuth, "cacheType", xrtValueType(G_CACHE_RoleAuth));
-			if ( xrtValueType(G_CACHE_RoleAuth) == XVALUE_ARRAY ) {
-				ValueSetInt(tblRoleAuth, "count", ValueCount(G_CACHE_RoleAuth));
-			} else if ( xrtValueType(G_CACHE_RoleAuth) == XVALUE_OBJECT ) {
-				ValueSetInt(tblRoleAuth, "count", ValueCount(G_CACHE_RoleAuth));
-			} else if ( xrtValueType(G_CACHE_RoleAuth) == XVALUE_INT_MAP ) {
-				ValueSetInt(tblRoleAuth, "count", ValueCount(G_CACHE_RoleAuth));
+			xvalue* objRole1 = NULL;
+			xvalue* objRole2 = NULL;
+			size_t count = ValueCount(G_CACHE_Role);
+			for (size_t i = 0; i < count && (!objRole1 || !objRole2); i++) {
+				xvalue* row = xrtValueArrayGet(G_CACHE_Role, i);
+				int64 id = ValueInt(row, "id");
+				if (id == 1) objRole1 = row;
+				if (id == 2) objRole2 = row;
 			}
+			xvalue* objItem0 = count ? xrtValueArrayGet(G_CACHE_Role, 0) : NULL;
+			xvalue* objItem1 = count > 1 ? xrtValueArrayGet(G_CACHE_Role, 1) : NULL;
+			ValueSetInt(tblRoleAuth, "cacheType", xrtValueType(G_CACHE_Role));
+			ValueSetInt(tblRoleAuth, "count", count);
 			ValueSetBool(tblRoleAuth, "role1_exists", objRole1 != NULL);
 			ValueSetBool(tblRoleAuth, "item0_exists", objItem0 != NULL);
 			ValueSetBool(tblRoleAuth, "item1_exists", objItem1 != NULL);

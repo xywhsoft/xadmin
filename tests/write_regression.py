@@ -159,6 +159,14 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
         session = login('level_admin')
         path = '/admin/option?file=level-regression.json'
         call('GET', path, auth=session)
+        # Keep the session and level. Only the role's actual grants change.
+        for grants in ('[]', 'broken', json.dumps([auth_id + 2**32])):
+            call('PUT', '/admin/auth/role', dict(role, id=role_id, authList=grants))
+            assert request(port, 'GET', path, cookie=session)[0] == 403
+        execute('UPDATE role SET authList=? WHERE id=?', (role['authList'], role_id))
+        call('GET', path, auth=session)  # a cache miss still consults the current row
+        call('PUT', '/admin/auth/role', dict(role, id=role_id, authList=json.dumps([auth_id, auth_id])))
+        call('GET', path, auth=session)
         lower = {**role, 'id': role_id, 'authLevel': 0}
         with fail('role'):
             call('PUT', '/admin/auth/role', lower, success=False)
@@ -356,6 +364,14 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
     assert query('SELECT balance FROM member WHERE id=?', (member_id,)) == [(100,)]
 
     balance_cookie = login(username, member=True)
+    # Group 1 and role 1 both hold grant 1. They must remain independent.
+    name, desc, grants, level = query('SELECT name,desc,authList,authLevel FROM memberGroup WHERE id=1')[0]
+    group = dict(id=1, name=name, desc=desc, authLevel=level)
+    for ids, expected in [('[]', 403), (grants, 200)]:
+        call('PUT', '/admin/member/group', dict(group, authList=ids))
+        assert request(port, 'GET', '/api/v1/notify/list', cookie=balance_cookie)[0] == expected
+        assert request(port, 'GET', '/admin/view/tool/reload', cookie=cookie)[0] == 200
+    print('PASS independent member grants and live role grants on existing sessions')
     execute("INSERT INTO memberBalanceLog(memberId,amount) SELECT id,42 FROM member WHERE username='write_api'")
     history = '/api/v1/balance/log?limit=100&page='
     rows = api('GET', history + '1', auth=balance_cookie)['data']

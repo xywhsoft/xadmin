@@ -113,7 +113,7 @@ static bool Auth_CompileSQL(void)
 	}
 	
 	// 棰勭紪璇?SQL 璇彞 - role 琛?
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT * FROM role WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_role_get, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id,name,desc,authList,authLevel,createTime,updateTime,isDelete FROM role WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_role_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_role_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -356,348 +356,100 @@ XAdminValuePublishShared(arrRet);
 
 
 
-// 閲嶆柊鍔犺浇鍏ㄥ眬缂撳瓨 - 涓や唤缂撳瓨锛欸_CACHE_Role 涓?ComboBox 鍒楄〃缂撳瓨銆丟_CACHE_RoleAuth 涓烘潈闄愭槧灏勮〃缂撳瓨
-static int XAdminIDCacheFormatKey(int64 id, char sKey[32])
+/* 两个查询的列顺序一致。登录、动态路由及未命中的授权仍向数据库复核。 */
+static xvalue* Auth_GrantList(sqlite3_stmt* stmt, int column)
 {
-	int iLen;
-
-	if ( sKey == NULL || id <= 0 ) {
-		return 0;
-	}
-
-	sKey[0] = 'i';
-	sKey[1] = 'd';
-	sKey[2] = ':';
-	iLen = sprintf(sKey + 3, "%lld", (long long)id);
-	if ( iLen <= 0 || iLen >= 29 ) {
-		return 0;
-	}
-	sKey[iLen + 3] = '\0';
-
-	return iLen + 3;
-}
-
-
-
-static xvalue* XAdminIndexedCacheGetValue(xvalue* objIndexCache, xvalue* objValueCache, int64 id)
-{
-	int64 iIndex;
-
-	if ( objIndexCache == NULL || objValueCache == NULL || id <= 0 ) {
-		return NULL;
-	}
-
-	if ( xrtValueType(objIndexCache) != XVALUE_INT_MAP || xrtValueType(objValueCache) != XVALUE_ARRAY ) {
-		return NULL;
-	}
-
-	iIndex = ValueMapInt(objIndexCache, id);
-	if ( iIndex <= 0 || iIndex > xrtValueCount(objValueCache) ) {
-		return NULL;
-	}
-
-	return xrtValueArrayGet(objValueCache, (uint32)(iIndex - 1));
-}
-
-
-
-static xvalue* XAdminIDCacheGetValue(xvalue* objCache, int64 id)
-{
-	char sKey[32];
-	int iKeyLen;
-
-	if ( objCache == NULL || id <= 0 ) {
-		return NULL;
-	}
-
-	if ( xrtValueType(objCache) == XVALUE_ARRAY ) {
-		for ( int i = 0; i < xrtValueCount(objCache); i++ ) {
-			xvalue* tblItem = xrtValueArrayGet(objCache, i);
-			if ( tblItem && (xrtValueType(tblItem) == XVALUE_OBJECT) ) {
-				int64 iItemID = ValueInt(tblItem, "id");
-				if ( iItemID <= 0 ) {
-					iItemID = ValueInt(tblItem, "__id__");
-				}
-				if ( iItemID == id ) {
-					return tblItem;
-				}
-			}
-		}
-		if ( objCache == G_CACHE_RoleAuth ) {
-			return XAdminIndexedCacheGetValue(G_CACHE_RoleAuthIndex, G_CACHE_RoleAuth, id);
-		}
-		if ( objCache == G_CACHE_MemberGroupAuth ) {
-			return XAdminIndexedCacheGetValue(G_CACHE_MemberGroupAuthIndex, G_CACHE_MemberGroupAuth, id);
-		}
-		return NULL;
-	}
-
-	if ( xrtValueType(objCache) == XVALUE_OBJECT ) {
-		iKeyLen = XAdminIDCacheFormatKey(id, sKey);
-		if ( iKeyLen <= 0 ) {
-			return NULL;
-		}
-		return ValueGet(objCache, sKey);
-	}
-
-	if ( xrtValueType(objCache) == XVALUE_INT_MAP ) {
-		return ValueMapGet(objCache, id);
-	}
-
+	const char* text = (const char*)sqlite3_column_text(stmt, column);
+	int size = sqlite3_column_bytes(stmt, column);
+	if (!text || size <= 2) return NULL;
+	xvalue* ids = JsonParseN(text, size);
+	if (xrtValueType(ids) == XVALUE_ARRAY) return ids;
+	xrtValueRelease(ids);
 	return NULL;
 }
 
-
-
-static bool XAdminIDCacheGetBool(xvalue* objCache, int64 id)
+static bool Auth_DBGetAccess(sqlite3_stmt* stmt, int64 id, int64 grant, int64* level)
 {
-	return ValueBoolOf(XAdminIDCacheGetValue(objCache, id));
-}
-
-
-
-static int64 XAdminIDCacheGetInt(xvalue* objCache, int64 id)
-{
-	return ValueIntOf(XAdminIDCacheGetValue(objCache, id));
-}
-
-
-
-static bool XAdminIDArrayContainsInt(xvalue* objIDs, int64 id)
-{
-	if ( objIDs == NULL || id <= 0 ) {
-		return false;
-	}
-
-	if ( xrtValueType(objIDs) == XVALUE_ARRAY ) {
-		for ( int i = 0; i < xrtValueCount(objIDs); i++ ) {
-			if ( ValueArrayInt(objIDs, i) == id ) {
-				return true;
+	if (level) *level = -1;
+	if (!stmt || id <= 0) return false;
+	bool allowed = false;
+	sqlite3_bind_int64(stmt, 1, id);
+	if (sqlite3_step(stmt) == SQLITE_ROW && !sqlite3_column_int64(stmt, 7)) {
+		if (level) *level = sqlite3_column_int64(stmt, 4);
+		allowed = grant <= 0;
+		if (!allowed) {
+			xvalue* ids = Auth_GrantList(stmt, 3);
+			for (size_t i = 0; i < ValueCount(ids); i++) {
+				if (ValueArrayInt(ids, i) == grant) { allowed = true; break; }
 			}
+			xrtValueRelease(ids);
 		}
-		return false;
 	}
-
-	return XAdminIDCacheGetBool(objIDs, id);
+	sqlite3_reset(stmt);
+	return allowed;
 }
 
-
-
-static bool Auth_DBRoleGetAccess(int64 iRoleID, int64 iAuthID, int64* pAuthLevel)
+static bool Auth_DBRoleGetAccess(int64 role, int64 grant, int64* level)
 {
-	bool bAllowed = false;
-	str sAuthList = NULL;
-	xvalue* arrAuth = NULL;
-
-	if ( pAuthLevel ) {
-		*pAuthLevel = -1;
-	}
-	if ( iRoleID <= 0 ) {
-		return false;
-	}
-
-	sqlite3_bind_int64(stmt_role_get, 1, iRoleID);
-	if ( sqlite3_step(stmt_role_get) == SQLITE_ROW ) {
-		if ( sqlite3_column_int64(stmt_role_get, 7) == 0 ) {
-			if ( pAuthLevel ) {
-				*pAuthLevel = sqlite3_column_int64(stmt_role_get, 4);
-			}
-			if ( iAuthID <= 0 ) {
-				bAllowed = true;
-			} else {
-				sAuthList = (str)sqlite3_column_text(stmt_role_get, 3);
-				if ( sAuthList && strlen(sAuthList) > 2 ) {
-					arrAuth = JsonParseN(sAuthList, 0);
-					if ( arrAuth && (xrtValueType(arrAuth) == XVALUE_ARRAY) ) {
-						bAllowed = XAdminIDArrayContainsInt(arrAuth, iAuthID);
-					}
-					if ( arrAuth ) {
-						xrtValueRelease(arrAuth);
-					}
-				}
-			}
-		}
-	}
-	sqlite3_reset(stmt_role_get);
-	return bAllowed;
+	return Auth_DBGetAccess(stmt_role_get, role, grant, level);
 }
 
-
-
-static bool XAdminIDCacheSetValue(xvalue* objCache, int64 id, xvalue* pVal, bool bColloc)
+/* 请求锁内用角色或用户组 ID 索引权限集合。路径和授权的对应关系由当前路由提供。 */
+static bool Auth_CachedGrant(const RouteInfo* route, int64 id)
 {
-	char sKey[32];
-	int iKeyLen;
-
-	if ( objCache == NULL || id <= 0 ) {
-		return false;
-	}
-
-	if ( xrtValueType(objCache) == XVALUE_OBJECT ) {
-		iKeyLen = XAdminIDCacheFormatKey(id, sKey);
-		if ( iKeyLen <= 0 ) {
-			return false;
-		}
-		return bColloc ? xrtValueObjectSetNew(objCache, xrtStrViewN(sKey, (size_t)iKeyLen), pVal)
-		              : xrtValueObjectSet(objCache, xrtStrViewN(sKey, (size_t)iKeyLen), pVal);
-	}
-
-	if ( xrtValueType(objCache) == XVALUE_INT_MAP ) {
-		return bColloc ? xrtValueIntMapSetNew(objCache, id, pVal)
-		              : xrtValueIntMapSet(objCache, id, pVal);
-	}
-
-	return false;
+	if (route->bDynamic || id <= 0 || !route->AuthID) return false;
+	xmap* grants = route->bAdmin ? G_CACHE_RoleGrants : G_CACHE_MemberGrants;
+	int64 key[2] = {id, route->AuthID};
+	return grants && xrtMapHas(grants, KeyViewN((const char*)key, sizeof(key)));
 }
 
-
-
-static bool XAdminIDCacheSetBool(xvalue* objCache, int64 id, bool bVal)
+static bool Auth_AddGrants(xmap* grants, int64 id, xvalue* ids)
 {
-	return XAdminIDCacheSetValue(objCache, id, xrtValueBool(bVal), true);
+	for (size_t i = 0; i < ValueCount(ids); i++) {
+		int64 key[2] = {id, ValueArrayInt(ids, i)};
+		if (key[1] > 0 && !xrtMapGetOrAdd(grants, KeyViewN((const char*)key, sizeof(key)), NULL)) return false;
+	}
+	return true;
 }
 
-
-
-static bool XAdminIDCacheSetInt(xvalue* objCache, int64 id, int64 iVal)
+static void Auth_ReloadSubjects(sqlite3_stmt* stmt, xvalue** list, xmap** index)
 {
-	return XAdminIDCacheSetValue(objCache, id, xrtValueInt(iVal), true);
+	xvalue* rows = ValueArray();
+	xmap* grants = xrtMapCreate(1);
+	int rc = SQLITE_ERROR;
+	while (rows && grants && stmt && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		int64 id = sqlite3_column_int64(stmt, 0);
+		xvalue* row = ValueObject();
+		if (!row || !ValueSetInt(row, "id", id) ||
+			!ValueSetText(row, "name", (const char*)sqlite3_column_text(stmt, 1)) ||
+			!ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 3))) {
+			xrtValueRelease(row);
+			break;
+		}
+		if (!ValueArrayOwn(rows, row)) break;
+		xvalue* ids = Auth_GrantList(stmt, 2);
+		bool ok = Auth_AddGrants(grants, id, ids);
+		xrtValueRelease(ids);
+		if (!ok) break;
+	}
+	sqlite3_reset(stmt);
+	if (rc != SQLITE_DONE) {
+		/* 无法完整加载时撤下旧授权，避免权限撤销后继续命中。 */
+		xrtValueRelease(rows);
+		xrtMapDestroy(grants);
+		rows = NULL;
+		grants = NULL;
+	}
+	CacheRetire(*list);
+	xrtMapDestroy(*index);
+	*list = rows;
+	*index = grants;
 }
 
-
-
-/* F6：单次遍历收集 AuthID -> URI 清单，重建时每角色按 authList 点取，
- * 取代"每角色遍历全部路由"的 O(角色×路由) 写路径劣化（实测角色过千后
- * 每次权限写秒级劣化；语义不变，仍同步重建、写后即时生效）。 */
-static bool AuthCollectURIProc(xbytesview key, RouteInfo* pInfo, void* pArg)
+static void Auth_ReloadCache(void)
 {
-	xvalue* mapAuthURIs = (xvalue*)pArg;
-	char sKey[32];
-	int iKeyLen;
-	xvalue* arrURIs;
-	if ( !pInfo->bAuth || (pInfo->AuthID <= 0) ) {
-		return false;
-	}
-	iKeyLen = XAdminIDCacheFormatKey((int64)pInfo->AuthID, sKey);
-	if ( iKeyLen <= 0 ) {
-		return false;
-	}
-	arrURIs = ValueGet(mapAuthURIs, sKey);
-	if ( (arrURIs == NULL) || (xrtValueType(arrURIs) != XVALUE_ARRAY) ) {
-		arrURIs = XAdminCreateSharedArrayValue();
-		if ( (arrURIs == NULL) || !ValueSetOwn(mapAuthURIs, sKey, arrURIs) ) {
-			if ( arrURIs != NULL ) xrtValueRelease(arrURIs);
-			return false;
-		}
-	}
-	ValueArrayOwn(arrURIs, xrtValueString(xrtStrViewN((const char*)key.Data, key.Size)));
-	return false;
+	Auth_ReloadSubjects(stmt_cache_role, &G_CACHE_Role, &G_CACHE_RoleGrants);
 }
-void Auth_ReloadCache()
-{
-	// 使用预编译语句查询数据
-	xvalue* arrRet = XAdminCreateSharedArrayValue();
-	xvalue* lstRet = XAdminCreateSharedArrayValue();
-	xvalue* idxRet = XAdminCreateSharedListValue();
-	xvalue* lvlRet = XAdminCreateSharedListValue();
-	xvalue* mapAuthURIs = XAdminCreateSharedTableValue();
-
-	MapWalk(G_StaticRouteTableHTTP, (MapWalkProc)AuthCollectURIProc, mapAuthURIs);
-
-while ( sqlite3_step(stmt_cache_role) == SQLITE_ROW ) {
-		// 娣诲姞鍒板垪琛ㄧ紦瀛?
-		xvalue* tblRow = XAdminCreateSharedTableValue();
-		int64 id = sqlite3_column_int64(stmt_cache_role, 0);
-		str name = (str)sqlite3_column_text(stmt_cache_role, 1);
-		int64 authLevel = sqlite3_column_int64(stmt_cache_role, 3);
-		ValueSetInt(tblRow, "id", id);
-		ValueSetText(tblRow, "name", name);
-		ValueSetInt(tblRow, "authLevel", authLevel);
-		ValueArrayOwn(arrRet, tblRow);
-		// 瑙ｆ瀽鏉冮檺鍒嗙粍鍒楄〃 - 杞崲涓?list 鏂逛究鎸塈D绱㈠紩
-		xvalue* listAuth = NULL;
-		str sAuthList = (str)sqlite3_column_text(stmt_cache_role, 2);
-		if ( sAuthList && (strlen(sAuthList) > 2) ) {
-			xvalue* arrAuth = JsonParseN(sAuthList, 0);
-			if ( arrAuth && (xrtValueType(arrAuth) == XVALUE_ARRAY) ) {
-				listAuth = arrAuth;
-			} else if ( arrAuth ) {
-				xrtValueRelease(arrAuth);
-			}
-		}
-		// 构建对应角色的 URI 权限字典（F6：按 authList 从预收集清单点取）
-		xvalue* tblURI = XAdminCreateSharedTableValue();
-		if ( listAuth && (xrtValueType(listAuth) == XVALUE_ARRAY) ) {
-			for ( int iAuth = 0; iAuth < xrtValueCount(listAuth); iAuth++ ) {
-				char sKey[32];
-				int iKeyLen = XAdminIDCacheFormatKey(ValueArrayInt(listAuth, iAuth), sKey);
-				xvalue* arrURIs = (iKeyLen > 0) ? ValueGet(mapAuthURIs, sKey) : NULL;
-				if ( (arrURIs != NULL) && (xrtValueType(arrURIs) == XVALUE_ARRAY) ) {
-					for ( int iURI = 0; iURI < xrtValueCount(arrURIs); iURI++ ) {
-						str sURI = ValueArrayText(arrURIs, iURI);
-						if ( sURI != NULL ) {
-							ValueSetBool(tblURI, sURI, true);
-						}
-					}
-				}
-			}
-		}
-		if ( listAuth ) {
-			xrtValueRelease(listAuth);
-		}
-		// 鏉冮檺瀛楀吀娣诲姞鍏冩暟鎹?
-		ValueSetInt(tblURI, "id", id);
-		ValueSetText(tblURI, "name", name);
-		ValueSetInt(tblURI, "authLevel", authLevel);
-		ValueSetInt(tblURI, "__id__", id);
-		ValueSetText(tblURI, "__name__", name);
-		ValueSetInt(tblURI, "__authLevel__", authLevel);
-		// 灏嗘暣鐞嗗ソ鐨勬潈闄愬瓧鍏告坊鍔犲埌缂撳瓨琛?
-		ValueArrayOwn(lstRet, tblURI);
-		ValueMapSetInt(idxRet, id, xrtValueCount(lstRet));
-		ValueMapSetInt(lvlRet, id, authLevel);
-	}
-	sqlite3_reset(stmt_cache_role);
-	XAdminValuePublishShared(arrRet);
-	XAdminValuePublishShared(lstRet);
-	XAdminValuePublishShared(idxRet);
-	XAdminValuePublishShared(lvlRet);
-	xrtValueRelease(mapAuthURIs);
-	
-	// 鏇挎崲鍏ㄥ眬缂撳瓨 - 瑙掕壊鍒楄〃锛堣繖鏍峰啓鏄负浜嗗绾跨▼鍚屾鏃犲啿绐侊級
-	if ( G_CACHE_Role ) {
-		xvalue* oldCache = G_CACHE_Role;
-		G_CACHE_Role = arrRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_Role = arrRet;
-	}
-	
-	// 鏇挎崲鍏ㄥ眬缂撳瓨 - 瑙掕壊鏉冮檺琛紙杩欐牱鍐欐槸涓轰簡澶氱嚎绋嬪悓姝ユ棤鍐茬獊锛?
-	if ( G_CACHE_RoleAuth ) {
-		xvalue* oldCache = G_CACHE_RoleAuth;
-		G_CACHE_RoleAuth = lstRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_RoleAuth = lstRet;
-	}
-	if ( G_CACHE_RoleAuthIndex ) {
-		xvalue* oldCache = G_CACHE_RoleAuthIndex;
-		G_CACHE_RoleAuthIndex = idxRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_RoleAuthIndex = idxRet;
-	}
-	if ( G_CACHE_RoleAuthLevel ) {
-		xvalue* oldCache = G_CACHE_RoleAuthLevel;
-		G_CACHE_RoleAuthLevel = lvlRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_RoleAuthLevel = lvlRet;
-	}
-}
-
-
 
 /* 自动收录需要鉴权的路由，写入失败时停止遍历。 */
 static bool AuthRouteCheckProc(xbytesview key, void* value, void* param)
@@ -815,9 +567,7 @@ void Auth_Unit()
 	sqlite3_finalize(stmt_cache_uris);
 	
 	// 閲婃斁鍏ㄥ眬缂撳瓨琛?
-	xrtValueRelease(G_CACHE_RoleAuth);
-	xrtValueRelease(G_CACHE_RoleAuthIndex);
-	xrtValueRelease(G_CACHE_RoleAuthLevel);
+	xrtMapDestroy(G_CACHE_RoleGrants);
 	xrtValueRelease(G_CACHE_Auth);
 	xrtValueRelease(G_CACHE_Group);
 	xrtValueRelease(G_CACHE_Role);

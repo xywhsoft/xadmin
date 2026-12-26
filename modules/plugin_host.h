@@ -1086,6 +1086,7 @@ static bool Plugin_ValidDynamicRoute(const XAdminDynamicRouteDecl* decl)
 
 static void Plugin_SetDynamicRoute(RouteInfo* route, PluginInstance* inst, const XAdminDynamicRouteDecl* decl)
 {
+	route->bDynamic = true;
 	route->bAuth = decl->need_auth;
 	route->bAdmin = decl->admin_only;
 	route->AuthID = (uint32)decl->auth_id;

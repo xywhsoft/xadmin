@@ -1,54 +1,8 @@
-
-
-
-
-// 前台用户权限缓存模块 - 与后台 auth.h 对应，完全独立的权限体系
-
-
-
-// ==================== 前台权限分组缓存 ====================
-
-// 缓存前台权限分组列表 - ComboBox 使用
-static bool MemberAuth_DBGroupGetAccess(int64 iGroupID, int64 iAuthID, int64* pAuthLevel)
+/* 前台与后台共用加载逻辑，预编译查询和授权索引各自独立。 */
+static bool MemberAuth_DBGroupGetAccess(int64 group, int64 grant, int64* level)
 {
-	bool bAllowed = false;
-	str sAuthList = NULL;
-	xvalue* arrAuth = NULL;
-
-	if ( pAuthLevel ) {
-		*pAuthLevel = -1;
-	}
-	if ( iGroupID <= 0 ) {
-		return false;
-	}
-
-	sqlite3_bind_int64(stmt_mgroup_get, 1, iGroupID);
-	if ( sqlite3_step(stmt_mgroup_get) == SQLITE_ROW ) {
-		if ( sqlite3_column_int64(stmt_mgroup_get, 7) == 0 ) {
-			if ( pAuthLevel ) {
-				*pAuthLevel = sqlite3_column_int64(stmt_mgroup_get, 4);
-			}
-			if ( iAuthID <= 0 ) {
-				bAllowed = true;
-			} else {
-				sAuthList = (str)sqlite3_column_text(stmt_mgroup_get, 3);
-				if ( sAuthList && strlen(sAuthList) > 2 ) {
-					arrAuth = JsonParseN(sAuthList, 0);
-					if ( arrAuth && (xrtValueType(arrAuth) == XVALUE_ARRAY) ) {
-						bAllowed = XAdminIDArrayContainsInt(arrAuth, iAuthID);
-					}
-					if ( arrAuth ) {
-						xrtValueRelease(arrAuth);
-					}
-				}
-			}
-		}
-	}
-	sqlite3_reset(stmt_mgroup_get);
-	return bAllowed;
+	return Auth_DBGetAccess(stmt_mgroup_get, group, grant, level);
 }
-
-
 
 void ReloadCache_MemberAuth()
 {
@@ -145,146 +99,10 @@ void ReloadCache_MemberAuthGroup()
 
 
 
-// ==================== 前台用户组权限缓存 ====================
-
-// 前台路由权限分类回调 - 用于构建用户组的 URI 权限字典
-/* F6：单次遍历收集前台 AuthID -> URI 清单（与后台 Auth_ReloadCache 同构）。 */
-static bool MemberAuthCollectURIProc(xbytesview key, RouteInfo* pInfo, void* pArg)
+static void MemberAuth_ReloadCache(void)
 {
-	xvalue* mapAuthURIs = (xvalue*)pArg;
-	char sKey[32];
-	int iKeyLen;
-	xvalue* arrURIs;
-	if ( pInfo->bAdmin || !pInfo->bAuth || (pInfo->AuthID <= 0) ) {
-		return false;
-	}
-	iKeyLen = XAdminIDCacheFormatKey((int64)pInfo->AuthID, sKey);
-	if ( iKeyLen <= 0 ) {
-		return false;
-	}
-	arrURIs = ValueGet(mapAuthURIs, sKey);
-	if ( (arrURIs == NULL) || (xrtValueType(arrURIs) != XVALUE_ARRAY) ) {
-		arrURIs = XAdminCreateSharedArrayValue();
-		if ( (arrURIs == NULL) || !ValueSetOwn(mapAuthURIs, sKey, arrURIs) ) {
-			if ( arrURIs != NULL ) xrtValueRelease(arrURIs);
-			return false;
-		}
-	}
-	ValueArrayOwn(arrURIs, xrtValueString(xrtStrViewN((const char*)key.Data, key.Size)));
-	return false;
+	Auth_ReloadSubjects(stmt_cache_mgroup, &G_CACHE_MemberGroup, &G_CACHE_MemberGrants);
 }
-
-// 重新加载前台用户组权限缓存
-// G_CACHE_MemberGroup: 用户组列表缓存 - 前端 ComboBox 用
-// G_CACHE_MemberGroupAuth: 用户组权限缓存 - 后端鉴权查表用
-void MemberAuth_ReloadCache()
-{
-	xvalue* mapAuthURIs = XAdminCreateSharedTableValue();
-	MapWalk(G_StaticRouteTableHTTP, (MapWalkProc)MemberAuthCollectURIProc, mapAuthURIs);
-	// 使用预编译语句查询数据
-	xvalue* arrRet = XAdminCreateSharedArrayValue();	// 用户组列表
-	xvalue* lstRet = XAdminCreateSharedArrayValue();	// 用户组权限映射表
-	xvalue* idxRet = XAdminCreateSharedListValue();	// group id -> array index
-	xvalue* lvlRet = XAdminCreateSharedListValue();	// group id -> authLevel
-	
-while ( sqlite3_step(stmt_cache_mgroup) == SQLITE_ROW ) {
-		// 添加到列表缓存
-		xvalue* tblRow = XAdminCreateSharedTableValue();
-		int64 id = sqlite3_column_int64(stmt_cache_mgroup, 0);
-		str name = (str)sqlite3_column_text(stmt_cache_mgroup, 1);
-		int64 authLevel = sqlite3_column_int64(stmt_cache_mgroup, 4);
-		ValueSetInt(tblRow, "id", id);
-		ValueSetText(tblRow, "name", name);
-		ValueSetInt(tblRow, "authLevel", authLevel);
-		ValueArrayOwn(arrRet, tblRow);
-		
-		// 解析权限分组列表
-		xvalue* listAuth = NULL;
-		str sAuthList = (str)sqlite3_column_text(stmt_cache_mgroup, 3);
-		if ( sAuthList && (strlen(sAuthList) > 2) ) {
-			xvalue* arrAuth = JsonParseN(sAuthList, 0);
-			if ( arrAuth && (xrtValueType(arrAuth) == XVALUE_ARRAY) ) {
-				listAuth = arrAuth;
-			} else if ( arrAuth ) {
-				xrtValueRelease(arrAuth);
-			}
-		}
-		
-		// 构建对应用户组的 URI 权限字典（F6：按 authList 点取）
-		xvalue* tblURI = XAdminCreateSharedTableValue();
-		if ( listAuth && (xrtValueType(listAuth) == XVALUE_ARRAY) ) {
-			for ( int iAuth = 0; iAuth < xrtValueCount(listAuth); iAuth++ ) {
-				char sKey[32];
-				int iKeyLen = XAdminIDCacheFormatKey(ValueArrayInt(listAuth, iAuth), sKey);
-				xvalue* arrURIs = (iKeyLen > 0) ? ValueGet(mapAuthURIs, sKey) : NULL;
-				if ( (arrURIs != NULL) && (xrtValueType(arrURIs) == XVALUE_ARRAY) ) {
-					for ( int iURI = 0; iURI < xrtValueCount(arrURIs); iURI++ ) {
-						str sURI = ValueArrayText(arrURIs, iURI);
-						if ( sURI != NULL ) {
-							ValueSetBool(tblURI, sURI, true);
-						}
-					}
-				}
-			}
-		}
-		if ( listAuth ) {
-			xrtValueRelease(listAuth);
-		}
-		
-		// 权限字典添加元素
-		ValueSetInt(tblURI, "id", id);
-		ValueSetText(tblURI, "name", name);
-		ValueSetInt(tblURI, "authLevel", authLevel);
-		ValueSetInt(tblURI, "__id__", id);
-		ValueSetText(tblURI, "__name__", name);
-		ValueSetInt(tblURI, "__authLevel__", authLevel);
-		
-		// 将整理好的权限字典添加到缓存中
-		ValueArrayOwn(lstRet, tblURI);
-		ValueMapSetInt(idxRet, id, xrtValueCount(lstRet));
-		ValueMapSetInt(lvlRet, id, authLevel);
-	}
-	sqlite3_reset(stmt_cache_mgroup);
-	XAdminValuePublishShared(arrRet);
-	XAdminValuePublishShared(lstRet);
-	XAdminValuePublishShared(idxRet);
-	XAdminValuePublishShared(lvlRet);
-	xrtValueRelease(mapAuthURIs);
-	
-	// 替换全局缓存 - 用户组列表（线程安全写法）
-	if ( G_CACHE_MemberGroup ) {
-		xvalue* oldCache = G_CACHE_MemberGroup;
-		G_CACHE_MemberGroup = arrRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_MemberGroup = arrRet;
-	}
-	
-	// 替换全局缓存 - 用户组权限表（线程安全写法）
-	if ( G_CACHE_MemberGroupAuth ) {
-		xvalue* oldCache = G_CACHE_MemberGroupAuth;
-		G_CACHE_MemberGroupAuth = lstRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_MemberGroupAuth = lstRet;
-	}
-	if ( G_CACHE_MemberGroupAuthIndex ) {
-		xvalue* oldCache = G_CACHE_MemberGroupAuthIndex;
-		G_CACHE_MemberGroupAuthIndex = idxRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_MemberGroupAuthIndex = idxRet;
-	}
-	if ( G_CACHE_MemberGroupAuthLevel ) {
-		xvalue* oldCache = G_CACHE_MemberGroupAuthLevel;
-		G_CACHE_MemberGroupAuthLevel = lvlRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_MemberGroupAuthLevel = lvlRet;
-	}
-}
-
-
 
 // ==================== 前台 URI 缓存加载 ====================
 
@@ -331,18 +149,8 @@ void MemberAuth_Unit()
 	printf("        MemberAuth_Unit \n");
 	
 	// 释放全局缓存数据
-	if ( G_CACHE_MemberGroupAuth ) {
-		xrtValueRelease(G_CACHE_MemberGroupAuth);
-		G_CACHE_MemberGroupAuth = NULL;
-	}
-	if ( G_CACHE_MemberGroupAuthIndex ) {
-		xrtValueRelease(G_CACHE_MemberGroupAuthIndex);
-		G_CACHE_MemberGroupAuthIndex = NULL;
-	}
-	if ( G_CACHE_MemberGroupAuthLevel ) {
-		xrtValueRelease(G_CACHE_MemberGroupAuthLevel);
-		G_CACHE_MemberGroupAuthLevel = NULL;
-	}
+	xrtMapDestroy(G_CACHE_MemberGrants);
+	G_CACHE_MemberGrants = NULL;
 	if ( G_CACHE_MemberAuth ) {
 		xrtValueRelease(G_CACHE_MemberAuth);
 		G_CACHE_MemberAuth = NULL;

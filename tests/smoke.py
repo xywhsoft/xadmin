@@ -353,6 +353,11 @@ def checks(port, target, protected=False, functional_only=False):
         status, _, body = request(port, 'GET', '/admin/trace/auth' + query, cookie=cookie)
         result = json.loads(body)
         assert status == 200 and result['result'] and set(result['data']) == keys, (query, result)
+        if 'roleAuth' in keys:
+            info, roles = result['data']['roleAuth'], result['data']['role']
+            assert info['count'] == len(roles)
+            assert info['role1_id'] == 1 and info['item0_id'] == roles[0]['id']
+            assert info['role2_exists'] == any(row['id'] == 2 for row in roles)
     status, _, body = request(port, 'GET', '/admin/trace/route', cookie=cookie)
     result = json.loads(body)
     assert result['result'], result

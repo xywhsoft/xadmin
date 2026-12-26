@@ -1,17 +1,13 @@
-xvalue* G_CACHE_RoleAuth = NULL;					// 角色权限缓存 - 后端鉴权查表用
+xmap* G_CACHE_RoleGrants = NULL;					// 角色权限缓存 - 后端鉴权查表用
 xvalue* G_CACHE_Auth = NULL;						// 权限分组缓存 - 前端列表渲染用
 xvalue* G_CACHE_Group = NULL;					// 权限分类缓存 - 前端列表渲染用
 xvalue* G_CACHE_Role = NULL;						// 角色列表缓存 - 前端列表渲染用
-xvalue* G_CACHE_RoleAuthIndex = NULL;			// role id -> permission array index
-xvalue* G_CACHE_RoleAuthLevel = NULL;			// role id -> authLevel
 
 // 前台全局权限缓存
-xvalue* G_CACHE_MemberGroupAuth = NULL;			// 前台用户组权限缓存 - 鉴权查表用
+xmap* G_CACHE_MemberGrants = NULL;			// 前台用户组权限缓存 - 鉴权查表用
 xvalue* G_CACHE_MemberAuth = NULL;				// 前台权限分组缓存
 xvalue* G_CACHE_MemberAuthGroup = NULL;			// 前台权限分类缓存
 xvalue* G_CACHE_MemberGroup = NULL;				// 前台用户组列表缓存
-xvalue* G_CACHE_MemberGroupAuthIndex = NULL;	// group id -> permission array index
-xvalue* G_CACHE_MemberGroupAuthLevel = NULL;	// group id -> authLevel
 
 
 

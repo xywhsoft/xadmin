@@ -52,7 +52,7 @@ static RouteInfo* AddDynamicRouteHTTP(const char* pattern, xhttpmethod methods, 
 		char* copy;
 		if (G_DynamicCount == ROUTE_DYNAMIC_MAX || !(copy = xrtStrDup(pattern))) return NULL;
 		route = &G_DynamicRoutes[G_DynamicCount++];
-		memset(route, 0, sizeof(*route)); route->Path = copy;
+		memset(route, 0, sizeof(*route)); route->Path = copy; route->bDynamic = true;
 		route->bAdmin = route->bAuth = true;
 		route->bMaskBody = bMaskBody;
 	}
