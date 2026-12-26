@@ -628,7 +628,8 @@ void Request_Member_AuthGroup(XS_ServerObject objServer, XS_HostObject objHost, 
 			sqlite3_bind_int64(stmt_magroup_del, 2, id);
 			bool written = DB_MoveAndDelete(stmt_magroup_mov, stmt_magroup_del);
 			if (ReplyIfWriteFailed(objResp, written)) return;
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分类删除成功！\"}", 0); ReloadCache_MemberAuthGroup();
+			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分类删除成功！\"}", 0);
+			ReloadCache_MemberAuth(); ReloadCache_MemberAuthGroup();
 		} else if ( id == 1 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"不能删除默认权限分类！\"}", 0); }
 		else { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的权限分类ID\"}", 0); }
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");

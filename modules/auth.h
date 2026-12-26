@@ -200,161 +200,83 @@ static bool Auth_CompileSQL(void)
 
 
 
-// 缂撳瓨鏉冮檺鍒嗙粍鍒楄〃 - ComboBox 浣跨敤
-
-
-
-static bool XAdminValuePublishShared(xvalue* pVal);
-
-static bool XAdminPublishListValueProc(int64 iKey, ptr pVal, ptr pArg)
+static bool XAdminValuePublishShared(xvalue* value)
 {
-	xvalue* objList = (xvalue*)pArg;
-	xvalue* objVal = ValueMapGet(objList, iKey);
-	XAdminValuePublishShared(objVal);
-	return false;
-}
-
-static bool XAdminPublishTableValueProc(xstrview key, xvalue* value, void* pArg)
-{
-	xvalue* objTable = (xvalue*)pArg;
-	xvalue* objVal = xrtValueObjectGet(objTable, key);
+	/* 兼容旧配置模块，当前版本在请求锁内交换缓存。 */
 	(void)value;
-	XAdminValuePublishShared(objVal);
-	return false;
-}
-
-static bool XAdminValuePublishShared(xvalue* pVal)
-{
-	/* 新版值没有旧 Owner 发布协议；缓存访问统一在请求锁中完成。 */
-	(void)pVal;
 	return true;
 }
 
-static xvalue* XAdminCreateSharedArrayValue()
+static void Auth_LoadPermissions(sqlite3_stmt* stmt, xvalue** target)
 {
-	xvalue* pVal = ValueArray();
-	if ( pVal ) {
-		XAdminValuePublishShared(pVal);
-	}
-	return pVal;
-}
-
-static xvalue* XAdminCreateSharedListValue()
-{
-	xvalue* pVal = xrtValueIntMap();
-	if ( pVal ) {
-		XAdminValuePublishShared(pVal);
-	}
-	return pVal;
-}
-
-static xvalue* XAdminCreateSharedTableValue()
-{
-	xvalue* pVal = ValueObject();
-	if ( pVal ) {
-		XAdminValuePublishShared(pVal);
-	}
-	return pVal;
-}
-
-void ReloadCache_Auth_Auth()
-{
-	xvalue* arrRet = XAdminCreateSharedArrayValue();
-	
-	// 浣跨敤棰勭紪璇戣鍙ユ煡璇㈡暟鎹?
-	while ( sqlite3_step(stmt_cache_auth) == SQLITE_ROW ) {
-		xvalue* tblRow = XAdminCreateSharedTableValue();
-		int64 id = sqlite3_column_int64(stmt_cache_auth, 0);
-		int64 groupId = sqlite3_column_int64(stmt_cache_auth, 1);
-		ValueSetInt(tblRow, "id", id);
-		ValueSetInt(tblRow, "groupId", groupId);
-		ValueSetText(tblRow, "name", (str)sqlite3_column_text(stmt_cache_auth, 2));
-		ValueArrayOwn(arrRet, tblRow);
-	}
-	sqlite3_reset(stmt_cache_auth);
-	XAdminValuePublishShared(arrRet);
-	
-	// 鏇挎崲鍏ㄥ眬缂撳瓨锛堣繖鏍峰啓鏄负浜嗗绾跨▼鍚屾鏃犲啿绐侊級
-	if ( G_CACHE_Auth ) {
-		xvalue* oldCache = G_CACHE_Auth;
-		G_CACHE_Auth = arrRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_Auth = arrRet;
-	}
-}
-
-
-
-// 缂撳瓨鏉冮檺鍒嗙被鍒楄〃 - ComboBox 鍜?瑙掕壊鏉冮檺鍒嗛厤浣跨敤锛堜緷璧?G_CACHE_Auth 鐨勬暟鎹紝蹇呴』鍦?ReloadCache_Auth_Auth 涔嬪悗璋冪敤锛?
-void ReloadCache_Auth_Group()
-{
-	// 鏌ヨ鎵€鏈夋潈闄愬垎绫伙紙鎸夋帓搴忓€硷級
-	xvalue* arrRet = XAdminCreateSharedArrayValue();
-	
-	// 鍒涘缓 groupId -> 鏁扮粍涓嬫爣 鐨勬槧灏勮〃
-	xvalue* listIndex = xrtValueIntMap();
-	int iIndex = 0;
-	
-	// 浣跨敤棰勭紪璇戣鍙ユ煡璇㈡暟鎹?
-	while ( sqlite3_step(stmt_cache_group) == SQLITE_ROW ) {
-		int64 groupId = sqlite3_column_int64(stmt_cache_group, 0);
-		str groupName = (str)sqlite3_column_text(stmt_cache_group, 1);
-		
-		// 鍒涘缓鍒嗙被椤?
-		xvalue* tblGroup = XAdminCreateSharedTableValue();
-		ValueSetInt(tblGroup, "id", groupId);
-		ValueSetText(tblGroup, "name", groupName);
-		
-		// 鍒涘缓绌虹殑 auths 鏁扮粍
-		xvalue* arrAuths = XAdminCreateSharedArrayValue();
-		ValueSetOwn(tblGroup, "auths", arrAuths);
-		
-		// 娣诲姞鍒扮紦瀛樻暟缁?
-		ValueArrayOwn(arrRet, tblGroup);
-		
-		// 璁板綍 groupId -> 鏁扮粍涓嬫爣 鐨勬槧灏?
-		iIndex++;
-		ValueMapSetInt(listIndex, groupId, iIndex);
-	}
-	sqlite3_reset(stmt_cache_group);
-	
-	// 閬嶅巻 G_CACHE_Auth锛屽皢鏉冮檺鍒嗙粍娣诲姞鍒板搴斿垎绫荤殑 auths 涓?
-	for ( int i = 1; i <= xrtValueCount(G_CACHE_Auth); i++ ) {
-		xvalue* pAuth = xrtValueArrayGet(G_CACHE_Auth, (i) - 1);
-		int64 authId = ValueInt(pAuth, "id");
-		int64 groupId = ValueInt(pAuth, "groupId");
-		str authName = ValueText(pAuth, "name");
-		
-		// 閫氳繃鏄犲皠琛ㄨ幏鍙栧垎绫诲湪鏁扮粍涓殑涓嬫爣
-		int64 idx = ValueMapInt(listIndex, groupId);
-		if ( idx > 0 && idx <= xrtValueCount(arrRet) ) {
-			xvalue* pGroup = xrtValueArrayGet(arrRet, (idx) - 1);
-			xvalue* arrAuths = ValueGet(pGroup, "auths");
-			
-			// 鍒涘缓鏉冮檺椤瑰苟娣诲姞鍒?auths 鏁扮粍
-			xvalue* tblAuth = XAdminCreateSharedTableValue();
-			ValueSetInt(tblAuth, "id", authId);
-			ValueSetText(tblAuth, "name", authName);
-			ValueArrayOwn(arrAuths, tblAuth);
+	xvalue* rows = ValueArray();
+	int rc = SQLITE_ERROR;
+	while (rows && stmt && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		xvalue* row = ValueObject();
+		if (!row || !ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) ||
+			!ValueSetInt(row, "groupId", sqlite3_column_int64(stmt, 1)) ||
+			!ValueSetText(row, "name", (const char*)sqlite3_column_text(stmt, 2))) {
+			xrtValueRelease(row);
+			break;
 		}
-		}
-XAdminValuePublishShared(arrRet);
-	
-	// 閲婃斁鏄犲皠琛?
-	xrtValueRelease(listIndex);
-	
-	// 鏇挎崲鍏ㄥ眬缂撳瓨锛堣繖鏍峰啓鏄负浜嗗绾跨▼鍚屾鏃犲啿绐侊級
-	if ( G_CACHE_Group ) {
-		xvalue* oldCache = G_CACHE_Group;
-		G_CACHE_Group = arrRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_Group = arrRet;
+		if (!ValueArrayOwn(rows, row)) break;
 	}
+	sqlite3_reset(stmt);
+	if (rc != SQLITE_DONE) { xrtValueRelease(rows); return; }
+	CacheRetire(*target);
+	*target = rows;
 }
 
+/* 按 SQL 排序保留分类及权限顺序。用分类 ID 索引数组位置，孤立权限不进入编辑页。 */
+static void Auth_GroupPermissions(sqlite3_stmt* stmt, xvalue* permissions, xvalue** target)
+{
+	xvalue* groups = ValueArray();
+	xvalue* index = xrtValueIntMap();
+	int rc = SQLITE_ERROR;
+	while (groups && index && stmt && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		int64 id = sqlite3_column_int64(stmt, 0);
+		xvalue* group = ValueObject();
+		if (!group || !ValueSetInt(group, "id", id) ||
+			!ValueSetText(group, "name", (const char*)sqlite3_column_text(stmt, 1)) ||
+			!ValueSetOwn(group, "auths", ValueArray())) {
+			xrtValueRelease(group);
+			break;
+		}
+		if (!ValueArrayOwn(groups, group) || !ValueMapSetInt(index, id, ValueCount(groups))) break;
+	}
+	sqlite3_reset(stmt);
+	if (rc != SQLITE_DONE) goto fail;
+	for (size_t i = 0; i < ValueCount(permissions); i++) {
+		xvalue* src = xrtValueArrayGet(permissions, i);
+		int64 pos = ValueMapInt(index, ValueInt(src, "groupId"));
+		if (!pos) continue;
+		xvalue* group = xrtValueArrayGet(groups, pos - 1);
+		xvalue* row = ValueObject();
+		if (!row || !ValueSetInt(row, "id", ValueInt(src, "id")) ||
+			!ValueSetRef(row, "name", ValueGet(src, "name"))) {
+			xrtValueRelease(row);
+			goto fail;
+		}
+		if (!ValueArrayOwn(ValueGet(group, "auths"), row)) goto fail;
+	}
+	xrtValueRelease(index);
+	CacheRetire(*target);
+	*target = groups;
+	return;
+fail:
+	xrtValueRelease(index);
+	xrtValueRelease(groups);
+}
 
+static void ReloadCache_Auth_Auth(void)
+{
+	Auth_LoadPermissions(stmt_cache_auth, &G_CACHE_Auth);
+}
+
+static void ReloadCache_Auth_Group(void)
+{
+	Auth_GroupPermissions(stmt_cache_group, G_CACHE_Auth, &G_CACHE_Group);
+}
 
 /* 两个查询的列顺序一致。登录、动态路由及未命中的授权仍向数据库复核。 */
 static xvalue* Auth_GrantList(sqlite3_stmt* stmt, int column)

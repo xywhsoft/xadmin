@@ -4,100 +4,15 @@ static bool MemberAuth_DBGroupGetAccess(int64 group, int64 grant, int64* level)
 	return Auth_DBGetAccess(stmt_mgroup_get, group, grant, level);
 }
 
-void ReloadCache_MemberAuth()
+static void ReloadCache_MemberAuth(void)
 {
-	xvalue* arrRet = XAdminCreateSharedArrayValue();
-	
-	// 使用预编译语句查询数据
-	while ( sqlite3_step(stmt_cache_mauth) == SQLITE_ROW ) {
-		xvalue* tblRow = XAdminCreateSharedTableValue();
-		int64 id = sqlite3_column_int64(stmt_cache_mauth, 0);
-		int64 groupId = sqlite3_column_int64(stmt_cache_mauth, 1);
-		ValueSetInt(tblRow, "id", id);
-		ValueSetInt(tblRow, "groupId", groupId);
-		ValueSetText(tblRow, "name", (str)sqlite3_column_text(stmt_cache_mauth, 2));
-		ValueArrayOwn(arrRet, tblRow);
-	}
-	sqlite3_reset(stmt_cache_mauth);
-	XAdminValuePublishShared(arrRet);
-	
-	// 替换全局缓存（线程安全写法）
-	if ( G_CACHE_MemberAuth ) {
-		xvalue* oldCache = G_CACHE_MemberAuth;
-		G_CACHE_MemberAuth = arrRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_MemberAuth = arrRet;
-	}
+	Auth_LoadPermissions(stmt_cache_mauth, &G_CACHE_MemberAuth);
 }
 
-
-
-// ==================== 前台权限分类缓存 ====================
-
-// 缓存前台权限分类列表（依赖 G_CACHE_MemberAuth 数据）
-void ReloadCache_MemberAuthGroup()
+static void ReloadCache_MemberAuthGroup(void)
 {
-	// 查询所有权限分类（按排序值）
-	xvalue* arrRet = XAdminCreateSharedArrayValue();
-	
-	// 使用预编译语句查询数据
-	while ( sqlite3_step(stmt_cache_magroup) == SQLITE_ROW ) {
-		int64 groupId = sqlite3_column_int64(stmt_cache_magroup, 0);
-		str groupName = (str)sqlite3_column_text(stmt_cache_magroup, 1);
-		
-		// 创建分类对象
-		xvalue* tblGroup = XAdminCreateSharedTableValue();
-		ValueSetInt(tblGroup, "id", groupId);
-		ValueSetText(tblGroup, "name", groupName);
-		
-		// 创建空的 auths 数组
-		xvalue* arrAuths = XAdminCreateSharedArrayValue();
-		ValueSetOwn(tblGroup, "auths", arrAuths);
-		
-		// 添加到缓存数组
-		ValueArrayOwn(arrRet, tblGroup);
-	}
-	sqlite3_reset(stmt_cache_magroup);
-	
-	// 遍历 G_CACHE_MemberAuth，将权限分组添加到对应分类的 auths 数组
-	for ( int i = 0; i < xrtValueCount(G_CACHE_MemberAuth); i++ ) {
-		xvalue* pAuth = xrtValueArrayGet(G_CACHE_MemberAuth, i);
-		int64 authId = ValueInt(pAuth, "id");
-		int64 groupId = ValueInt(pAuth, "groupId");
-		str authName = ValueText(pAuth, "name");
-		
-		xvalue* pGroup = NULL;
-		for ( int j = 0; j < xrtValueCount(arrRet); j++ ) {
-			xvalue* pGroupItem = xrtValueArrayGet(arrRet, j);
-			if ( pGroupItem && (ValueInt(pGroupItem, "id") == groupId) ) {
-				pGroup = pGroupItem;
-				break;
-			}
-		}
-		if ( pGroup ) {
-			xvalue* arrAuths = ValueGet(pGroup, "auths");
-			
-			// 创建权限项并添加到 auths 数组
-			xvalue* tblAuth = XAdminCreateSharedTableValue();
-			ValueSetInt(tblAuth, "id", authId);
-			ValueSetText(tblAuth, "name", authName);
-			ValueArrayOwn(arrAuths, tblAuth);
-		}
-	}
-	XAdminValuePublishShared(arrRet);
-	
-	// 替换全局缓存（线程安全写法）
-	if ( G_CACHE_MemberAuthGroup ) {
-		xvalue* oldCache = G_CACHE_MemberAuthGroup;
-		G_CACHE_MemberAuthGroup = arrRet;
-		CacheRetire(oldCache);
-	} else {
-		G_CACHE_MemberAuthGroup = arrRet;
-	}
+	Auth_GroupPermissions(stmt_cache_magroup, G_CACHE_MemberAuth, &G_CACHE_MemberAuthGroup);
 }
-
-
 
 static void MemberAuth_ReloadCache(void)
 {

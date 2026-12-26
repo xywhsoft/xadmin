@@ -833,7 +833,8 @@ void Request_Auth_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 			if (ReplyIfWriteFailed(objResp, written)) return;
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分类删除成功！\"}", 0);
 			
-			// 刷新权限分类缓存
+			// 子权限已移到默认分类，先刷新它们的 groupID。
+			ReloadCache_Auth_Auth();
 			ReloadCache_Auth_Group();
 			
 		} else if ( id == 1 ) {

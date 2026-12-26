@@ -293,6 +293,11 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
             assert snapshot(parent) == before_parent and snapshot(child) == before_child, (parent, 'partial write')
         call('DELETE', path + '?id=' + str(parent_id))
         assert query(f'SELECT "{field}" FROM "{child}" WHERE id=?', (child_id,)) == [(1,)]
+        if child_path:
+            editor = 'auth/role' if child == 'auth' else 'member/group'
+            status, _, body = request(port, 'GET', f'/admin/view/{editor}/edit?id=1', cookie=cookie)
+            assert status == 200 and body.count(('write_child_' + parent).encode()) == 1
+            assert ('write_parent_' + parent).encode() not in body
     print('PASS permission reassignment/deletion rollback and retry')
 
     # The count must include the same join and plugin filter as the page.
