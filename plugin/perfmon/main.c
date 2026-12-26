@@ -1181,8 +1181,7 @@ int PM_OnLoad(XAdminPluginHandle* out_handle)
 int PM_OnInstall(XAdminPluginHandle handle)
 {
 	(void)handle;
-	PM_EnsureSchema();
-	return 0;
+	return PM_EnsureSchema() ? 0 : -1;
 }
 
 int PM_OnStart(XAdminPluginHandle handle)

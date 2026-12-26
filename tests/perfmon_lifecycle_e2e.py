@@ -84,14 +84,20 @@ def exercise(site, port, process):
         with closing(sqlite3.connect(private_db.as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
             return db.execute('SELECT count(*) FROM performance').fetchone()[0]
 
+    def installed():
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+            return db.execute("SELECT installed FROM plugin_runtime WHERE xid='perfmon'").fetchone()[0]
+
     # Schema failure enters OnStop/OnUnload without a worker; the next enable
     # must still initialize and start normally.
     private_db.mkdir(parents=True)
     post('enable', False)
     assert request(port, 'GET', current_path, cookie=cookie)[0] == 404
+    assert installed() == 0
     private_db.rmdir()
     interval(60)
     post('enable')
+    assert installed() == 1
     until(rows)
     assert sample() > 0
 
