@@ -32,6 +32,7 @@ def main():
             assert time.monotonic() < deadline, path
             time.sleep(.01)
 
+    snapshot, copying = pause_at('plugin_content_activation.h', 'if (ok && !xrtDirCopy(inst->rootPath, path, true))', 'copy')
     compiler, compiling = pause_at('plugin_host.h', 'const xvalue* build = ValueGet(inst->manifest, "build");', 'compile')
     reader, reading = pause_at('protocol.h', 'proc(req->raw->server, req->raw->host, req, req, snapshot);', 'read')
     rows = int(os.getenv('XADMIN_BENCH_ROWS','10000'))
@@ -110,6 +111,23 @@ def main():
         xid = models[0]
         plugin = {'name': xid}
         with ThreadPoolExecutor(max_workers=2) as pool:
+            snapshot.touch()
+            failed = pool.submit(call, '/admin/plugin/reload', plugin, False)
+            try:
+                wait_for(copying)
+                large(1)
+                call('/admin/content/generate', {'xid': xid}, ok=False)
+                assert not failed.done()
+                # Remove the source after reading the manifest, before the directory copy.
+                package = site / 'plugin' / xid
+                moved = package.rename(site / 'offline-package')
+            finally:
+                snapshot.unlink()
+            try:
+                failed.result(timeout=10)
+                large(1)
+            finally:
+                moved.rename(package)
             compiler.touch()
             reload = pool.submit(call, '/admin/plugin/reload', plugin, False)
             try:
@@ -134,7 +152,7 @@ def main():
             pinned.result()
         call('/admin/plugin/reload?name=' + xid, {})
         large(3)
-        print('PASS live reads during compilation, conflicting operations, pinned reader and retry')
+        print('PASS live reads during snapshot and compilation, failed copy, conflicting operations, pinned reader and retry')
         print(f'PASS two models, {rows} rows each, 8 clients, mixed operations p50 {elapsed[54]:.1f} ms p95 {elapsed[102]:.1f} ms')
 
     # Force the accept loop and all HTTP callbacks onto one network worker.

@@ -2684,7 +2684,7 @@ static bool Plugin_Start(PluginInstance* inst, char* error, size_t size)
 	if (inst->stopping) return false;
 	if (PluginContent_IsManaged(inst->manifest)) {
 		if (!PluginContent_Recover(inst) || (!inst->contentImage &&
-			(!PluginContent_CanBootstrap(inst) || !PluginContent_Snapshot(inst)))) {
+			(!PluginContent_CanBootstrap(inst) || !PluginContent_Snapshot(inst, false)))) {
 			snprintf(error, size, "approved content package or recovery database unavailable");
 			return false;
 		}
@@ -2813,12 +2813,14 @@ static bool PluginHost_Reload(PluginInstance* inst, bool adminRequest)
 	strcpy(candidate.rootPath, package);
 	xrtFree(package);
 	candidate.manifest = manifest;
-	if (PluginContent_IsManaged(manifest) &&
-		((!inst->started && !PluginContent_Recover(inst)) || !PluginContent_Snapshot(&candidate))) {
-		xrtValueRelease(manifest);
-		return false;
+	if (PluginContent_IsManaged(manifest)) {
+		inst->compiling = adminRequest;
+		if ((!inst->started && !PluginContent_Recover(inst)) || !PluginContent_Snapshot(&candidate, adminRequest)) {
+			inst->compiling = false;
+			xrtValueRelease(manifest);
+			return false;
+		}
 	}
-	inst->compiling = adminRequest && candidate.contentImage;
 	bool compiled = Plugin_Compile(&candidate, error, sizeof(error), inst->compiling);
 	bool busy = compiled && inst->compiling && (!Plugin_WaitPeriodicForReload(inst) ||
 		inst->activeLeases || G_PluginChannelCallbacks || G_PluginChannelsStopping);

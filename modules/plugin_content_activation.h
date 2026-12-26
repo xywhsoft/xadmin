@@ -121,13 +121,16 @@ static void PluginContent_RecoverAtBoot(PluginInstance* inst)
 	xrtFree(directory);
 }
 
-static bool PluginContent_Snapshot(PluginInstance* inst)
+static bool PluginContent_Snapshot(PluginInstance* inst, bool releaseLock)
 {
 	int approved, pending;
 	if (!PluginContent_ReadState(inst->xid, &approved, &pending) || pending || approved == INT_MAX) return false;
 	int generation = Plugin_NextGeneration(inst->xid);
 	if (generation <= approved) generation = approved + 1;
 	char* path = PluginContent_Path(inst->xid, generation, "");
+	/* Only an admin candidate has a reserved plugin slot and private destination.
+	 * Generation selection above and all other database access stay locked. */
+	if (releaseLock) xrtMutexUnlock(G_RequestLock);
 	char* parent = path ? xrtPathParent(path) : NULL;
 	bool ok = parent && strlen(path) < sizeof(inst->rootPath) && xrtDirCreateAll(parent) &&
 		(!xrtPathExists(path) || xrtDirRemoveAll(path));
@@ -146,6 +149,7 @@ static bool PluginContent_Snapshot(PluginInstance* inst)
 	} else printf("[plugin] could not snapshot content package %s\n", inst->xid);
 	xrtFree(parent);
 	xrtFree(path);
+	if (releaseLock) xrtMutexLock(G_RequestLock);
 	return ok;
 }
 
@@ -246,7 +250,7 @@ static bool PluginContent_PreserveApplied(const char* xid, const char* package)
 		if (ok) {
 			strcpy(image.xid, xid);
 			strcpy(image.rootPath, package);
-			ok = PluginContent_Snapshot(&image) && PluginContent_WriteState(xid, image.contentImage, 0);
+			ok = PluginContent_Snapshot(&image, false) && PluginContent_WriteState(xid, image.contentImage, 0);
 			if (!ok) PluginContent_Discard(xid, image.contentImage, true);
 		}
 		if (!ok) printf("[plugin][error] preserve the previously applied package for %s before regenerating\n", xid);
