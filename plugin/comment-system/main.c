@@ -41,12 +41,16 @@ static bool Comment_Schema(void)
 {
 	sqlite3* db = Comment_Open(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
 	if (!db) return false;
-	bool ok = sqlite3_exec(db, "BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS comment_item ("
+	bool ok = sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
+	sqlite3_stmt* stmt = ok ? XP_SQL(db, "PRAGMA user_version") : NULL;
+	int version = stmt && sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : -1;
+	sqlite3_finalize(stmt);
+	ok = (version == 0 || version == 1) && sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS comment_item ("
 		"id INTEGER PRIMARY KEY AUTOINCREMENT,author TEXT NOT NULL DEFAULT '',body TEXT NOT NULL DEFAULT '',"
 		"status INTEGER NOT NULL DEFAULT 0,create_time INTEGER NOT NULL,update_time INTEGER NOT NULL DEFAULT 0,"
 		"delete_time INTEGER NOT NULL DEFAULT 0,content_plugin TEXT NOT NULL DEFAULT '',"
 		"content_item_id INTEGER NOT NULL DEFAULT 0)", NULL, NULL, NULL) == SQLITE_OK;
-	sqlite3_stmt* stmt = ok ? XP_SQL(db, "PRAGMA table_info(comment_item)") : NULL;
+	stmt = ok ? XP_SQL(db, "PRAGMA table_info(comment_item)") : NULL;
 	bool plugin = false, item = false;
 	int rc = SQLITE_ERROR;
 	while (stmt && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
@@ -61,11 +65,16 @@ static bool Comment_Schema(void)
 			NULL, NULL, NULL) == SQLITE_OK) &&
 		(item || sqlite3_exec(db, "ALTER TABLE comment_item ADD COLUMN content_item_id INTEGER NOT NULL DEFAULT 0",
 			NULL, NULL, NULL) == SQLITE_OK) &&
+		(version != 0 || sqlite3_exec(db,
+			"DROP INDEX IF EXISTS idx_comment_public; DROP INDEX IF EXISTS idx_comment_admin;"
+			"DROP INDEX IF EXISTS idx_comment_context_public; DROP INDEX IF EXISTS idx_comment_context_admin;"
+			"PRAGMA user_version=1", NULL, NULL, NULL) == SQLITE_OK) &&
+		/* The rowid (id) breaks ties in both directions. Keep status ranges out of the sort key. */
 		sqlite3_exec(db,
-			"CREATE INDEX IF NOT EXISTS idx_comment_public ON comment_item(delete_time,status,create_time DESC);"
-			"CREATE INDEX IF NOT EXISTS idx_comment_admin ON comment_item(delete_time,update_time DESC);"
-			"CREATE INDEX IF NOT EXISTS idx_comment_context_public ON comment_item(content_plugin,content_item_id,delete_time,status,create_time DESC);"
-			"CREATE INDEX IF NOT EXISTS idx_comment_context_admin ON comment_item(content_plugin,content_item_id,delete_time,update_time DESC);"
+			"CREATE INDEX IF NOT EXISTS idx_comment_admin ON comment_item(create_time) WHERE delete_time=0;"
+			"CREATE INDEX IF NOT EXISTS idx_comment_public ON comment_item(create_time) WHERE delete_time=0 AND status>0;"
+			"CREATE INDEX IF NOT EXISTS idx_comment_context_admin ON comment_item(content_plugin,content_item_id,create_time) WHERE delete_time=0;"
+			"CREATE INDEX IF NOT EXISTS idx_comment_context_public ON comment_item(content_plugin,content_item_id,create_time) WHERE delete_time=0 AND status>0;"
 			"COMMIT", NULL, NULL, NULL) == SQLITE_OK;
 	if (!ok) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
 	sqlite3_close(db);

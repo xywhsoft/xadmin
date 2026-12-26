@@ -21,6 +21,9 @@ def main():
               body TEXT NOT NULL,status INTEGER NOT NULL,create_time INTEGER NOT NULL,
               update_time INTEGER NOT NULL DEFAULT 0,delete_time INTEGER NOT NULL DEFAULT 0);
             INSERT INTO comment_item(author,body,status,create_time) VALUES('Old','Legacy',1,1700000000000000);
+            CREATE INDEX idx_comment_public ON comment_item(delete_time,status,create_time DESC);
+            CREATE INDEX idx_comment_admin ON comment_item(delete_time,update_time DESC);
+            CREATE INDEX custom_author ON comment_item(author);
             CREATE TRIGGER reject_post BEFORE INSERT ON comment_item WHEN NEW.body='blocked'
                 BEGIN SELECT RAISE(IGNORE); END;
         """)
@@ -43,6 +46,15 @@ def main():
             return json.loads(raw)
 
         call('/admin/plugin/enable', plugin)
+        with closing(sqlite3.connect(db)) as con:
+            assert con.execute('PRAGMA user_version').fetchone() == (1,)
+            assert con.execute("SELECT 1 FROM sqlite_master WHERE name='custom_author'").fetchone()
+            for scope in ('', " AND content_plugin='cms.article' AND content_item_id=7"):
+                for visibility in ('', ' AND status>0'):
+                    for order in ('create_time,id', 'create_time DESC,id DESC'):
+                        plan = con.execute('EXPLAIN QUERY PLAN SELECT * FROM comment_item WHERE delete_time=0'
+                                           + scope + visibility + ' ORDER BY ' + order + ' LIMIT 50').fetchall()
+                        assert 'TEMP B-TREE' not in str(plan) and 'idx_comment_' in str(plan), plan
         assert b'cpPost' in request(port, 'GET', '/plugin/comment-system')[2]
         assert b'X-CSRF-Token' in request(port, 'GET', '/admin/view/plugin/comment-system', cookie=cookie)[2]
         assert request(port, 'GET', admin + 'list')[0] in (302, 404)
@@ -71,6 +83,8 @@ def main():
         call('/admin/plugin/reload', plugin)
         assert call(public + 'post', dict(context, body='Reviewed', mountOptions={'moderationMode': 'require-review'}))['status'] == 0
         assert call(public + 'post', dict(context, body='Published'))['status'] == 1
+        with closing(sqlite3.connect(db)) as con, con:
+            con.execute('UPDATE comment_item SET create_time=1700000000000000 WHERE content_item_id=7')
         options = {'pageSize': '1', 'sortOrder': 'oldest', 'threadTitle': 'Discussion'}
         path = public + 'list' + bound + '&' + urlencode(dict(mountSlotKey='slot', mountOptions=json.dumps(options)))
         one = call(path)
@@ -86,6 +100,11 @@ def main():
         assert [r['body'] for r in call(public + 'list' + bound)['data']] == ['Published']
         call('/admin/plugin/disable', plugin)
         assert request(port, 'GET', public + 'list')[0] == 404
+        with closing(sqlite3.connect(db)) as con:
+            con.execute('PRAGMA user_version=2')
+        call('/admin/plugin/enable', plugin, False)
+        with closing(sqlite3.connect(db)) as con:
+            assert con.execute('PRAGMA user_version').fetchone() == (2,)
     print('PASS comment-system migration, moderation, parallel context reads, settings and reload')
 
 
