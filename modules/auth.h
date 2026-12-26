@@ -1,5 +1,7 @@
 static DBList authUsers, authRoles, authGroups, authPermissions, authUris;
 
+#define AUTH_URI_SELECT "SELECT id, authID, uri, isBackend, needAuth, needLog, keepActive, isPersistent FROM uris"
+
 static bool Auth_CompileSQL(void)
 {
 	int iRet;
@@ -187,7 +189,7 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_cache_role] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, authID, uri, isBackend, needAuth, needLog, keepActive, isPersistent FROM uris WHERE uri IS NOT NULL;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_uris, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, AUTH_URI_SELECT " WHERE uri IS NOT NULL;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_uris, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_cache_uris] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -419,6 +421,21 @@ static bool AuthRouteCheckProc(xbytesview key, void* value, void* param)
 	}
 	return false;
 }
+/* 启动同步和单条插件路由复用相同的配置优先级。 */
+static void Auth_ApplyURI(RouteInfo* route, sqlite3_stmt* stmt)
+{
+	int64 authID = sqlite3_column_int64(stmt, 1);
+	bool needAuth = sqlite3_column_int(stmt, 4) != 0;
+	/* 旧的自动占位记录不能覆盖插件声明的具名权限。 */
+	if (!route->bPluginNamedAuth || sqlite3_column_int(stmt, 7) || authID != 1) {
+		route->AuthID = needAuth && !authID ? 1 : authID;
+		route->bAdmin = sqlite3_column_int(stmt, 3) != 0;
+		route->bAuth = needAuth;
+	}
+	route->bPutLog = sqlite3_column_int(stmt, 5) != 0;
+	route->bActive = sqlite3_column_int(stmt, 6) != 0;
+}
+
 static bool Auth_UpdateURIS(void)
 {
 	bool ok = true;
@@ -426,25 +443,12 @@ static bool Auth_UpdateURIS(void)
 	/* 加载路由配置，清理已经卸载的临时路由。 */
 	while ((rc = sqlite3_step(stmt_cache_uris)) == SQLITE_ROW) {
 		int64 id = sqlite3_column_int64(stmt_cache_uris, 0);
-		int64 authID = sqlite3_column_int64(stmt_cache_uris, 1);
 		str uri = (str)sqlite3_column_text(stmt_cache_uris, 2);
-		int isBackend = sqlite3_column_int(stmt_cache_uris, 3);
-		int needAuth = sqlite3_column_int(stmt_cache_uris, 4);
-		int needLog = sqlite3_column_int(stmt_cache_uris, 5);
-		int keepActive = sqlite3_column_int(stmt_cache_uris, 6);
 		int isPersistent = sqlite3_column_int(stmt_cache_uris, 7);
 		if (!uri) break;
 		RouteInfo* pInfo = RouteHTTP_Registered(uri);
 		if ( pInfo ) {
-			/* An automatic fallback row can predate a package's named permission. */
-			if (!pInfo->bPluginNamedAuth || isPersistent || authID != 1) {
-				/* Existing rows with no grant use the same fallback as new routes. */
-				pInfo->AuthID = needAuth && !authID ? 1 : authID;
-				pInfo->bAdmin = isBackend ? true : false;
-				pInfo->bAuth = needAuth ? true : false;
-			}
-			pInfo->bPutLog = needLog ? true : false;
-			pInfo->bActive = keepActive ? true : false;
+			Auth_ApplyURI(pInfo, stmt_cache_uris);
 		} else {
 			/* isPersistent=0 的行：路由已卸载，自动清理；持久声明保留。 */
 			if (!isPersistent && strstr(uri, "/admin/") != uri) {

@@ -35,6 +35,14 @@ def main():
     code = code.replace('&iGroupId, NULL)', '&iGroupId, &category)').replace('&iAuthId, NULL)', '&iAuthId, &grant)')
     code = code.replace('&menu, NULL, NULL)', '&menu, NULL, &menuToken)')
     code = code.replace('&uriAuth, NULL, NULL)', '&uriAuth, NULL, &uriToken)', 1)
+    fallback = '/admin/api/plugin/hello-sdk/fallback'
+    code = code.replace('memset(&menu, 0, sizeof(menu));', f"""
+        route.path = "{fallback}";
+        route.proc = HelloSdk_RequestAdminEcho;
+        route.admin_only = route.need_auth = true;
+        route.auth_id = 0;
+        if (XAdmin_RegisterRoute(handle, &route, NULL) != 0) return -1;
+        memset(&menu, 0, sizeof(menu));""")
     code = code.replace('XAdmin_UnregisterRoute(G_TempRouteToken) == 0',
                         'XAdmin_UnregisterAuth(category) != 0 && XAdmin_UnregisterAuth(grant) == 0 && '
                         'XAdmin_UnregisterAuthGroup(category) == 0 && XAdmin_UnregisterMenu(uriToken) != 0 && '
@@ -142,16 +150,24 @@ def main():
 
         for event in ("INSERT ON uris WHEN NEW.uri='/api/plugin/hello-sdk/ping'",
                       "INSERT ON plugin_resource WHEN NEW.resource_type='member_uri_auth'",
+                      f"INSERT ON uris WHEN NEW.uri='{fallback}'",
+                      f"INSERT ON plugin_resource WHEN NEW.resource_type='route' AND NEW.resource_ref='{fallback}'",
                       "INSERT ON menu", "INSERT ON plugin_resource WHEN NEW.resource_type='menu'"):
             sql(f"CREATE TRIGGER skip_resource BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
             submit('/admin/plugin/enable', {'name': xid}, False)
             sql('DROP TRIGGER skip_resource')
             assert not sql('SELECT id FROM menu WHERE plugin_xid=?', (xid,)), event
-            assert not sql('SELECT id FROM uris WHERE plugin_xid=?', (xid,)), event
+            assert not sql("SELECT id FROM uris WHERE plugin_xid=? AND isPersistent=1", (xid,)), event
+            assert request(port, 'GET', fallback, cookie=cookie)[0] == 404
+            if fallback in event:
+                assert not sql('SELECT 1 FROM uris WHERE uri=?', (fallback,)), event
             assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND status='active'", (xid,)), event
             assert request(port, 'GET', '/api/plugin/hello-sdk/ping')[0] == 404
 
         submit('/admin/plugin/enable', {'name': xid})
+        assert request(port, 'GET', fallback, cookie=cookie)[0] == 200
+        assert sql('SELECT authID FROM uris WHERE uri=?', (fallback,)) == [(1,)]
+        sql('UPDATE uris SET authID=76543, isPersistent=1 WHERE uri=?', (fallback,))
         permission = sql('SELECT id FROM auth WHERE plugin_xid=?', (xid,))[0][0]
         expected = json.loads(original_grants) + [permission]
         assert json.loads(sql('SELECT authList FROM role WHERE id=1')[0][0]) == expected
@@ -187,6 +203,7 @@ def main():
             assert sql(f'SELECT count(*) FROM {table} WHERE plugin_xid=? AND isDelete=0', (xid,)) == [(1,)], table
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND generation=? AND status='active'", (xid, old))
         cookie = login()
+        assert request(port, 'GET', fallback, cookie=cookie)[0] == 403
         refreshed = listing()
         assert refreshed[retry]['status'] == 'discovered'
         assert sql('SELECT manifest_json FROM plugin_package WHERE xid=?', (xid,)) == [(manifest.read_text(encoding='utf-8'),)]
@@ -231,7 +248,8 @@ def main():
             assert sql(f'SELECT isDelete FROM {table} WHERE plugin_xid=?', (xid,)) == [(1,)]
             assert sql(f"SELECT isDelete FROM {other} WHERE name='unrelated'") == [(0,)]
         assert sql("SELECT isDelete FROM menu WHERE plugin_xid=?", (xid,)) == [(1,)]
-        assert sql("SELECT uri FROM uris WHERE plugin_xid=?", (xid,)) == [('/api/plugin/hello-sdk/admin-echo',)]
+        assert set(sql("SELECT uri FROM uris WHERE plugin_xid=?", (xid,))) == {
+            ('/api/plugin/hello-sdk/admin-echo',), (fallback,)}
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND resource_type IN "
                        "('admin_auth','admin_auth_group','menu','member_uri_auth') AND status='active'", (xid,))
     print('PASS periodic dispatch, catalog rollback and retry, settings persistence and ownership after host reload')

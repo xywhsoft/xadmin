@@ -965,6 +965,30 @@ int XAdmin_RegisterStaticResponder(XAdminPluginHandle handle, XAdminStaticRespon
 	return 0;
 }
 
+/* 默认权限只取当前路径。显式配置优先，首次登记写入基础权限。 */
+static bool Plugin_DefaultURI(PluginInstance* inst, RouteInfo* route)
+{
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB, AUTH_URI_SELECT " WHERE uri=?", -1, &stmt, NULL) != SQLITE_OK) return false;
+	Plugin_BindText(stmt, 1, route->Path);
+	int rc = sqlite3_step(stmt);
+	if (rc == SQLITE_ROW) Auth_ApplyURI(route, stmt);
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_DONE) return rc == SQLITE_ROW;
+	if (sqlite3_prepare_v2(G_DB,
+		"INSERT INTO uris (authID, uri, [desc], sort, isBackend, needAuth, needLog, keepActive, createTime, updateTime, isPersistent, namespace, plugin_xid, plugin_generation) "
+		"VALUES (1, ?1, ?2, 0, ?3, 1, 0, 0, ?4, ?4, 0, 'plugin', ?2, ?5)", -1, &stmt, NULL) != SQLITE_OK) return false;
+	Plugin_BindText(stmt, 1, route->Path);
+	Plugin_BindText(stmt, 2, inst->xid);
+	sqlite3_bind_int(stmt, 3, route->bAdmin);
+	sqlite3_bind_int64(stmt, 4, XAdmin_UnixNowUs());
+	sqlite3_bind_int(stmt, 5, inst->generation);
+	bool ok = DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	route->AuthID = 1;
+	return ok;
+}
+
 int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl* decl, XAdminRouteToken* token)
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
@@ -976,42 +1000,28 @@ int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl
 		return -1;
 	route = xrtMapGetOrAdd(G_StaticRouteTableHTTP, KeyView(decl->path), &added);
 	if (!route) return -1;
-	if (added) {
-		memset(route, 0, sizeof(*route));
-		route->Path = xrtStrDup(decl->path);
-		route->bAdmin = route->bAuth = true;
-	} else {
+	if (!added) {
 		printf("[plugin][warn] duplicate route %s from %s\n", decl->path, inst->xid);
-		return -1; /* 重复注册失败：路径必须唯一 */
+		return -1;
 	}
-	route->bAuth = decl->need_auth ? true : false;
-	route->bAdmin = decl->admin_only ? true : false;
+	memset(route, 0, sizeof(*route));
+	route->Path = xrtStrDup(decl->path);
+	route->bAuth = decl->need_auth;
+	route->bAdmin = decl->admin_only;
 	route->AuthID = (uint32)decl->auth_id;
 	route->AuthLevel = (uint32)decl->auth_level;
 	route->bPluginNamedAuth = decl->need_auth && decl->auth_id > 1;
+	bool fallback = decl->need_auth && decl->auth_id <= 0;
+	if (!route->Path || !DB_BeginWrite() ||
+		!DB_EndWrite((!fallback || Plugin_DefaultURI(inst, route)) &&
+			Plugin_LedgerAdd(inst, "route", decl->path, decl->path, "auto_unload"))) {
+		xrtFree((void*)route->Path);
+		xrtMapRemove(G_StaticRouteTableHTTP, KeyView(decl->path));
+		return -1;
+	}
 	RouteSetMethods(route, XHTTP_METHOD_ANY, (XAdminRouteProc)decl->proc);
 	route->PluginOwner = inst;
 	inst->routePaths[inst->routeCount++] = (str)route->Path;
-	Plugin_LedgerAdd(inst, "route", decl->path, decl->path, "auto_unload");
-	/* 需鉴权但未声明专属权限的路由（生成插件核心 CRUD 等）：与应用侧自动收录
-	 * 一致以 authID=1（基础后台权限）入 uris，否则任何角色都过不了权限检查 */
-	if (decl->need_auth && decl->auth_id <= 0) {
-		sqlite3_stmt* u = NULL;
-		if (sqlite3_prepare_v2(G_DB,
-			"INSERT OR IGNORE INTO uris (authID, uri, [desc], sort, isBackend, needAuth, needLog, keepActive, createTime, updateTime, isPersistent, namespace, plugin_xid, plugin_generation) "
-			"VALUES (1, ?, ?, 0, ?, 1, 0, 0, ?, ?, 0, 'plugin', ?, ?);", -1, &u, NULL) == SQLITE_OK) {
-			Plugin_BindText(u, 1, decl->path);
-			Plugin_BindText(u, 2, inst->xid);
-			sqlite3_bind_int(u, 3, decl->admin_only ? 1 : 0);
-			sqlite3_bind_int64(u, 4, XAdmin_UnixNowUs());
-			sqlite3_bind_int64(u, 5, XAdmin_UnixNowUs());
-			Plugin_BindText(u, 6, inst->xid);
-			sqlite3_bind_int(u, 7, inst->generation);
-			sqlite3_step(u);
-			sqlite3_finalize(u);
-		}
-		Plugin_ReloadPermissionCaches();
-	}
 	if (token) *token = (XAdminRouteToken)(uintptr_t)route;
 	return 0;
 }
