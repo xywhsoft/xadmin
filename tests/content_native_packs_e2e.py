@@ -27,9 +27,12 @@ def main():
         }), encoding='utf-8')
         return package
 
-    install(field_pack, {'order': 10, 'fields': [
+    fields = install(field_pack, {'order': 10, 'sources': ['first.c', 'second.c'], 'fields': [
         {'name': 'score', 'title': 'Score', 'type': 'integer', 'defaultValue': 4},
     ]})
+    # Third-party sources stay isolated unless the pack explicitly opts in.
+    (fields / 'first.c').write_text('#define QA_LOCAL 1\n', encoding='utf-8')
+    (fields / 'second.c').write_text('#ifdef QA_LOCAL\n#error unexpected shared macros\n#endif\n', encoding='utf-8')
     failure = install(failure_pack, {'order': 30, 'headers': ['fail.h'], 'start': 'TestFailedStart',
                                     'migrations': [{'version': 1, 'file': 'fail.sql'}]}, [code_pack])
     (failure / 'fail.h').write_text('''static bool TestFailedStart(sqlite3* db, XAdminPluginHandle handle, const char* xid)
@@ -40,7 +43,7 @@ def main():
 ''', encoding='utf-8')
     (failure / 'fail.sql').write_text('CREATE TABLE failed_start_probe(id INTEGER);', encoding='utf-8')
     package = install(code_pack, {
-        'order': 20, 'headers': ['code/comment.h'], 'sources': ['code/comment.c'],
+        'order': 20, 'headers': ['code/comment.h'], 'unityBuild': True, 'sources': ['code/score.c', 'code/comment.c'],
         'files': ['view/comment.html'], 'publicFiles': ['assets/comment.css'],
         'migrations': [{'version': 1, 'file': 'schema.sql'}],
         'configure': 'TestCommentConfigure',
@@ -58,6 +61,7 @@ def main():
     schema.write_text('CREATE TABLE comment_proof(id INTEGER PRIMARY KEY); INSERT INTO comment_proof VALUES(1);'
                       'CREATE TABLE comment_changes(content_id INTEGER NOT NULL);', encoding='utf-8')
     header.parent.mkdir()
+    (package / 'code/score.c').write_text('#define QA_SCORE 4\n', encoding='utf-8')
     header.write_text('''#include "content_pack.h"
 bool TestCommentConfigure(const xvalue* options);
 bool TestCommentStart(sqlite3* db, XAdminPluginHandle handle, const char* xid);
@@ -78,7 +82,7 @@ static int64 ExpectedScore;
 bool TestCommentConfigure(const xvalue* options)
 {
     ExpectedScore = ValueInt(options, "expectedScore");
-    return ExpectedScore == 4 && ValueInt(options, "schemaVersion") == 1 && ValueBool(options, "globalOption");
+    return ExpectedScore == QA_SCORE && ValueInt(options, "schemaVersion") == 1 && ValueBool(options, "globalOption");
 }
 
 bool TestCommentStart(sqlite3* db, XAdminPluginHandle handle, const char* xid)
@@ -157,7 +161,7 @@ void TestCommentDirectSave(XS_ServerObject server, XS_HostObject host, XS_Reques
             call('POST', '/admin/content/save', model)
             output = json.loads(build()['data']['outputJson'])['files']
             prefix = f'generated/packs/{code_pack}/'
-            private_files = ['code/comment.h', 'code/comment.c', 'view/comment.html', 'schema.sql']
+            private_files = ['code/score.c', 'code/comment.h', 'code/comment.c', 'view/comment.html', 'schema.sql']
             assert all(f'{prefix}{path}' in output for path in private_files)
             assert all((target / prefix / path).read_bytes() == (package / path).read_bytes() for path in private_files)
             css = f'content-packs/{code_pack}/assets/comment.css'
@@ -167,7 +171,10 @@ void TestCommentDirectSave(XS_ServerObject server, XS_HostObject host, XS_Reques
             manifest = target / 'plugin.json'
             metadata = json.loads(manifest.read_bytes())
             assert metadata['runtime']['contentEngine'] == 'native-core'
-            assert metadata['build']['sources'] == ['generated/main.c', prefix + 'code/comment.c']
+            grouped = [prefix + 'code/score.c', prefix + 'code/comment.c']
+            separate = [f'generated/packs/{field_pack}/{file}.c' for file in ('first', 'second')]
+            assert metadata['build']['sources'] == ['generated/main.c', *separate, *grouped]
+            assert metadata['build']['sourceGroups'] == dict.fromkeys(grouped, code_pack)
             call('POST', '/admin/plugin/enable', {'name': model_id})
             for endpoint in ('meta', 'contracts'):
                 assert b'fixture-private-value' not in request(port, 'GET', f'/api/plugin/{model_id}/{endpoint}')[2]
@@ -184,6 +191,11 @@ void TestCommentDirectSave(XS_ServerObject server, XS_HostObject host, XS_Reques
                 assert db.execute('SELECT count(*) FROM comment_changes').fetchone()[0] == 2
             proof = f'/api/plugin/{model_id}/comment/proof'
             assert request(port, 'GET', proof)[::2] == (200, b'comment.c')
+            comment = target / prefix / 'code/comment.c'
+            comment.write_text('#error deliberate group failure\n', encoding='utf-8')
+            call('POST', '/admin/plugin/reload', {'name': model_id}, success=False)
+            assert request(port, 'GET', proof)[::2] == (200, b'comment.c')
+            comment.write_bytes((package / 'code/comment.c').read_bytes())
             call('POST', '/admin/plugin/reload', {'name': model_id})
             assert request(port, 'GET', proof)[0] == 200
 

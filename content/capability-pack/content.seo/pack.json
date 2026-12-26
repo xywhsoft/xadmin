@@ -28,6 +28,7 @@
       {"name": "seo_description", "title": "SEO 描述", "type": "text", "allowExisting": true, "searchable": false, "showInList": false}
     ],
     "headers": ["native/seo.h"],
+    "unityBuild": true,
     "sources": ["native/seo_meta.c", "native/seo_store.c", "native/seo_routes.c"],
     "files": ["native/seo_internal.h"],
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "SeoWorkbench", "domSuffix": "Seo"}],

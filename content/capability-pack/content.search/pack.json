@@ -24,6 +24,7 @@
     "legacyCompatible": true,
     "completedTasks": true,
     "headers": ["native/search.h"],
+    "unityBuild": true,
     "sources": ["native/search_index.c", "native/search_query.c", "native/search_rank.c", "native/search_admin.c"],
     "files": ["native/search_internal.h"],
     "publicFiles": ["native/workbench.js"],

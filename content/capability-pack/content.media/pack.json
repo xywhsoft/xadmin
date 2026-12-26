@@ -26,6 +26,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/media.h"],
+    "unityBuild": true,
     "sources": ["native/media_store.c", "native/media_refs.c", "native/media_read.c", "native/media_metadata.c", "native/media_admin.c"],
     "files": ["native/media_internal.h"],
     "publicFiles": ["native/workbench.js"],

@@ -38,6 +38,7 @@ typedef struct ContentNativeDetailKey {
 
 typedef struct ContentNativePlan {
 	xarray packs;
+	xvalue* sourceGroups;
 	xarray files;
 	xstrbuf slots[CONTENT_NATIVE_SLOT_COUNT];
 	xstrbuf migrations;
@@ -79,6 +80,7 @@ static void ContentNative_Release(ContentNativePlan* plan)
 		xrtFree((void*)file->relative_path);
 		xrtFree((void*)file->data);
 	}
+	xrtValueRelease(plan->sourceGroups);
 	xrtArrayUnit(&plan->packs);
 	xrtArrayUnit(&plan->files);
 	xrtArrayUnit(&plan->listFilters);
@@ -131,6 +133,8 @@ static bool ContentNative_Collect(ContentNativePlan* plan, xvalue* capabilities,
 			problem = "expected a version 1 declaration";
 		else if (ValueHas(native, "order") && xrtValueType(ValueGet(native, "order")) != XVALUE_INT)
 			problem = "order must be an integer";
+		else if (ValueHas(native, "unityBuild") && xrtValueType(ValueGet(native, "unityBuild")) != XVALUE_BOOL)
+			problem = "unityBuild must be a boolean";
 		else {
 			ContentNativePack pack = {manifest, detail, ValueGet(entry, "config"), id,
 				ValueHas(native, "order") ? ValueInt(native, "order") : ValueInt(manifest, "sort")};
@@ -283,10 +287,16 @@ static const XAdminGeneratedFile* ContentNative_CopyFile(ContentNativePlan* plan
 static bool ContentNative_CopyFiles(ContentNativePlan* plan, const ContentNativePack* pack, xroot root,
 	const char* key, xvalue* sources, char** error)
 {
-	xvalue* entries = ValueGet(ValueGet(pack->manifest, "native"), key);
+	const xvalue* native = ValueGet(pack->manifest, "native");
+	xvalue* entries = ValueGet(native, key);
 	if (!entries) return true;
 	if (xrtValueType(entries) != XVALUE_ARRAY) return ContentNative_Error(error, pack->id, key, "expected an array of paths");
 	bool header = !strcmp(key, "headers"), source = !strcmp(key, "sources");
+	bool group = source && ValueCount(entries) > 1 && ValueBool(native, "unityBuild");
+	if (group && !plan->sourceGroups) {
+		plan->sourceGroups = ValueObject();
+		if (!plan->sourceGroups) return false;
+	}
 	const char* prefix = !strcmp(key, "publicFiles") ? "static/content-packs" :
 		!strcmp(key, "pageFiles") ? "page/content-packs" : "generated/packs";
 	for (size_t i = 0; i < ValueCount(entries); i++) {
@@ -298,6 +308,7 @@ static bool ContentNative_CopyFiles(ContentNativePlan* plan, const ContentNative
 			return ContentNative_Error(error, pack->id, key, "expected a C header or C source respectively");
 		const XAdminGeneratedFile* file = ContentNative_CopyFile(plan, pack, root, prefix, relative, error);
 		if (!file || (source && !ValueArrayOwn(sources, xrtValueString(xrtStrView(file->relative_path))))) return false;
+		if (group && !ValueSetText(plan->sourceGroups, file->relative_path, pack->id)) return false;
 		if (header && !xrtStrBufAppendFormat(&plan->slots[CONTENT_NATIVE_INCLUDES],
 			"#include \"packs/%s/%s\"\n", pack->id, relative)) return false;
 	}

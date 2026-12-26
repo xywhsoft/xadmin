@@ -2465,7 +2465,7 @@ static void Content_BuildCapabilityDefines(xvalue* defines, xvalue* capabilities
 
 static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char* title, const char* description,
 	xvalue* capabilities, xvalue* sources, xvalue* includeDirs, int modelId, int revision, sqlite3_int64 record,
-	bool nativeCore)
+	bool nativeCore, const xvalue* sourceGroups)
 {
 	xvalue* m = ValueObject();
 	xvalue* runtime = ValueObject();
@@ -2514,6 +2514,7 @@ static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char*
 		}
 		ValueSetOwn(build, "sources", sourceList);
 	}
+	if (sourceGroups) ValueSetRef(build, "sourceGroups", sourceGroups);
 	ValueSetOwn(build, "includeDirs", includeDirs ? xrtValueDeepClone(includeDirs) : ValueArray());
 	Content_BuildCapabilityDefines(defines, capabilities);
 	ValueSetOwn(build, "defines", defines);
@@ -3118,7 +3119,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 
 	managedSpecJson = Content_BuildManagedSpecJson(spec, xid, modelTitle, pluginDescription);
 	pluginJson = Content_BuildGeneratedPluginJson(pluginXid,
-		Content_TextOr(pluginTitle, modelTitle), pluginDescription, capabilities, sources, includeDirs, modelId, revision, genRowId, buildCore);
+		Content_TextOr(pluginTitle, modelTitle), pluginDescription, capabilities, sources, includeDirs, modelId, revision, genRowId, buildCore, nativePlan.sourceGroups);
 	if (!buildCore) {
 		mainC = Content_BuildManagedMainC(pluginXid, Content_TextOr(pluginTitle, modelTitle),
 			Content_TextOr(menuTitle, Content_TextOr(pluginTitle, modelTitle)), spec);

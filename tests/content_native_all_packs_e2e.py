@@ -62,7 +62,7 @@ def main():
         tree = plugin / 'generated/packs'
         hashes = {file.relative_to(tree).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
                   for file in tree.rglob('*') if file.is_file()}
-        return output['build']['sources'], hashes
+        return output['build']['sources'], output['build']['sourceGroups'], hashes
 
     with server(site, port):
         cookie = login()
@@ -92,9 +92,13 @@ def main():
             assert db.execute("SELECT id FROM content_pack WHERE pack_id='content.category'").fetchone() == (original_id,)
             value, = db.execute("SELECT options_json FROM content_pack_option WHERE pack_id='content.category'").fetchone()
             assert json.loads(value) == {'maxDepth': 8}
-        sources, hashes = generate()
+        sources, groups, hashes = generate()
         capabilities.reverse()
-        assert generate() == (sources, hashes)
+        assert generate() == (sources, groups, hashes)
+        expected = {f'generated/packs/{key}/{source}': key for key, pack in manifests.items()
+                    if len(pack['native'].get('sources', [])) > 1 for source in pack['native']['sources']}
+        assert groups == expected
+        assert len(sources) - len(groups) + len(set(groups.values())) == 24
         for key, pack in manifests.items():
             native = pack['native']
             for entry in native.get('sources', []):

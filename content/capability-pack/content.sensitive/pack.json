@@ -43,6 +43,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/sensitive.h"],
+    "unityBuild": true,
     "sources": ["native/sensitive_match.c", "native/sensitive_store.c", "native/sensitive_policy.c", "native/sensitive_admin.c"],
     "files": ["native/sensitive_internal.h"],
     "publicFiles": ["native/workbench.js"],

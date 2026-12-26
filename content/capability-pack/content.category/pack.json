@@ -24,6 +24,7 @@
     "legacyCompatible": true,
     "categoryProvider": true,
     "headers": ["native/category.h"],
+    "unityBuild": true,
     "sources": ["native/category.c", "native/category_tree.c"],
     "files": ["native/category_internal.h"],
     "embed": [{"file": "native/category.html.tpl", "symbol": "CategoryPage", "domSuffix": "Categories"}],

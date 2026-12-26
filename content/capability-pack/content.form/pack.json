@@ -27,6 +27,7 @@
     "legacyCompatible": true,
     "completedTasks": true,
     "headers": ["native/form.h"],
+    "unityBuild": true,
     "sources": ["native/form_store.c", "native/form_schema.c", "native/form_submit.c", "native/form_admin.c", "native/form_notification.c"],
     "files": ["native/form_internal.h"],
     "publicFiles": ["native/workbench.js"],

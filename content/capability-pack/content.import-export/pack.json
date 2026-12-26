@@ -33,6 +33,7 @@
     "legacyCompatible": true,
     "backgroundTasks": true,
     "headers": ["native/transfer.h"],
+    "unityBuild": true,
     "sources": ["native/transfer_store.c", "native/transfer_fields.c", "native/transfer_import.c", "native/transfer_export.c", "native/transfer_jobs.c", "native/transfer_stage.c"],
     "files": ["native/transfer_internal.h"],
     "publicFiles": ["native/workbench.js"],

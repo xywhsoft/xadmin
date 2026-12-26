@@ -39,6 +39,7 @@
     ],
     "detailKey": {"field": "slug", "role": "slug", "legacyColumn": "slug_value", "parameter": "slug"},
     "headers": ["native/slug.h"],
+    "unityBuild": true,
     "sources": ["native/slug_store.c", "native/slug_routes.c", "native/slug_repair.c"],
     "files": ["native/slug_internal.h"],
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "SlugWorkbench", "domSuffix": "Slug"}],

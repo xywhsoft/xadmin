@@ -45,6 +45,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/view.h"],
+    "unityBuild": true,
     "sources": ["native/view_store.c", "native/view_public.c", "native/view_admin.c"],
     "files": ["native/view_internal.h"],
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "ViewWorkbench", "domSuffix": "ViewStats"}],

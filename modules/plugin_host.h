@@ -2240,6 +2240,41 @@ static void Plugin_TccErrorProc(void* opaque, const char* msg)
 	if (diagnostics) Plugin_AppendError(diagnostics->text, diagnostics->capacity, msg);
 }
 
+/* 只有显式分组的连续源文件共用一个翻译单元。保留原始路径以解析相邻头文件和报告错误。 */
+static bool Plugin_CompileSources(TCCState* tcc, PluginInstance* inst, char* error, size_t size)
+{
+	const xvalue* build = ValueGet(inst->manifest, "build");
+	const xvalue* sources = ValueGet(build, "sources");
+	const xvalue* groups = ValueGet(build, "sourceGroups");
+	size_t count = sources && xrtValueType(sources) == XVALUE_ARRAY ? ValueCount(sources) : 0;
+	const char* entry = ValueText(build, "entry");
+	xstrbuf unit = {0};
+	bool ok = true;
+	for (size_t i = 0; i < count || (entry && *entry); i++) {
+		const char* src = i < count ? ValueArrayText(sources, i) : entry;
+		if (!src || !*src) continue;
+		entry = NULL; /* 仅在 sources 没有有效条目时编译 entry。 */
+		const char* group = groups ? ValueText(groups, src) : NULL;
+		char* path = xrtPathJoin(inst->rootPath, src);
+		if (group && *group) {
+			ok = path && !strpbrk(path, "\"\r\n") && xrtStrBufAppendFormat(&unit, "#include \"%s\"\n", path);
+			const char* next = i + 1 < count ? ValueArrayText(sources, i + 1) : NULL;
+			const char* nextGroup = next && *next ? ValueText(groups, next) : NULL;
+			if (ok && (!nextGroup || strcmp(group, nextGroup))) {
+				ok = tcc_compile_string(tcc, unit.Data) == 0;
+				xrtStrBufClear(&unit);
+			}
+		} else ok = path && tcc_add_file(tcc, path) >= 0;
+		xrtFree(path);
+		if (!ok) {
+			if (!error[0]) snprintf(error, size, "compile failed: %s", src);
+			break;
+		}
+	}
+	xrtStrBufFree(&unit);
+	return ok;
+}
+
 static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize)
 {
 	TCCState* tcc;
@@ -2407,35 +2442,7 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 		for (i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++)
 			tcc_add_symbol(tcc, symbols[i].name, symbols[i].ptr);
 	}
-	/* 源文件：build.sources 优先，否则 entry */
-	{
-		str sEntry = ValueText(ValueGet(inst->manifest, "build"), "entry");
-		bool bCompiled = false;
-		arr = ValueGet(ValueGet(inst->manifest, "build"), "sources");
-		if (arr && xrtValueType(arr) == XVALUE_ARRAY)
-			for (uint32 i = 0; i < ValueCount(arr); i++) {
-				str sSrc = ValueArrayText(arr, i);
-				if (sSrc && sSrc[0]) {
-					char* sFull = xrtPathJoin(inst->rootPath, sSrc);
-					if (tcc_add_file(tcc, sFull) < 0) {
-						if (!sError[0]) snprintf(sError, iErrorSize, "compile failed: %s", sSrc);
-						xrtFree(sFull);
-						goto failed;
-					}
-					bCompiled = true;
-					xrtFree(sFull);
-				}
-			}
-		if (!bCompiled && sEntry && sEntry[0]) {
-			char* sFull = xrtPathJoin(inst->rootPath, sEntry);
-			if (tcc_add_file(tcc, sFull) < 0) {
-				if (!sError[0]) snprintf(sError, iErrorSize, "compile failed: %s", sEntry);
-				xrtFree(sFull);
-				goto failed;
-			}
-			xrtFree(sFull);
-		}
-	}
+	if (!Plugin_CompileSources(tcc, inst, sError, iErrorSize)) goto failed;
 	if (tcc_relocate(tcc) < 0) {
 		Plugin_AppendError(sError, iErrorSize, "relocate failed");
 		goto failed;

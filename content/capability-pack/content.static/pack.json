@@ -47,6 +47,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/static_pack.h"],
+    "unityBuild": true,
     "sources": [
       "native/static_pack.c", "native/static_rules.c", "native/static_jobs.c",
       "native/static_publish.c", "native/static_artifact.c", "native/static_files.c",

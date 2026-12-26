@@ -26,6 +26,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/workflow.h"],
+    "unityBuild": true,
     "sources": ["native/workflow_store.c", "native/workflow_actions.c", "native/workflow_admin.c"],
     "files": ["native/workflow_internal.h"],
     "publicFiles": ["native/workbench.js"],

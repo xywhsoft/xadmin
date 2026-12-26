@@ -26,6 +26,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/revision.h"],
+    "unityBuild": true,
     "sources": ["native/revision_store.c", "native/revision_diff.c", "native/revision_admin.c"],
     "files": ["native/revision_internal.h"],
     "publicFiles": ["native/workbench.js"],

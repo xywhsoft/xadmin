@@ -24,6 +24,7 @@
     "legacyCompatible": true,
     "sharedRouteRules": true,
     "headers": ["native/redirect.h"],
+    "unityBuild": true,
     "sources": ["native/redirect_store.c", "native/redirect_routes.c", "native/redirect_admin.c"],
     "files": ["native/redirect_internal.h"],
     "publicFiles": ["native/workbench.js"],

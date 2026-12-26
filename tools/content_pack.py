@@ -67,6 +67,7 @@ def declared(pack):
             'only active third-party packages can be published')
     require('storeSha256' not in pack, 'reserved store metadata')
     require(isinstance(native.get('order', 0), int), 'native.order must be an integer')
+    require(isinstance(native.get('unityBuild', False), bool), 'native.unityBuild must be a boolean')
     names = {'pack.json'}
     for key in ('headers', 'sources', 'files', 'publicFiles'):
         files = native.get(key, [])

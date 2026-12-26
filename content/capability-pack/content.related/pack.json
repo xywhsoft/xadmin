@@ -23,6 +23,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/related.h"],
+    "unityBuild": true,
     "sources": ["native/related_store.c", "native/related_rule.c", "native/related_routes.c"],
     "files": ["native/related_internal.h"],
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "RelatedWorkbench", "domSuffix": "Related"}],

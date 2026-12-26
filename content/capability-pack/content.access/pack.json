@@ -23,6 +23,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/access.h"],
+    "unityBuild": true,
     "sources": ["native/access_policy.c", "native/access_admin.c", "native/access_password.c"],
     "files": ["native/access_internal.h"],
     "embed": [{"file": "native/access.html.tpl", "symbol": "AccessPage", "domSuffix": "Access"},

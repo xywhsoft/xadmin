@@ -43,6 +43,7 @@
     "version": 1,
     "legacyCompatible": true,
     "headers": ["native/comment.h"],
+    "unityBuild": true,
     "sources": ["native/comment_store.c", "native/comment_public.c", "native/comment_admin.c", "native/comment_protection.c"],
     "files": ["native/comment_internal.h"],
     "embed": [{"file": "native/moderation.html.tpl", "symbol": "CommentWorkbench", "domSuffix": "Comments"}],

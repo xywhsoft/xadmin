@@ -132,6 +132,7 @@ python tools/content_pack.py sync https://packages.example.org/stable/catalog.js
 ```
 
 - `headers`、`sources`、`files` 和迁移输入原样部署到 `generated/packs/<packId>/` 下。头文件由生成入口直接 `#include`，C 源文件加入 TCC 的编译清单。`comment.c` 与 `comment.h` 同目录时，可正常写 `#include "comment.h"`。`pageFiles` 部署到 `page/content-packs/<packId>/`，`publicFiles` 部署到 `static/content-packs/<packId>/`。重新生成时，上一版清单记录的包文件随部署更新或移除。
+- 多个 C 文件默认各自编译。包可设置 `native.unityBuild` 为 `true`，让同一包的源文件按声明顺序共用一个翻译单元，减少重复编译公共头文件的开销。包内的静态名称不能冲突，头文件需防止重复包含，局部宏使用后及时取消定义。不同包独立编译。生成器保留完整的 `build.sources`，在 `build.sourceGroups` 中按路径标记包 ID。已有插件重新生成并重载后生效。
 - `embed` 的每项指定 `file` 和 `symbol`。纯文本文件与代码一起部署，编译版本还会提供对应的 `const char[]`。包可在初始化时编译 HTML 模板，旧运行实例仍能使用自己的模板版本。
 - 后台组件模板可在 `embed` 声明 `domSuffix`，由生成器填充 `PLUGIN_XID` 和 `PLUGIN_DOM_ID_BASE`。页面中的前端模板语法保留原样。
 - `index` 可声明 `head` 和 `body` 片段，以及 `bool (xvalue* page)` 数据函数。首页通过 `{{PACK_INDEX_HEAD}}` 和 `{{PACK_INDEX_BODY}}` 选择接入位置。自定义首页省去这两个位置时，生成代码省去这些数据调用。

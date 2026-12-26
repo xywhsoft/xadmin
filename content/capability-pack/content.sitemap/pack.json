@@ -24,6 +24,7 @@
     "legacyCompatible": true,
     "backgroundTasks": true,
     "headers": ["native/sitemap.h"],
+    "unityBuild": true,
     "sources": ["native/sitemap_store.c", "native/sitemap_document.c", "native/sitemap_admin.c"],
     "files": ["native/sitemap_internal.h"],
     "publicFiles": ["native/workbench.js"],
