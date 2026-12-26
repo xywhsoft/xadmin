@@ -24,7 +24,24 @@ def main():
         assert status == 200 and result['result'] is ok, (path, status, result)
         return result.get('data')
 
+    # Failed schema/menu writes must leave no partial tables or rewritten legacy links.
+    sql("CREATE TABLE content_schema_version(module TEXT PRIMARY KEY,version INTEGER,description TEXT,update_time INTEGER)")
+    sql("CREATE TRIGGER reject_schema BEFORE INSERT ON content_schema_version BEGIN SELECT RAISE(IGNORE); END")
+    with server(site, port, ready_status=503):
+        assert not sql("SELECT 1 FROM sqlite_master WHERE name='content_model'")
+    sql("DROP TRIGGER reject_schema")
+    sql("INSERT INTO menu(type,title) VALUES (0,'Content Model'),(0,'Content Model')")
+    old = sql("SELECT id FROM menu WHERE title='Content Model' ORDER BY id")
+    sql("CREATE TRIGGER reject_menu BEFORE INSERT ON menu WHEN NEW.href='/admin/view/content/packs' "
+        "BEGIN SELECT RAISE(IGNORE); END")
+    with server(site, port, ready_status=503):
+        assert sql("SELECT id FROM menu WHERE title='Content Model' AND isDelete=0 ORDER BY id") == old
+        assert not sql("SELECT 1 FROM menu WHERE href LIKE '/admin/view/content%'")
+    sql("DROP TRIGGER reject_menu")
     with server(site, port):
+        assert sql("SELECT id FROM menu WHERE title='内容管理' AND isDelete=0") == old[:1]
+        assert not sql("SELECT id FROM menu WHERE title='Content Model' AND isDelete=0")
+        assert sql(f"SELECT count(*) FROM menu WHERE parent={old[0][0]} AND href LIKE '/admin/view/content%'") == [(4,)]
         _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
         cookie = headers['Set-Cookie'].split(';')[0]
         # Inspect a restored private database before a candidate is discovered or enabled.

@@ -139,7 +139,7 @@ static bool ContentDB_Init(void)
 			"ON CONFLICT(module) DO UPDATE SET version=excluded.version,description=excluded.description,update_time=excluded.update_time",
 			-1, &stmt, NULL) == SQLITE_OK) {
 			sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
-			ok = sqlite3_step(stmt) == SQLITE_DONE;
+			ok = DB_Write(stmt, true);
 			sqlite3_finalize(stmt);
 		}
 		return ok;
@@ -1395,92 +1395,53 @@ static xvalue* Content_BuildAdvisor(xvalue* spec)
 
 /* ==================== 菜单装配与入口（content_init） ==================== */
 
-static bool Content_EnsureMenuItem(int parent, const char* title, const char* href, const char* icon, int sort, const char* remark)
+static int64 Content_EnsureMenuItem(int64 parent, const char* title, const char* href, const char* icon, int sort, const char* remark)
 {
 	sqlite3_stmt* stmt = NULL;
-	int menuId = 0;
 	int64 now = XAdmin_UnixNowUs();
-	bool ok;
-	if (sqlite3_prepare_v2(G_DB, "SELECT id FROM menu WHERE isDelete = 0 AND href = ? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK) {
-		Content_BindText(stmt, 1, href);
-		if (sqlite3_step(stmt) == SQLITE_ROW) menuId = sqlite3_column_int(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
-	if (menuId > 0) {
-		if (sqlite3_prepare_v2(G_DB, "UPDATE menu SET parent=?,title=?,icon=?,type=1,openType='_component',href=?,sort=?,visible=1,remark=?,updateTime=? WHERE id=?", -1, &stmt, NULL) != SQLITE_OK)
-			return false;
-		sqlite3_bind_int(stmt, 1, parent);
-		Content_BindText(stmt, 2, title);
-		Content_BindText(stmt, 3, icon);
-		Content_BindText(stmt, 4, href);
-		sqlite3_bind_int(stmt, 5, sort);
-		Content_BindText(stmt, 6, remark);
-		sqlite3_bind_int64(stmt, 7, now);
-		sqlite3_bind_int(stmt, 8, menuId);
-	} else {
-		if (sqlite3_prepare_v2(G_DB, "INSERT INTO menu (parent,title,icon,type,openType,href,sort,visible,remark,createTime,updateTime,isDelete) VALUES (?,?,?,1,'_component',?,?,1,?,?,?,0)", -1, &stmt, NULL) != SQLITE_OK)
-			return false;
-		sqlite3_bind_int(stmt, 1, parent);
-		Content_BindText(stmt, 2, title);
-		Content_BindText(stmt, 3, icon);
-		Content_BindText(stmt, 4, href);
-		sqlite3_bind_int(stmt, 5, sort);
-		Content_BindText(stmt, 6, remark);
-		sqlite3_bind_int64(stmt, 7, now);
-		sqlite3_bind_int64(stmt, 8, now);
-	}
-	ok = sqlite3_step(stmt) == SQLITE_DONE;
+	/* Older installations may have a single model link instead of a parent. */
+	const char* lookup = parent
+		? "SELECT id FROM menu WHERE isDelete=0 AND href=? ORDER BY id LIMIT 1"
+		: "SELECT id FROM menu WHERE isDelete=0 AND (href='/admin/view/content' OR title IN ('内容管理','内容模型','Content Model')) ORDER BY id LIMIT 1";
+	if (sqlite3_prepare_v2(G_DB, lookup, -1, &stmt, NULL) != SQLITE_OK) return 0;
+	if (parent) Content_BindText(stmt, 1, href);
+	int rc = sqlite3_step(stmt);
+	int64 id = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
 	sqlite3_finalize(stmt);
-	return ok;
+	if (rc != SQLITE_ROW && rc != SQLITE_DONE) return 0;
+
+	const char* sql = id
+		? "UPDATE menu SET parent=?,title=?,icon=?,type=?,openType=?,href=?,sort=?,visible=1,remark=?,updateTime=? WHERE id=?"
+		: "INSERT INTO menu(parent,title,icon,type,openType,href,sort,visible,remark,updateTime,createTime,isDelete) VALUES(?,?,?,?,?,?,?,1,?,?,?9,0)";
+	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) != SQLITE_OK) return 0;
+	sqlite3_bind_int64(stmt, 1, parent);
+	Content_BindText(stmt, 2, title);
+	Content_BindText(stmt, 3, icon);
+	sqlite3_bind_int(stmt, 4, parent ? 1 : 0);
+	Content_BindText(stmt, 5, parent ? "_component" : "");
+	Content_BindText(stmt, 6, href);
+	sqlite3_bind_int(stmt, 7, sort);
+	Content_BindText(stmt, 8, remark);
+	sqlite3_bind_int64(stmt, 9, now);
+	if (id) sqlite3_bind_int64(stmt, 10, id);
+	bool ok = DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	if (!ok) return 0;
+	return id ? id : sqlite3_last_insert_rowid(G_DB);
 }
 
 static bool Content_EnsureMenu(void)
 {
 	sqlite3_stmt* stmt = NULL;
-	int menuId = 0;
-	int64 now = XAdmin_UnixNowUs();
-	if (sqlite3_prepare_v2(G_DB, "SELECT id FROM menu WHERE isDelete = 0 AND (href = '/admin/view/content' OR title = ? OR title = ? OR title = 'Content Model') ORDER BY id ASC LIMIT 1", -1, &stmt, NULL) == SQLITE_OK) {
-		Content_BindText(stmt, 1, "内容管理");
-		Content_BindText(stmt, 2, "内容模型");
-		if (sqlite3_step(stmt) == SQLITE_ROW) menuId = sqlite3_column_int(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
-	if (menuId > 0) {
-		if (sqlite3_prepare_v2(G_DB, "UPDATE menu SET parent=0,title=?,icon='layui-icon layui-icon-template-1',type=0,openType='',href='',sort=540100,visible=1,remark=?,updateTime=? WHERE id=?", -1, &stmt, NULL) != SQLITE_OK)
-			return false;
-		Content_BindText(stmt, 1, "内容管理");
-		Content_BindText(stmt, 2, "内容管理与能力包系统");
-		sqlite3_bind_int64(stmt, 3, now);
-		sqlite3_bind_int(stmt, 4, menuId);
-	} else {
-		if (sqlite3_prepare_v2(G_DB, "INSERT INTO menu (parent,title,icon,type,openType,href,sort,visible,remark,createTime,updateTime,isDelete) VALUES (0,?,'layui-icon layui-icon-template-1',0,'','',540100,1,?,?,?,0)", -1, &stmt, NULL) != SQLITE_OK)
-			return false;
-		Content_BindText(stmt, 1, "内容管理");
-		Content_BindText(stmt, 2, "内容管理与能力包系统");
-		sqlite3_bind_int64(stmt, 3, now);
-		sqlite3_bind_int64(stmt, 4, now);
-	}
-	if (sqlite3_step(stmt) != SQLITE_DONE) {
-		sqlite3_finalize(stmt);
-		return false;
-	}
+	int64 menuId = Content_EnsureMenuItem(0, "内容管理", "", "layui-icon layui-icon-template-1", 540100, "内容管理与能力包系统");
+	if (!menuId || sqlite3_prepare_v2(G_DB,
+		"UPDATE menu SET isDelete=1,updateTime=? WHERE isDelete=0 AND type=0 AND id<>? AND title IN ('内容模型','Content Model')",
+		-1, &stmt, NULL) != SQLITE_OK) return false;
+	sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
+	sqlite3_bind_int64(stmt, 2, menuId);
+	bool ok = DB_Write(stmt, false);
 	sqlite3_finalize(stmt);
-	if (menuId <= 0) {
-		if (sqlite3_prepare_v2(G_DB, "SELECT id FROM menu WHERE isDelete = 0 AND title = ? ORDER BY id ASC LIMIT 1", -1, &stmt, NULL) == SQLITE_OK) {
-			Content_BindText(stmt, 1, "内容管理");
-			if (sqlite3_step(stmt) == SQLITE_ROW) menuId = sqlite3_column_int(stmt, 0);
-			sqlite3_finalize(stmt);
-		}
-	}
-	if (menuId > 0) {
-		if (sqlite3_prepare_v2(G_DB, "UPDATE menu SET isDelete=1,updateTime=? WHERE isDelete=0 AND type=0 AND id<>? AND (title=? OR title='Content Model')", -1, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int64(stmt, 1, now);
-			sqlite3_bind_int(stmt, 2, menuId);
-			Content_BindText(stmt, 3, "内容模型");
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
-	}
+	if (!ok) return false;
 	return Content_EnsureMenuItem(menuId, "独立页面", "/admin/view/content/page", "layui-icon layui-icon-template", 540105, "独立页面管理")
 		&& Content_EnsureMenuItem(menuId, "模型管理", "/admin/view/content", "layui-icon layui-icon-list", 540110, "内容模型管理")
 		&& Content_EnsureMenuItem(menuId, "能力包商店", "/admin/view/content/pack-store", "layui-icon layui-icon-cart", 540120, "能力包商店")
@@ -1492,7 +1453,7 @@ static bool Content_RecoverPluginPublication(void);
 static bool Content_Init(void)
 {
 	printf("        Content_Init \n");
-	if (!ContentDB_Init()) {
+	if (!DB_BeginWrite() || !DB_EndWrite(ContentDB_Init())) {
 		printf("[content] database init failed\n");
 		return false;
 	}
@@ -1504,7 +1465,7 @@ static bool Content_Init(void)
 		printf("[content] capability pack init failed\n");
 		return false;
 	}
-	if (!Content_EnsureMenu()) {
+	if (!DB_BeginWrite() || !DB_EndWrite(Content_EnsureMenu())) {
 		printf("[content] menu init failed\n");
 		return false;
 	}
