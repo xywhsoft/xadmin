@@ -176,6 +176,24 @@ def main():
         submit('/admin/plugin/settings', {'name': xid, 'config': {'welcomeMessage': label}})
         assert json.loads(path.read_bytes())['welcomeMessage'] == label
         assert json.loads(request(port, 'GET', '/api/plugin/hello-sdk/ping')[2])['message'] == label
+        # A rejected stop must keep this generation usable and leave the whole ledger intact.
+        def resources():
+            return (ownership(), sql("SELECT id,state FROM plugin_generation WHERE xid=? ORDER BY id", (xid,)),
+                    sql("SELECT id,status FROM plugin_resource WHERE xid=? ORDER BY id", (xid,)),
+                    sql("SELECT isDelete FROM menu WHERE plugin_xid=?", (xid,)),
+                    sql("SELECT uri FROM uris WHERE plugin_xid=? ORDER BY uri", (xid,)))
+
+        running = resources()
+        for event in ("plugin_runtime WHEN NEW.enabled=0", "plugin_generation WHEN NEW.state='stopped'",
+                      "menu WHEN NEW.isDelete=1", "plugin_resource WHEN OLD.resource_type='route'"):
+            sql(f"CREATE TRIGGER reject_stop BEFORE UPDATE ON {event} BEGIN SELECT RAISE(IGNORE); END")
+            submit('/admin/plugin/disable', {'name': xid}, False)
+            if event.startswith('plugin_resource'):
+                submit('/admin/plugin/reload', {'name': xid}, False)
+            sql('DROP TRIGGER reject_stop')
+            assert resources() == running, event
+            assert request(port, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)[0] == 200
+
         # A directory at the destination causes a normal atomic-write failure.
         saved_path = path.with_suffix('.test-backup')
         path.rename(saved_path)
@@ -252,7 +270,11 @@ def main():
             ('/api/plugin/hello-sdk/admin-echo',), (fallback,)}
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND resource_type IN "
                        "('admin_auth','admin_auth_group','menu','member_uri_auth') AND status='active'", (xid,))
-    print('PASS periodic dispatch, catalog rollback and retry, settings persistence and ownership after host reload')
+        submit('/admin/plugin/disable', {'name': xid})
+        assert ownership() == (0, 'disabled', 0)
+        assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND status='active'", (xid,))
+        assert request(port, 'GET', '/api/plugin/hello-sdk/ping')[0] == 404
+    print('PASS periodic dispatch, registration and stop rollback, settings persistence and ownership after host reload')
 
 
 if __name__ == '__main__':

@@ -883,54 +883,91 @@ static bool Plugin_RemoveOwnedRow(PluginInstance* inst, const char* type, const 
 		if (!strcmp(type, tables[i].type)) { table = tables[i].table; break; }
 	if (!table) return true;
 	bool uri = !strcmp(table, "uris");
-	char* sql = xrtFormat("%s \"%s\" %s WHERE id=CAST(?1 AS INTEGER) AND plugin_xid=?2 "
-		"AND NOT EXISTS(SELECT 1 FROM plugin_resource WHERE xid=?2 AND generation>?3 "
-		"AND (resource_type=?4 OR (%d AND resource_type IN('admin_uri_auth','member_uri_auth'))) "
-		"AND resource_ref=?1 AND status='active')", uri ? "DELETE FROM" : "UPDATE", table,
-		uri ? "" : "SET isDelete=1, updateTime=?5", uri ? 1 : 0);
-	sqlite3_stmt* stmt = NULL;
-	bool ok = sql && sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK;
-	xrtFree(sql);
-	if (ok) {
+	/* 零行可能是新代接管，也可能是触发器跳过写入。仅在零行时复核是否仍有本代记录。 */
+	for (int check = 0; check <= 1; check++) {
+		char* sql = xrtFormat("%s \"%s\" %s WHERE id=CAST(?1 AS INTEGER) AND plugin_xid=?2 "
+			"AND NOT EXISTS(SELECT 1 FROM plugin_resource WHERE xid=?2 AND generation>?3 "
+			"AND (resource_type=?4 OR (%d AND resource_type IN('admin_uri_auth','member_uri_auth'))) "
+			"AND resource_ref=?1 AND status='active')", check ? "SELECT 1 FROM" : (uri ? "DELETE FROM" : "UPDATE"), table,
+			uri || check ? "" : "SET isDelete=1, updateTime=?5", uri ? 1 : 0);
+		sqlite3_stmt* stmt = NULL;
+		bool ok = sql && sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK;
+		xrtFree(sql);
+		if (!ok) return false;
 		Plugin_BindText(stmt, 1, ref);
 		Plugin_BindText(stmt, 2, inst->xid);
 		sqlite3_bind_int(stmt, 3, inst->generation);
 		Plugin_BindText(stmt, 4, type);
-		if (!uri) sqlite3_bind_int64(stmt, 5, XAdmin_UnixNowUs());
+		if (!uri && !check) sqlite3_bind_int64(stmt, 5, XAdmin_UnixNowUs());
 		ok = sqlite3_step(stmt) == SQLITE_DONE;
+		sqlite3_finalize(stmt);
+		if (!ok || check || sqlite3_changes(G_DB)) return ok;
 	}
+	return false;
+}
+
+/* 一次扫描并批量结清本代台账，路由内存只由 Plugin_RemoveRoutes 按归属释放。 */
+static bool Plugin_RetireResources(PluginInstance* inst)
+{
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB, "SELECT resource_type,resource_ref FROM plugin_resource "
+		"WHERE xid=? AND generation=? AND status='active'", -1, &stmt, NULL) != SQLITE_OK) return false;
+	Plugin_BindText(stmt, 1, inst->xid);
+	sqlite3_bind_int(stmt, 2, inst->generation);
+	int rc, count = 0;
+	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		const char* type = (const char*)sqlite3_column_text(stmt, 0);
+		const char* ref = (const char*)sqlite3_column_text(stmt, 1);
+		if (!type || !ref || (strcmp(type, "route") && !Plugin_RemoveOwnedRow(inst, type, ref))) break;
+		count++;
+	}
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_DONE || !count) return rc == SQLITE_DONE;
+	if (sqlite3_prepare_v2(G_DB, "UPDATE plugin_resource SET status='removed' "
+		"WHERE xid=? AND generation=? AND status='active'", -1, &stmt, NULL) != SQLITE_OK) return false;
+	Plugin_BindText(stmt, 1, inst->xid);
+	sqlite3_bind_int(stmt, 2, inst->generation);
+	bool ok = DB_Write(stmt, true) && sqlite3_changes(G_DB) == count;
 	sqlite3_finalize(stmt);
 	return ok;
 }
 
-/* 停止时按台账回收全部资源（v1 destroy_policy 语义）。 */
+/* 释放请求锁等待通道前完成数据库操作。旧宿主退出时保留新一代的运行状态。 */
+static bool Plugin_RecordStop(PluginInstance* inst, bool disable)
+{
+	if (!DB_BeginWrite()) return false;
+	sqlite3_stmt* stmt = NULL;
+	const char* sql = disable
+		? "UPDATE plugin_runtime SET enabled=0,status='disabled',active_generation=0,update_time=? "
+		  "WHERE xid=? AND (active_generation=0 OR active_generation=?)"
+		: "UPDATE plugin_runtime SET status='disabled',active_generation=0,update_time=? WHERE xid=? AND active_generation=?";
+	bool ok = sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK;
+	if (ok) {
+		sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
+		Plugin_BindText(stmt, 2, inst->xid);
+		sqlite3_bind_int(stmt, 3, inst->generation);
+		ok = DB_Write(stmt, disable);
+		sqlite3_finalize(stmt);
+	}
+	if (ok && inst->genRowId) {
+		ok = sqlite3_prepare_v2(G_DB, "UPDATE plugin_generation SET state='stopped',stop_time=? WHERE id=?",
+			-1, &stmt, NULL) == SQLITE_OK;
+		if (ok) {
+			sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
+			sqlite3_bind_int64(stmt, 2, inst->genRowId);
+			ok = DB_Write(stmt, true);
+			sqlite3_finalize(stmt);
+		}
+	}
+	return DB_EndWrite(ok && Plugin_RetireResources(inst));
+}
+
 static void Plugin_CleanupResources(PluginInstance* inst)
 {
-	sqlite3_stmt* stmt = NULL;
-	bool bReload = false;
 	inst->periodicCount = 0;
 	if (inst->periodicGate) xrtMutexDestroy(inst->periodicGate);
 	inst->periodicGate = NULL;
 	inst->staticResponder = NULL;
-	if (sqlite3_prepare_v2(G_DB,
-		"SELECT resource_type, resource_ref FROM plugin_resource "
-		"WHERE xid=? AND generation=? AND status='active';", -1, &stmt, NULL) != SQLITE_OK)
-		return;
-	Plugin_BindText(stmt, 1, inst->xid);
-	sqlite3_bind_int(stmt, 2, inst->generation);
-	while (sqlite3_step(stmt) == SQLITE_ROW) {
-		const char* sType = (const char*)sqlite3_column_text(stmt, 0);
-		const char* sRef = (const char*)sqlite3_column_text(stmt, 1);
-		if (!strcmp(sType, "route")) {
-			xrtMapRemove(G_StaticRouteTableHTTP, KeyView(sRef));
-		} else if (!Plugin_RemoveOwnedRow(inst, sType, sRef)) {
-			printf("[plugin][error] could not retire resource for %s\n", inst->xid);
-			continue;
-		}
-		Plugin_LedgerRemove(inst->xid, inst->generation, sType, sRef);
-		bReload = true;
-	}
-	sqlite3_finalize(stmt);
 	/* 事件/钩子/服务：按归属清空内存槽 */
 	{
 		int i;
@@ -944,8 +981,6 @@ static void Plugin_CleanupResources(PluginInstance* inst)
 			if (G_PluginServices[i].used && !strcmp(G_Plugins[G_PluginServices[i].pluginIdx].xid, inst->xid))
 				G_PluginServices[i].used = false;
 	}
-	/* A retiring host must not reconcile its old route map against the new host's DB. */
-	if (bReload && !G_PluginChannelsStopping) Plugin_ReloadPermissionCaches();
 }
 
 /* ==================== ABI：路由/菜单/权限/URI ==================== */
@@ -2395,13 +2430,16 @@ static void Plugin_RemoveRoutes(PluginInstance* inst)
 	size_t count = 0;
 	for (size_t i = 0; i < G_DynamicCount; i++)
 		if (G_DynamicRoutes[i].PluginOwner != inst) routes[count++] = G_DynamicRoutes[i];
-	if (count == G_DynamicCount) return;
-	xpattern* matcher = NULL;
-	/* A failed rebuild must not retain callbacks from the unloaded image. */
-	RouteHTTP_BuildDynamic(routes, count, &matcher);
-	for (size_t i = 0; i < G_DynamicCount; i++)
-		if (G_DynamicRoutes[i].PluginOwner == inst) Plugin_FreeDynamicRoute(&G_DynamicRoutes[i]);
-	RouteHTTP_InstallDynamic(routes, count, matcher);
+	if (count != G_DynamicCount) {
+		xpattern* matcher = NULL;
+		/* A failed rebuild must not retain callbacks from the unloaded image. */
+		RouteHTTP_BuildDynamic(routes, count, &matcher);
+		for (size_t i = 0; i < G_DynamicCount; i++)
+			if (G_DynamicRoutes[i].PluginOwner == inst) Plugin_FreeDynamicRoute(&G_DynamicRoutes[i]);
+		RouteHTTP_InstallDynamic(routes, count, matcher);
+	}
+	/* 退出中的旧宿主不能用旧路由表清理新宿主的记录。 */
+	if (!G_PluginChannelsStopping) Plugin_ReloadPermissionCaches();
 }
 
 static bool Plugin_RecordActive(PluginInstance* inst)
@@ -2529,6 +2567,8 @@ rollback:
 	bool entered = inst->started;
 	inst->started = false;
 	if (entered && inst->desc && inst->desc->OnStop) inst->desc->OnStop(handle);
+	if (entered && (!DB_BeginWrite() || !DB_EndWrite(Plugin_RetireResources(inst))))
+		printf("[plugin][error] could not roll back resources for %s\n", inst->xid);
 	Plugin_CleanupResources(inst);
 	if (entered && inst->desc && inst->desc->OnUnload) inst->desc->OnUnload(handle);
 	Plugin_RemoveRoutes(inst);
@@ -2565,10 +2605,15 @@ static bool Plugin_Start(PluginInstance* inst, char* error, size_t size)
 	return started;
 }
 
-static void Plugin_StopInstance(PluginInstance* inst, bool keepImage)
+static bool Plugin_StopInstance(PluginInstance* inst, bool keepImage, bool disable)
 {
 	const XAdminPluginDescriptor* desc;
-	if (!inst->started) return;
+	if (!inst->started) return !disable || Plugin_RecordStop(inst, true);
+	if (!Plugin_RecordStop(inst, disable)) {
+		printf("[plugin][error] could not record stop for %s\n", inst->xid);
+		/* 显式禁用和重载失败时保留可用的原实例。宿主退出仍须释放回调和代码。 */
+		if (disable || keepImage) return false;
+	}
 	desc = inst->desc;
 	/* GR2：回调期间先关门——Register* 被 started 门控拒绝，Unregister* 不受影响。 */
 	inst->started = false;
@@ -2604,25 +2649,10 @@ static void Plugin_StopInstance(PluginInstance* inst, bool keepImage)
 	}
 	CacheRetire(inst->config);
 	inst->config = NULL;
-	if (inst->genRowId)
-		Plugin_Exec(xrtFormat("UPDATE plugin_generation SET state='stopped', stop_time=%lld WHERE id=%lld;", XAdmin_UnixNowUs(), inst->genRowId));
 	inst->genRowId = 0;
-	sqlite3_stmt* retired = NULL;
-	if (sqlite3_prepare_v2(G_DB, "UPDATE plugin_runtime SET status='disabled', active_generation=0, update_time=? "
-		"WHERE xid=? AND active_generation=?", -1, &retired, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(retired, 1, XAdmin_UnixNowUs());
-		Plugin_BindText(retired, 2, inst->xid);
-		sqlite3_bind_int(retired, 3, inst->generation);
-		sqlite3_step(retired);
-	}
-	sqlite3_finalize(retired);
 	printf("[plugin] stopped %s\n", inst->xid);
 	inst->stopping = false;
-}
-
-static void Plugin_Stop(PluginInstance* inst)
-{
-	Plugin_StopInstance(inst, false);
+	return true;
 }
 
 /* ==================== 管理操作（供路由与插件 API） ==================== */
@@ -2647,9 +2677,7 @@ static bool PluginHost_SetEnabled(const char* sXid, bool bEnable)
 		}
 		return true;
 	}
-	Plugin_Stop(inst);
-	Plugin_Exec(xrtFormat("UPDATE plugin_runtime SET enabled=0, update_time=%lld WHERE xid='%s';", XAdmin_UnixNowUs(), sXid));
-	return true;
+	return Plugin_StopInstance(inst, false, true);
 }
 
 /* The admin endpoint can wait for the periodic gate without holding the
@@ -2716,7 +2744,13 @@ static bool PluginHost_Reload(const char* sXid)
 	void (*previousGlobals)(int, void*) = inst->setGlobal;
 	xvalue* previousManifest = inst->manifest;
 	xvalue* previousConfig = inst->started ? xrtValueRetain(inst->config) : NULL;
-	if (inst->started) Plugin_StopInstance(inst, true);
+	if (inst->started && !Plugin_StopInstance(inst, true, false)) {
+		xsDestroyTCC(candidate.tcc);
+		PluginContent_Discard(candidate.xid, candidate.contentImage, true);
+		xrtValueRelease(previousConfig);
+		xrtValueRelease(manifest);
+		return false;
+	}
 	inst->manifest = manifest;
 	strcpy(inst->rootPath, candidate.rootPath);
 	inst->contentImage = candidate.contentImage;
@@ -2980,7 +3014,7 @@ static void PluginHost_Unit(void)
 	PluginAsync_Unit(); /* callbacks finish before plugin state/code and DB teardown */
 	PluginChannel_Unit(); /* channels join before plugin state and code are released */
 	for (i = 0; i < G_PluginCount; i++)
-		Plugin_Stop(&G_Plugins[i]);
+		Plugin_StopInstance(&G_Plugins[i], false, false);
 	for (i = 0; i < G_PluginCount; i++) {
 		xrtValueRelease(G_Plugins[i].manifest);
 	}
