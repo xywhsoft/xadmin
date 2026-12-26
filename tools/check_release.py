@@ -23,6 +23,8 @@ RELEASE_TESTS = {
     'smoke.py': ('--functional-only', '--skip-assets'),
     'install_wizard_e2e.py': (),
     'mainline_recovery_e2e.py': (),
+    'identity_e2e.py': (),
+    'identity_application_e2e.py': (),
     'probe_notify.py': (),
     'content_parallel_e2e.py': (),
     'content_paid_e2e.py': (),
@@ -49,7 +51,7 @@ RELEASE_TESTS = {
 # for a partial run, since check files share helpers across the gate.
 GATE_INPUTS = sorted({
     *(f'tests/{test}' for test in RELEASE_TESTS),
-    'tests/write_regression.py', 'tests/probe_attachment.py', 'tests/host.c', 'tests/plugin_dynamic_group_probe.c',
+    'tests/write_regression.py', 'tests/probe_attachment.py', 'tests/mfa_e2e.py', 'tests/host.c', 'tests/plugin_dynamic_group_probe.c',
     'tests/identity_delivery_host.c', 'tests/identity_oauth_host.c', 'tests/identity_management_host.c',
     'tests/plugins/hello-sdk/config.defaults.json', 'tests/plugins/hello-sdk/config.schema.json',
     'tests/plugins/hello-sdk/inc/hello_extra.h', 'tests/plugins/hello-sdk/main.c',
@@ -120,7 +122,7 @@ def check(args, temp, commit):
         extra = RELEASE_TESTS[test]
         if test == 'audit_sdk.py':
             extra += ('--xrt-decl', str(sdk_decl))
-        if test in {'smoke.py', 'install_wizard_e2e.py'}:
+        if test in {'smoke.py', 'install_wizard_e2e.py', 'identity_e2e.py', 'identity_application_e2e.py'}:
             extra += ('--port', str(spare_port_pair()))
         if test == 'plugin_resource_e2e.py':
             # This pre-existing test uses a fixed port; fail closed if occupied.

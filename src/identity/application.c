@@ -88,9 +88,12 @@ failed:
 }
 static bool XA_ApplicationRead(const char* id, const char* code_hash, XAApplicationRequest* out)
 {
-    sqlite3_stmt* s = XA_SQL(id ?
-        "SELECT request_id,client_id,redirect_uri,state,challenge,browser_hash,source_sid,code_hash,expires_at,decision,consumed_at FROM identity_application WHERE request_id=?" :
-        "SELECT request_id,client_id,redirect_uri,state,challenge,browser_hash,source_sid,code_hash,expires_at,decision,consumed_at FROM identity_application WHERE code_hash=?");
+    /* Pending requests have an empty code and are outside identity_application_code. */
+#define XA_APPLICATION_SELECT "SELECT request_id,client_id,redirect_uri,state,challenge,browser_hash," \
+    "source_sid,code_hash,expires_at,decision,consumed_at FROM identity_application WHERE "
+    sqlite3_stmt* s = XA_SQL(id ? XA_APPLICATION_SELECT "request_id=?" :
+        XA_APPLICATION_SELECT "code_hash=? AND code_hash<>''");
+#undef XA_APPLICATION_SELECT
     memset(out, 0, sizeof(*out)); XA_BindText(s, 1, id ? id : code_hash);
     bool ok = s && sqlite3_step(s) == SQLITE_ROW &&
         XA_CopyColumn(s, 0, out->id, sizeof(out->id)) && XA_CopyColumn(s, 1, out->client, sizeof(out->client)) &&
