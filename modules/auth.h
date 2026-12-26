@@ -187,7 +187,7 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_cache_role] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, authID, uri, isBackend, needAuth, needLog, keepActive, isPersistent FROM uris;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_uris, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, authID, uri, isBackend, needAuth, needLog, keepActive, isPersistent FROM uris WHERE uri IS NOT NULL;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_uris, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_cache_uris] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -699,9 +699,10 @@ while ( sqlite3_step(stmt_cache_role) == SQLITE_ROW ) {
 
 
 
-// 鏇存柊 uris 琛?( 娣诲姞鏈敹褰曠殑 URI锛屽垹闄ゅ凡澶辨晥鐨?URI锛屽苟浠庢暟鎹簱鍔犺浇閰嶇疆鍒拌矾鐢辫〃 )
-bool AuthRouteCheckProc(xbytesview key, RouteInfo* pInfo, void* param)
+/* 自动收录需要鉴权的路由，写入失败时停止遍历。 */
+static bool AuthRouteCheckProc(xbytesview key, void* value, void* param)
 {
+	RouteInfo* pInfo = value;
 	if ( pInfo->bAuth && (pInfo->AuthID == 0) ) {
 		printf("            new uris table item : %.*s\n", (int)key.Size, (const char*)key.Data);
 		sqlite3_bind_text(stmt_uris_add, 1, (const char*)key.Data, (int)key.Size, SQLITE_STATIC);
@@ -710,16 +711,17 @@ bool AuthRouteCheckProc(xbytesview key, RouteInfo* pInfo, void* param)
 		xtime tNow = XAdmin_UnixNowUs();
 		sqlite3_bind_int64(stmt_uris_add, 3, tNow);
 		sqlite3_bind_int64(stmt_uris_add, 4, tNow);
-		sqlite3_step(stmt_uris_add);
-		sqlite3_reset(stmt_uris_add);
+		if (!DB_Write(stmt_uris_add, true)) { *(bool*)param = false; return true; }
 		pInfo->AuthID = 1;
 	}
 	return false;
 }
-void Auth_UpdateURIS()
+static bool Auth_UpdateURIS(void)
 {
-	// 浠庢暟鎹簱鍔犺浇 URI 閰嶇疆鍒拌矾鐢辫〃锛屽悓鏃跺垹闄ゅ凡澶辨晥鐨勮褰?
-	while ( sqlite3_step(stmt_cache_uris) == SQLITE_ROW ) {
+	bool ok = true;
+	int rc;
+	/* 加载路由配置，清理已经卸载的临时路由。 */
+	while ((rc = sqlite3_step(stmt_cache_uris)) == SQLITE_ROW) {
 		int64 id = sqlite3_column_int64(stmt_cache_uris, 0);
 		int64 authID = sqlite3_column_int64(stmt_cache_uris, 1);
 		str uri = (str)sqlite3_column_text(stmt_cache_uris, 2);
@@ -728,13 +730,13 @@ void Auth_UpdateURIS()
 		int needLog = sqlite3_column_int(stmt_cache_uris, 5);
 		int keepActive = sqlite3_column_int(stmt_cache_uris, 6);
 		int isPersistent = sqlite3_column_int(stmt_cache_uris, 7);
-		size_t iSize = strlen(uri);
+		if (!uri) break;
 		RouteInfo* pInfo = RouteHTTP_Registered(uri);
 		if ( pInfo ) {
-			// 浠庢暟鎹簱鍔犺浇閰嶇疆鍒拌矾鐢辫〃
 			/* An automatic fallback row can predate a package's named permission. */
 			if (!pInfo->bPluginNamedAuth || isPersistent || authID != 1) {
-				pInfo->AuthID = authID;
+				/* Existing rows with no grant use the same fallback as new routes. */
+				pInfo->AuthID = needAuth && !authID ? 1 : authID;
 				pInfo->bAdmin = isBackend ? true : false;
 				pInfo->bAuth = needAuth ? true : false;
 			}
@@ -744,32 +746,29 @@ void Auth_UpdateURIS()
 			/* isPersistent=0 的行：路由已卸载，自动清理；持久声明保留。 */
 			if (!isPersistent && strstr(uri, "/admin/") != uri) {
 				sqlite3_bind_int64(stmt_uris_del, 1, id);
-				sqlite3_step(stmt_uris_del);
-				sqlite3_reset(stmt_uris_del);
+				if (!DB_Write(stmt_uris_del, true)) break;
 			}
 		}
 	}
 	sqlite3_reset(stmt_cache_uris);
-	// 閬嶅巻璺敱琛紝灏嗘暟鎹簱涓笉瀛樺湪鐨勮褰曟坊鍔犺繘鍘?
-	MapWalk(G_StaticRouteTableHTTP, (MapWalkProc)AuthRouteCheckProc, NULL);
-	for (size_t i = 0; i < G_DynamicCount; i++) {
+	if (rc != SQLITE_DONE) return false;
+	/* 补齐静态和动态路由。 */
+	MapWalk(G_StaticRouteTableHTTP, AuthRouteCheckProc, &ok);
+	for (size_t i = 0; ok && i < G_DynamicCount; i++) {
 		xbytesview key = {(cbytes)G_DynamicRoutes[i].Path, strlen(G_DynamicRoutes[i].Path)};
-		AuthRouteCheckProc(key, &G_DynamicRoutes[i], NULL);
+		AuthRouteCheckProc(key, &G_DynamicRoutes[i], &ok);
 	}
+	return ok;
 }
 
-
-
-
-
-// 鏉冮檺妯″潡鍒濆鍖?
-void Auth_SyncURIS()
+static bool Auth_SyncURIS(void)
 {
-	// 鏇存柊 uris 琛?( 娣诲姞鏈敹褰曠殑 URI锛屽垹闄ゅ凡澶辨晥鐨?URI )
-	Auth_UpdateURIS();
-	
-	// 閲嶆柊鍔犺浇缂撳瓨
+	if (!DB_BeginWrite() || !DB_EndWrite(Auth_UpdateURIS())) {
+		printf("[xadmin] route synchronization failed\n");
+		return false;
+	}
 	Auth_ReloadCache();
+	return true;
 }
 
 

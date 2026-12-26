@@ -195,7 +195,8 @@ static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 	G_StartupPhase = XA_START_PLUGINS;
 	PluginHost_ContextInit(host);
 	if (!PluginHost_Init()) return false;
-	Auth_SyncURIS(); MemberAuth_ReloadCache();
+	if (!Auth_SyncURIS()) return false;
+	MemberAuth_ReloadCache();
 	if (!Plugin_StartPeriodic()) return false;
 	G_Ready = true;
 #if XADMIN_WITH_SMTP

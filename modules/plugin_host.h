@@ -868,7 +868,8 @@ static void Plugin_ReloadPermissionCaches(void)
 	ReloadCache_MemberAuth();
 	ReloadCache_MemberAuthGroup();
 	MemberAuth_ReloadCache();
-	Auth_UpdateURIS();
+	/* At boot, reconcile once after all plugin routes are registered. */
+	if (G_Ready) Auth_UpdateURIS();
 }
 
 /* A successor can reuse a resource row while this XS host is draining.

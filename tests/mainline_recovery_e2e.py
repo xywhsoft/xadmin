@@ -21,7 +21,7 @@ def spare_port():
 
 
 @contextmanager
-def server(site, port, ready_path='/admin/login'):
+def server(site, port, ready_path='/admin/login', ready_status=200):
     log = site / 'mainline-recovery.log'
     with log.open('ab') as output:
         process = subprocess.Popen([str(DEFAULT_EXECUTABLE), str(site / 'xs.json')],
@@ -33,7 +33,7 @@ def server(site, port, ready_path='/admin/login'):
             if process.poll() is not None:
                 break
             try:
-                if request(port, 'GET', ready_path, timeout=1)[0] == 200:
+                if request(port, 'GET', ready_path, timeout=1)[0] == ready_status:
                     break
             except OSError:
                 pass
@@ -91,7 +91,31 @@ def install_recovery(legacy_empty=False):
     print('PASS installation retries, restart and session timer rearming' + (' with an old empty database' if legacy_empty else ''))
 
 
+def route_recovery():
+    port = spare_port()
+    site = fixture(port)
+    with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+        db.executescript("""
+            INSERT INTO uris(uri) VALUES(NULL),('/obsolete-auto');
+            INSERT INTO uris(uri,authID) VALUES('/admin/tool/reload/host',0);
+            CREATE TRIGGER reject_route BEFORE INSERT ON uris
+              WHEN NEW.uri='/admin/tool/reload/template'
+              BEGIN SELECT RAISE(IGNORE); END;
+        """)
+        with server(site, port, ready_status=503):
+            assert db.execute("SELECT count(*) FROM uris WHERE uri='/obsolete-auto'").fetchone() == (1,)
+            assert not db.execute("SELECT 1 FROM uris WHERE uri='/admin/tool/reload/server'").fetchone()
+        db.execute("DROP TRIGGER reject_route")
+        with server(site, port):
+            assert db.execute("SELECT 1 FROM uris WHERE uri IS NULL").fetchone()
+            assert not db.execute("SELECT 1 FROM uris WHERE uri='/obsolete-auto'").fetchone()
+            assert db.execute("SELECT authID FROM uris WHERE uri='/admin/tool/reload/server'").fetchone() == (1,)
+            assert db.execute("SELECT authID FROM uris WHERE uri='/admin/tool/reload/host'").fetchone() == (0,)
+    print('PASS route synchronization rollback, legacy rows and restart')
+
+
 def main():
+    route_recovery()
     install_recovery()
     install_recovery(legacy_empty=True)
     root_digest = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
