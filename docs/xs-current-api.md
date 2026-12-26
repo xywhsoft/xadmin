@@ -1,6 +1,8 @@
 # xs/xrt 接口与运行时
 
-Windows x64 运行时基于 XServer 1.0.0 `2191819` 和该提交锁定的 XRT 2.1.0 `a0423366`。生产版 `xs.exe` 保留原有 20 个扩展，`--version` 输出 `XRT memory debug: off`。运行时校验会拒绝将内存调试版 `xsd` 作为正式版打包。完整提交号、扩展清单和校验值见 [运行时锁](../tools/xs-runtime.lock.json)。
+Windows x64 运行时基于 XServer 1.0.0 `108d11c` 和该提交锁定的 XRT 2.1.0 `0df38e4a`。生产版 `xs.exe` 保留原有 20 个扩展，`--version` 输出 `XRT memory debug: off`。运行时校验会拒绝将内存调试版 `xsd` 作为正式版打包。构建时 Git 的短提交号长度可能变化，打包时按 7 至 40 位校验其与锁定提交的前缀是否一致，并逐字比对完整版本输出。完整提交号、扩展清单和校验值见 [运行时锁](../tools/xs-runtime.lock.json)。
+
+从 `2191819` 升级时，XRT 核心声明和 xs 宿主接口保持不变。`xllm-session` 升到 4.0.0，ABI 从 2 升到 7，持久化格式从 4 升到 7。`xwork` 的 ABI 从 10 升到 25。仓库内的业务和插件没有调用这两个扩展。自行接入它们的插件需按新头文件复核调用和存档兼容性，尤其是已移除的 `xllmSessionSend`、`xllmSessionRunWithTools` 等接口。xAdmin 的登录会话不使用该存档格式。
 
 安装向导、业务初始化、会话清理和宿主重载都使用只读的 `const XS_HostInfo*`。只有所属脚本的回调可以为该宿主调用 `xsTimerAfter`。正常启动时，xs 在 `ServiceInit` 期间登记定时器，待服务发布后投递。首次安装时，向导在当前请求回调中登记。会话清理每五分钟执行一次，由回调自行续订。
 

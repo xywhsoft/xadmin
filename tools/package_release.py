@@ -226,7 +226,9 @@ def verify_runtime(root, xserver, env):
         raise ValueError('the locked Windows x64 runtime must be verified on Windows')
     banner = subprocess.check_output([str(root / 'xs.exe'), '--version'], cwd=root, env=env,
                                      encoding='utf-8', timeout=20).strip()
-    if banner != lock['version_banner'] or f'(commit {commit[:7]},' not in banner:
+    # XS uses git --short (variable width) or an explicit 7-40 digit build revision.
+    revision = re.match(r'\[xs\] XServer \S+ \(commit ([0-9a-f]{7,40}),', banner)
+    if banner != lock['version_banner'] or not revision or not commit.startswith(revision[1]):
         raise ValueError('xs.exe version/extension banner differs from the clean runtime lock')
     if '[xs] XRT memory debug: on' in banner.splitlines():
         raise ValueError('xsd memory debug builds cannot be packaged as xs.exe')
