@@ -2527,7 +2527,7 @@ static bool Plugin_RecordActive(PluginInstance* inst)
 		ok = DB_Write(stmt, true);
 	}
 	sqlite3_finalize(stmt);
-	return ok && Content_ApplyPluginRevision(inst) && PluginContent_Approve(inst);
+	return ok && PluginContent_Approve(inst);
 }
 
 static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sError, size_t iErrorSize)

@@ -2742,7 +2742,7 @@ static bool Content_ApplyPluginRevision(PluginInstance* inst)
 	sqlite3_bind_int64(stmt, 1, revision);
 	sqlite3_bind_int64(stmt, 2, modelId);
 	Content_BindText(stmt, 3, inst->xid);
-	bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+	bool ok = DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
 	return ok;
 }

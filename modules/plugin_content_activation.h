@@ -44,7 +44,7 @@ static bool PluginContent_WriteState(const char* xid, int approved, int pending)
 		Plugin_BindText(stmt, 1, xid);
 		sqlite3_bind_int(stmt, 2, approved);
 		sqlite3_bind_int(stmt, 3, pending);
-		ok = sqlite3_step(stmt) == SQLITE_DONE;
+		ok = DB_BeginWrite() && DB_EndWrite(DB_Write(stmt, true));
 	}
 	sqlite3_finalize(stmt);
 	return ok;
@@ -184,11 +184,13 @@ static bool PluginContent_Begin(PluginInstance* inst)
 
 static bool PluginContent_Approve(PluginInstance* inst)
 {
-	if (!inst->contentImage) return true;
+	if (!inst->contentImage) return Content_ApplyPluginRevision(inst);
 	int approved, pending;
-	return PluginContent_ReadState(inst->xid, &approved, &pending) &&
-		((approved == inst->contentImage && pending == 0) ||
-		 (pending == inst->contentImage && PluginContent_WriteState(inst->xid, pending, 0)));
+	if (!PluginContent_ReadState(inst->xid, &approved, &pending)) return false;
+	/* 重启或恢复已批准的镜像时，模型可能已经被删除或改绑。 */
+	if (approved == inst->contentImage && !pending) return true;
+	return pending == inst->contentImage && Content_ApplyPluginRevision(inst) &&
+		PluginContent_WriteState(inst->xid, pending, 0);
 }
 
 /* Bootstrap deployments that already ran before the host stored the approved

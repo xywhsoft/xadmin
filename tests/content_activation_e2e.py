@@ -68,15 +68,21 @@ def main():
             post('/admin/content/save', model, ok=False)
         build(capabilities=[{'key': 'content.static', 'config': {'autoGenerate': False}}])
         grants = sql(main_db, 'SELECT authList FROM role WHERE id=1')
-        sql(main_db, f"CREATE TRIGGER reject_first BEFORE UPDATE OF active_generation ON plugin_runtime "
-                     f"WHEN new.xid='{xid}' AND new.status='running' BEGIN SELECT RAISE(IGNORE); END")
-        post('/admin/plugin/enable', {'name': xid}, ok=False)
-        sql(main_db, 'DROP TRIGGER reject_first')
-        assert revision() == 0 and request(port, 'GET', sdk_asset)[0] == 404
-        assert sql(main_db, 'SELECT authList FROM role WHERE id=1') == grants
-        assert not sql(main_db, 'SELECT 1 FROM plugin_resource WHERE xid=?', (xid,))
-        for table in ('auth', 'authGroup', 'menu', 'uris'):
-            assert not sql(main_db, f'SELECT 1 FROM {table} WHERE plugin_xid=?', (xid,)), table
+        for event in ("INSERT ON plugin_content_activation WHEN new.pending>0",
+                      "UPDATE OF active_generation ON plugin_runtime WHEN new.status='running'",
+                      "UPDATE OF applied_revision ON content_model WHEN new.applied_revision>0",
+                      "UPDATE ON plugin_content_activation WHEN new.pending=0 AND new.approved>0"):
+            sql(main_db, f"CREATE TRIGGER reject_first BEFORE {event} AND new.xid='{xid}' "
+                         "BEGIN SELECT RAISE(IGNORE); END")
+            post('/admin/plugin/enable', {'name': xid}, ok=False)
+            sql(main_db, 'DROP TRIGGER reject_first')
+            assert revision() == 0 and request(port, 'GET', sdk_asset)[0] == 404
+            assert not sql(private_db, 'PRAGMA table_info(content_item)')
+            assert not sql(main_db, 'SELECT 1 FROM plugin_content_activation WHERE xid=? AND (approved OR pending)', (xid,))
+            assert sql(main_db, 'SELECT authList FROM role WHERE id=1') == grants
+            assert not sql(main_db, 'SELECT 1 FROM plugin_resource WHERE xid=?', (xid,))
+            for table in ('auth', 'authGroup', 'menu', 'uris'):
+                assert not sql(main_db, f'SELECT 1 FROM {table} WHERE plugin_xid=?', (xid,)), table
 
         post('/admin/plugin/enable', {'name': xid})
         item = post(admin + '/save', {'data': {'title': 'First release'}})['id']
@@ -111,6 +117,13 @@ def main():
         assert revision() == 1 and not column('f_edition')
         assert request(port, 'GET', sdk_asset)[::2] == (200, old_asset)
         parked.rename(candidate)
+        # A rejected model update must not prevent restoration of the approved image.
+        sql(main_db, f"CREATE TRIGGER reject_revision BEFORE UPDATE OF applied_revision ON content_model "
+                     f"WHEN new.xid='{xid}' BEGIN SELECT RAISE(IGNORE); END")
+        post('/admin/plugin/reload', {'name': xid}, ok=False)
+        sql(main_db, 'DROP TRIGGER reject_revision')
+        assert revision() == 1 and not column('f_edition')
+        assert request(port, 'GET', sdk_asset)[::2] == (200, old_asset)
         entry = candidate / 'generated/main.c'
         source = entry.read_bytes()
         commit = b'if (!Core_Exec(G_Content.db, "COMMIT")) goto failed;'
