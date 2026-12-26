@@ -28,6 +28,13 @@ def main():
 }}
 """
     code = source.read_text(encoding='utf-8').replace('static int HelloSdk_OnStart(', poll + 'static int HelloSdk_OnStart(')
+    # Use actual SDK tokens on the disposable plugin's unregister route.
+    code = code.replace('static XAdminPluginHandle G_Handle;', 'static XAdminPluginHandle G_Handle;\n'
+                        'static XAdminAuthToken grant;\nstatic XAdminAuthGroupToken category;')
+    code = code.replace('&iGroupId, NULL)', '&iGroupId, &category)').replace('&iAuthId, NULL)', '&iAuthId, &grant)')
+    code = code.replace('XAdmin_UnregisterRoute(G_TempRouteToken) == 0',
+                        'XAdmin_UnregisterAuth(category) != 0 && XAdmin_UnregisterAuth(grant) == 0 && '
+                        'XAdmin_UnregisterAuthGroup(category) == 0')
     source.write_text(code.replace('G_Handle = handle;', 'G_Handle = handle;\n'
                                    '    if (XAdmin_RegisterIsolatedPeriodicTask(handle, 1, HelloSdk_Poll)) return -1;'),
                       encoding='utf-8')
@@ -191,6 +198,25 @@ def main():
 
         assert request(port, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)[0] == 200
         assert json.loads(request(port, 'GET', '/api/plugin/hello-sdk/ping')[2])['message'] == label
+
+        # Colliding member IDs must survive admin unregister, including a failed ledger write and retry.
+        for table, other in (('auth', 'memberAuth'), ('authGroup', 'memberAuthGroup')):
+            sql(f"INSERT INTO {other}(id,name,isDelete) SELECT id,'unrelated',0 FROM {table} WHERE plugin_xid=?", (xid,))
+
+        def unregister():
+            return json.loads(request(port, 'GET', '/api/plugin/hello-sdk/unregister')[2])['result']
+
+        sql("CREATE TRIGGER skip_remove BEFORE UPDATE ON plugin_resource WHEN OLD.resource_type='admin_auth' "
+            "BEGIN SELECT RAISE(IGNORE); END")
+        assert not unregister()
+        assert sql('SELECT isDelete FROM auth WHERE id=?', (permission,)) == [(0,)]
+        sql('DROP TRIGGER skip_remove')
+        assert unregister() and not unregister()
+        for table, other in (('auth', 'memberAuth'), ('authGroup', 'memberAuthGroup')):
+            assert sql(f'SELECT isDelete FROM {table} WHERE plugin_xid=?', (xid,)) == [(1,)]
+            assert sql(f"SELECT isDelete FROM {other} WHERE name='unrelated'") == [(0,)]
+        assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND resource_type IN "
+                       "('admin_auth','admin_auth_group') AND status='active'", (xid,))
     print('PASS periodic dispatch, catalog rollback and retry, settings persistence and ownership after host reload')
 
 

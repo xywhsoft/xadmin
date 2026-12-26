@@ -61,6 +61,8 @@ typedef struct XAdminChannelConfig {
 typedef uintptr_t XAdminRouteToken;
 typedef struct XAdminDynamicRoutePlan* XAdminDynamicRoutePlan;
 typedef uintptr_t XAdminMenuToken;
+/* 权限分类和权限令牌仅供当前插件代调用对应的注销接口。
+ * 请勿解析或持久化令牌。业务 ID 由注册接口的 out_group_id / out_auth_id 返回。 */
 typedef uintptr_t XAdminAuthGroupToken;
 typedef uintptr_t XAdminAuthToken;
 typedef uintptr_t XAdminUriAuthToken;

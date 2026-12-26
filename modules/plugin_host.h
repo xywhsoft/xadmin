@@ -846,19 +846,20 @@ static bool Plugin_LedgerAdd(PluginInstance* inst, const char* sType, const char
 	return ok;
 }
 
-static void Plugin_LedgerRemove(const char* sXid, int iGeneration, const char* sType, const char* sRef)
+static bool Plugin_LedgerRemove(const char* sXid, int iGeneration, const char* sType, const char* sRef)
 {
 	sqlite3_stmt* stmt = NULL;
 	if (sqlite3_prepare_v2(G_DB,
 		"UPDATE plugin_resource SET status='removed' WHERE xid=? AND generation=? AND resource_type=? AND resource_ref=? AND status='active';",
 		-1, &stmt, NULL) != SQLITE_OK)
-		return;
+		return false;
 	Plugin_BindText(stmt, 1, sXid);
 	sqlite3_bind_int(stmt, 2, iGeneration);
 	Plugin_BindText(stmt, 3, sType);
 	Plugin_BindText(stmt, 4, sRef);
-	sqlite3_step(stmt);
+	bool ok = DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
+	return ok;
 }
 
 static void Plugin_ReloadPermissionCaches(void)
@@ -1315,7 +1316,7 @@ static bool Plugin_GrantDefaultRole(int id)
 }
 
 /* 同插件同名记录复用原 ID。分组没有 groupID 列，其他字段和权限写入一致。 */
-static int Plugin_SavePermission(PluginInstance* inst, const XAdminAuthGroupDecl* fields, const int* groupID)
+static int Plugin_SavePermission(PluginInstance* inst, const XAdminAuthGroupDecl* fields, const int* groupID, uintptr_t* token)
 {
 	bool member = fields->scope == XADMIN_AUTH_SCOPE_MEMBER;
 	const char* table = groupID ? (member ? "memberAuth" : "auth") : (member ? "memberAuthGroup" : "authGroup");
@@ -1363,27 +1364,52 @@ static int Plugin_SavePermission(PluginInstance* inst, const XAdminAuthGroupDecl
 		snprintf(ref, sizeof(ref), "%d", (int)id);
 		ok = Plugin_LedgerAdd(inst, type, fields->key ? fields->key : fields->name, ref, "soft_delete");
 	}
+	/* 令牌指向本次注册，而不是前后台可能相同的业务 ID。 */
+	sqlite3_int64 registration = ok && token ? Plugin_LastRow() : 0;
 	if (!DB_EndWrite(ok)) return 0;
+	if (token) *token = (uintptr_t)registration;
 	Plugin_ReloadPermissionCaches();
 	return (int)id;
+}
+
+static int Plugin_UnregisterPermission(uintptr_t token, const char* adminType, const char* memberType)
+{
+	if (!token || !DB_BeginWrite()) return -1;
+	sqlite3_stmt* stmt = NULL;
+	bool ok = sqlite3_prepare_v2(G_DB, "SELECT xid,generation,resource_type,resource_ref FROM plugin_resource "
+		"WHERE id=? AND resource_type IN (?,?) AND status='active'", -1, &stmt, NULL) == SQLITE_OK;
+	if (ok) {
+		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)token);
+		Plugin_BindText(stmt, 2, adminType);
+		Plugin_BindText(stmt, 3, memberType);
+		ok = sqlite3_step(stmt) == SQLITE_ROW;
+	}
+	if (ok) {
+		PluginInstance* inst = Plugin_Find((const char*)sqlite3_column_text(stmt, 0));
+		const char* type = (const char*)sqlite3_column_text(stmt, 2);
+		const char* ref = (const char*)sqlite3_column_text(stmt, 3);
+		ok = inst && inst->generation == sqlite3_column_int(stmt, 1) && type && ref &&
+			Plugin_RemoveOwnedRow(inst, type, ref) && sqlite3_changes(G_DB) == 1 &&
+			Plugin_LedgerRemove(inst->xid, inst->generation, type, ref);
+	}
+	sqlite3_finalize(stmt);
+	if (!DB_EndWrite(ok)) return -1;
+	Plugin_ReloadPermissionCaches();
+	return 0;
 }
 
 int XAdmin_RegisterAuthGroup(XAdminPluginHandle plugin_handle, const XAdminAuthGroupDecl* decl, int* out_group_id, XAdminAuthGroupToken* token)
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
-	int id = decl ? Plugin_SavePermission(inst, decl, NULL) : 0;
+	int id = decl ? Plugin_SavePermission(inst, decl, NULL, token) : 0;
 	if (!id) return -1;
 	if (out_group_id) *out_group_id = id;
-	if (token) *token = ((XAdminAuthGroupToken)3 << 40) | (uint64)id;
 	return 0;
 }
 
 int XAdmin_UnregisterAuthGroup(XAdminAuthGroupToken token)
 {
-	int id = (int)(token & 0xFFFFFFFFFF);
-	Plugin_Exec(xrtFormat("UPDATE authGroup SET isDelete=1 WHERE id=%d;", id));
-	Plugin_Exec(xrtFormat("UPDATE memberAuthGroup SET isDelete=1 WHERE id=%d;", id));
-	return 0;
+	return Plugin_UnregisterPermission(token, "admin_auth_group", "member_auth_group");
 }
 
 int XAdmin_RegisterAuth(XAdminPluginHandle plugin_handle, const XAdminAuthDecl* decl, int* out_auth_id, XAdminAuthToken* token)
@@ -1391,19 +1417,15 @@ int XAdmin_RegisterAuth(XAdminPluginHandle plugin_handle, const XAdminAuthDecl* 
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
 	if (!decl) return -1;
 	XAdminAuthGroupDecl fields = {decl->scope, decl->key, decl->name, decl->description, decl->sort};
-	int id = Plugin_SavePermission(inst, &fields, &decl->group_id);
+	int id = Plugin_SavePermission(inst, &fields, &decl->group_id, token);
 	if (!id) return -1;
 	if (out_auth_id) *out_auth_id = id;
-	if (token) *token = ((XAdminAuthToken)4 << 40) | (uint64)id;
 	return 0;
 }
 
 int XAdmin_UnregisterAuth(XAdminAuthToken token)
 {
-	int id = (int)(token & 0xFFFFFFFFFF);
-	Plugin_Exec(xrtFormat("UPDATE auth SET isDelete=1 WHERE id=%d;", id));
-	Plugin_Exec(xrtFormat("UPDATE memberAuth SET isDelete=1 WHERE id=%d;", id));
-	return 0;
+	return Plugin_UnregisterPermission(token, "admin_auth", "member_auth");
 }
 
 int XAdmin_RegisterUriAuth(XAdminPluginHandle plugin_handle, const XAdminUriAuthDecl* decl, int* out_uri_id, XAdminUriAuthToken* token)
