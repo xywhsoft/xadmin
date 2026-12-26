@@ -30,11 +30,15 @@ def main():
     code = source.read_text(encoding='utf-8').replace('static int HelloSdk_OnStart(', poll + 'static int HelloSdk_OnStart(')
     # Use actual SDK tokens on the disposable plugin's unregister route.
     code = code.replace('static XAdminPluginHandle G_Handle;', 'static XAdminPluginHandle G_Handle;\n'
-                        'static XAdminAuthToken grant;\nstatic XAdminAuthGroupToken category;')
+                        'static XAdminAuthToken grant;\nstatic XAdminAuthGroupToken category;\n'
+                        'static XAdminMenuToken menuToken;\nstatic XAdminUriAuthToken uriToken;')
     code = code.replace('&iGroupId, NULL)', '&iGroupId, &category)').replace('&iAuthId, NULL)', '&iAuthId, &grant)')
+    code = code.replace('&menu, NULL, NULL)', '&menu, NULL, &menuToken)')
+    code = code.replace('&uriAuth, NULL, NULL)', '&uriAuth, NULL, &uriToken)', 1)
     code = code.replace('XAdmin_UnregisterRoute(G_TempRouteToken) == 0',
                         'XAdmin_UnregisterAuth(category) != 0 && XAdmin_UnregisterAuth(grant) == 0 && '
-                        'XAdmin_UnregisterAuthGroup(category) == 0')
+                        'XAdmin_UnregisterAuthGroup(category) == 0 && XAdmin_UnregisterMenu(uriToken) != 0 && '
+                        'XAdmin_UnregisterMenu(menuToken) == 0 && XAdmin_UnregisterUriAuth(uriToken) == 0')
     source.write_text(code.replace('G_Handle = handle;', 'G_Handle = handle;\n'
                                    '    if (XAdmin_RegisterIsolatedPeriodicTask(handle, 1, HelloSdk_Poll)) return -1;'),
                       encoding='utf-8')
@@ -136,6 +140,17 @@ def main():
             assert not sql('SELECT id FROM auth WHERE plugin_xid=?', (xid,)), event
             assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND status='active'", (xid,)), event
 
+        for event in ("INSERT ON uris WHEN NEW.uri='/api/plugin/hello-sdk/ping'",
+                      "INSERT ON plugin_resource WHEN NEW.resource_type='member_uri_auth'",
+                      "INSERT ON menu", "INSERT ON plugin_resource WHEN NEW.resource_type='menu'"):
+            sql(f"CREATE TRIGGER skip_resource BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
+            submit('/admin/plugin/enable', {'name': xid}, False)
+            sql('DROP TRIGGER skip_resource')
+            assert not sql('SELECT id FROM menu WHERE plugin_xid=?', (xid,)), event
+            assert not sql('SELECT id FROM uris WHERE plugin_xid=?', (xid,)), event
+            assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND status='active'", (xid,)), event
+            assert request(port, 'GET', '/api/plugin/hello-sdk/ping')[0] == 404
+
         submit('/admin/plugin/enable', {'name': xid})
         permission = sql('SELECT id FROM auth WHERE plugin_xid=?', (xid,))[0][0]
         expected = json.loads(original_grants) + [permission]
@@ -215,8 +230,10 @@ def main():
         for table, other in (('auth', 'memberAuth'), ('authGroup', 'memberAuthGroup')):
             assert sql(f'SELECT isDelete FROM {table} WHERE plugin_xid=?', (xid,)) == [(1,)]
             assert sql(f"SELECT isDelete FROM {other} WHERE name='unrelated'") == [(0,)]
+        assert sql("SELECT isDelete FROM menu WHERE plugin_xid=?", (xid,)) == [(1,)]
+        assert sql("SELECT uri FROM uris WHERE plugin_xid=?", (xid,)) == [('/api/plugin/hello-sdk/admin-echo',)]
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND resource_type IN "
-                       "('admin_auth','admin_auth_group') AND status='active'", (xid,))
+                       "('admin_auth','admin_auth_group','menu','member_uri_auth') AND status='active'", (xid,))
     print('PASS periodic dispatch, catalog rollback and retry, settings persistence and ownership after host reload')
 
 
