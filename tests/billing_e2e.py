@@ -1,5 +1,6 @@
 """Transactional billing, membership and legacy cutover; disposable database."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -49,6 +50,19 @@ def main():
     def account():return call('GET','/api/v1/billing/account',headers=bearer)[0]
     def operation(action,id,amount=0,outcome='settled',status=200):
         call('POST','/__test/billing',{'action':action,'request_id':id,'amount':amount,'outcome':outcome},headers=bearer,status=status)
+    @contextmanager
+    def ignored(event):
+        tables=('account','credit','reservation','allocation','ledger','receipt_change','subscription','plan')
+        def snapshot():
+            return {t:sql(db,f'SELECT * FROM {t} ORDER BY rowid') for t in tables}
+        before=snapshot()
+        sql(db,f'CREATE TRIGGER billing_ignore BEFORE {event} BEGIN SELECT RAISE(IGNORE); END')
+        try:
+            yield
+        finally:
+            sql(db,'DROP TRIGGER billing_ignore')
+            after=snapshot()
+            assert before==after, (event, [t for t in tables if before[t]!=after[t]])
     try:
         ready();admin=login()
         member,_,_=call('POST','/api/v1/register',{'username':'billing_member','password':PASSWORD},status=201);owner=member['id']
@@ -66,9 +80,17 @@ def main():
         assert account()['cash_micros']==2230000
         assert call('GET','/api/v1/balance',headers=bearer)[0]['balance_micros']==2230000
         assert sql(target/'data/db/main.db','SELECT balance FROM member WHERE id=?',(owner,))[0][0]==123
+        with ignored('INSERT ON allocation'):
+            operation('reserve','request.1',1000000,status=503)
+        with ignored('INSERT ON reservation'):
+            operation('reserve','request.zero',0,status=503)
         operation('reserve','request.1',1000000)
         assert account()['cash_reserved_micros']==1000000
         operation('reserve','request.2',2000000,status=402)
+        with ignored('UPDATE ON reservation'):
+            operation('finalize','request.1',outcome='pending',status=503)
+        with ignored('UPDATE ON allocation'):
+            operation('finalize','request.1',3,status=503)
         operation('finalize','request.1',3)
         operation('finalize','request.1',3)
         operation('finalize','request.1',4,status=409)
@@ -77,6 +99,8 @@ def main():
         mutate('/admin/billing/refund',refund);mutate('/admin/billing/refund',refund)
         assert account()['cash_micros']==2230000
         grant={'member_id':owner,'amount_micros':1000000,'expires_at':int(time.time())+3600,'operation_id':'grant.1','reason':'Test credit'}
+        with ignored('INSERT ON credit'):
+            mutate('/admin/billing/grant',grant,status=409)
         mutate('/admin/billing/grant',grant);mutate('/admin/billing/grant',grant)
         mutate('/admin/billing/grant',dict(grant,amount_micros=2000000),status=409)
         operation('reserve','request.3',1500000)
@@ -84,7 +108,10 @@ def main():
         operation('finalize','request.3',1100000)
         assert account()['cash_micros']==2130000 and account()['credit_micros']==0
         sql(db,'UPDATE credit SET expires_at=? WHERE operation_id=?',(int(time.time())-1,'grant.1'))
-        mutate('/admin/billing/refund',{'request_id':'request.3','operation_id':'refund.3','reason':'Credit expired'})
+        expired={'request_id':'request.3','operation_id':'refund.3','reason':'Credit expired'}
+        with ignored('UPDATE ON credit WHEN NEW.balance < OLD.balance'):
+            mutate('/admin/billing/refund',expired,status=503)
+        mutate('/admin/billing/refund',expired)
         assert account()['cash_micros']==2230000 and account()['credit_micros']==0
         operation('reserve','request.4',500000)
         operation('finalize','request.4',outcome='pending')
@@ -96,6 +123,8 @@ def main():
         operation('finalize','request.future',outcome='released')
         assert account()['cash_reserved_micros']==0
         plan={'id':'member','title':'Test membership','duration_days':30,'period_days':30,'credit_micros':500000,'discount_bps':8000,'concurrency_limit':2,'model_ids':'*','enabled':True}
+        with ignored('INSERT ON plan'):
+            mutate('/admin/billing/plan',plan,status=503)
         mutate('/admin/billing/plan',plan)
         sub={'member_id':owner,'plan_id':'member','operation_id':'subscribe.1'}
         mutate('/admin/billing/subscribe',sub);mutate('/admin/billing/subscribe',sub)
@@ -131,6 +160,8 @@ def main():
         sql(db,'UPDATE subscription SET next_grant_at=? WHERE id=?',(now-1,current))
         sql(db,"UPDATE subscription SET starts_at=?,next_grant_at=?,expires_at=? WHERE operation_id='subscribe.2'",
             (now-1,now-1,now+3600))
+        with ignored('UPDATE OF next_grant_at ON subscription'):
+            call('GET','/api/v1/billing/account',headers=bearer,status=503)
         for _ in range(2):
             assert account()['credit_micros']==1000000, 'renewal must grant exactly once'
         assert sql(db,'SELECT next_grant_at FROM subscription WHERE id=?',(current,))==[(now-1,)]

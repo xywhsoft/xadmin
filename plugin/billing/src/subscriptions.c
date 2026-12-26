@@ -29,7 +29,7 @@ static int Billing_SavePlan(const xvalue* body)
     sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO plan(id,title,duration_seconds,period_seconds,credit_amount,discount_bps,concurrency_limit,model_ids,enabled)VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,duration_seconds=excluded.duration_seconds,period_seconds=excluded.period_seconds,credit_amount=excluded.credit_amount,discount_bps=excluded.discount_bps,concurrency_limit=excluded.concurrency_limit,model_ids=excluded.model_ids,enabled=excluded.enabled");
     XP_Bind(s,1,id);XP_Bind(s,2,title);XP_Bind(s,8,models);
     if(s){sqlite3_bind_int64(s,3,days*86400);sqlite3_bind_int64(s,4,period*86400);sqlite3_bind_int64(s,5,credit);
-        sqlite3_bind_int64(s,6,discount);sqlite3_bind_int64(s,7,concurrency);sqlite3_bind_int(s,9,enabled?1:0);}return XP_Done(s)?0:XBILL_UNAVAILABLE;
+        sqlite3_bind_int64(s,6,discount);sqlite3_bind_int64(s,7,concurrency);sqlite3_bind_int(s,9,enabled?1:0);}return Billing_WriteOne(s)?0:XBILL_UNAVAILABLE;
 }
 static int Billing_Subscribe(int64_t owner,const char* plan,const char* key,const char* actor)
 {
@@ -51,7 +51,7 @@ static int Billing_Subscribe(int64_t owner,const char* plan,const char* key,cons
     if(s){sqlite3_bind_int64(s,1,now);sqlite3_bind_int64(s,2,owner);}XP_Bind(s,3,plan);ok=ok && XP_Done(s);
     s=ok?XP_SQL(G_DB,"INSERT INTO subscription(member_id,plan_id,title,starts_at,expires_at,discount_bps,concurrency_limit,model_ids,operation_id,period_seconds,credit_amount,next_grant_at,actor) SELECT ?,id,title,?,?+duration_seconds,discount_bps,concurrency_limit,model_ids,?,period_seconds,credit_amount,?,? FROM plan WHERE id=? AND enabled=1"):NULL;
     if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int64(s,2,starts);sqlite3_bind_int64(s,3,starts);sqlite3_bind_int64(s,5,starts);}
-    XP_Bind(s,4,key);XP_Bind(s,6,actor);XP_Bind(s,7,plan);ok=ok && XP_Done(s) && sqlite3_changes(G_DB)==1;
+    XP_Bind(s,4,key);XP_Bind(s,6,actor);XP_Bind(s,7,plan);ok=ok && Billing_WriteOne(s);
     return Billing_End(ok)?0:XBILL_CONFLICT;
 }
 static bool Billing_Periods(void)
@@ -68,7 +68,7 @@ static bool Billing_Periods(void)
         if(!Billing_Begin()){ok=false;break;}
         bool applied=!amount || Billing_AddCredit(owner,amount,end,ValueText(row,"plan_id"),key,"subscription");
         s=applied?XP_SQL(G_DB,"UPDATE subscription SET next_grant_at=? WHERE id=?"):NULL;
-        if(s){sqlite3_bind_int64(s,1,end);sqlite3_bind_int64(s,2,id);}ok=Billing_End(applied && XP_Done(s));
+        if(s){sqlite3_bind_int64(s,1,end);sqlite3_bind_int64(s,2,id);}ok=Billing_End(applied && Billing_WriteOne(s));
     }xrtValueRelease(rows);return ok;
 }
 static int Billing_Cancel(int64_t owner,int64_t id)

@@ -1,5 +1,7 @@
 """Cash-backed reading permissions, including refund and retry on an isolated site."""
+from contextlib import closing
 import json
+import sqlite3
 from mainline_recovery_e2e import server, spare_port
 from smoke import PASSWORD, USER, client_hash, fixture, request
 
@@ -64,12 +66,24 @@ def main():
                 call(public + f'/access/checkout?contentId={item}', None, None, bearer, 409)
                 assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 1000000
         history = public + '/access/orders'
+        def reject_insert(table, payload):
+            with closing(sqlite3.connect(site / 'data/db/plugin/billing/plugin.db')) as db:
+                db.execute(f'CREATE TRIGGER reject_purchase BEFORE INSERT ON {table} BEGIN SELECT RAISE(IGNORE); END')
+                try:
+                    call(path, payload, None, bearer, 503)
+                finally:
+                    db.execute('DROP TRIGGER reject_purchase')
+
         call(history, None, None, None, 401)
+        for table in ('reservation', 'allocation'):
+            reject_insert(table, order)
+            assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 1000000
         assert call(history, None, None, bearer)['data'] == []
         receipt = call(path, order, None, bearer)
         assert receipt['chargedMicros'] == 750000
         assert call(path, order, None, bearer) == receipt
         concurrent = dict(order, operationId='another')
+        reject_insert('purchase_alias', concurrent)
         assert call(path, concurrent, None, bearer) == receipt
         assert call(path, concurrent, None, bearer) == receipt
         check(True)

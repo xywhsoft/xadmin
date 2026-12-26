@@ -30,7 +30,7 @@ static int Billing_CashPay(const char* key,const XBillingCashPayment* payment)
     if(payment->seller_income){
         s=XP_SQL(G_DB,"UPDATE account SET cash=cash+? WHERE member_id=? AND cash<=1000000000000000-?");
         if(s){sqlite3_bind_int64(s,1,payment->seller_income);sqlite3_bind_int64(s,2,payment->seller_id);sqlite3_bind_int64(s,3,payment->seller_income);}
-        ok=XP_Done(s) && sqlite3_changes(G_DB)==1;
+        ok=Billing_WriteOne(s);
     }
     char entry[120];snprintf(entry,sizeof(entry),"cash.buy.%s",key);
     if(ok)ok=Billing_Ledger(payment->buyer_id,entry,"purchase",-payment->amount,"cash",key,"Cash purchase","service");
@@ -40,7 +40,7 @@ static int Billing_CashPay(const char* key,const XBillingCashPayment* payment)
         s=XP_SQL(G_DB,"INSERT INTO cash_payment(operation_id,buyer_id,seller_id,amount,seller_income,created_at) VALUES(?,?,?,?,?,?)");
         XP_Bind(s,1,key);if(s){sqlite3_bind_int64(s,2,payment->buyer_id);sqlite3_bind_int64(s,3,payment->seller_id);
             sqlite3_bind_int64(s,4,payment->amount);sqlite3_bind_int64(s,5,payment->seller_income);sqlite3_bind_int64(s,6,(int64_t)time(NULL));}
-        ok=XP_Done(s) && sqlite3_changes(G_DB)==1;
+        ok=Billing_WriteOne(s);
     }
     return Billing_End(ok)?0:XBILL_UNAVAILABLE;
 }
@@ -95,7 +95,7 @@ static int Billing_Buy(int64_t member,const char* asset,const char* operation,in
         XP_Bind(s,1,operation);
         XP_Bind(s,2,out->request_id);
         if(s)sqlite3_bind_int64(s,3,amount);
-        return Billing_End(XP_Done(s))?0:XBILL_UNAVAILABLE;
+        return Billing_End(Billing_WriteOne(s))?0:XBILL_UNAVAILABLE;
     }
     if(!Billing_Ensure(member)){Billing_End(false);return XBILL_UNAVAILABLE;}
     s=XP_SQL(G_DB,"UPDATE account SET cash=cash-? WHERE member_id=? AND cash-reserved>=?");
@@ -106,11 +106,11 @@ static int Billing_Buy(int64_t member,const char* asset,const char* operation,in
         " VALUES(?1,?2,?3,?4,?4,'asset.purchase','settled',0,?5,?5)");
     XP_Bind(s,1,operation);XP_Bind(s,3,asset);
     if(s){sqlite3_bind_int64(s,2,member);sqlite3_bind_int64(s,4,amount);sqlite3_bind_int64(s,5,(int64_t)time(NULL));}
-    bool ok=XP_Done(s);
+    bool ok=Billing_WriteOne(s);
     if(ok){
         s=XP_SQL(G_DB,"INSERT INTO allocation(request_id,credit_id,amount,charged) VALUES(?1,0,?2,?2)");
         XP_Bind(s,1,operation);if(s)sqlite3_bind_int64(s,2,amount);
-        ok=XP_Done(s);
+        ok=Billing_WriteOne(s);
     }
     char entry[120];snprintf(entry,sizeof(entry),"asset.buy.%s",operation);
     ok=ok && Billing_Ledger(member,entry,"purchase",-amount,"cash",operation,asset,"service") && Billing_Changed(operation);

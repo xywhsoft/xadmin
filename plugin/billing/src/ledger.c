@@ -31,7 +31,7 @@ static bool Billing_AddCredit(int64_t owner,int64_t amount,int64_t expires,const
     s=XP_SQL(G_DB,"INSERT INTO credit(member_id,balance,expires_at,source,operation_id) VALUES(?,?,?,?,?)");
     if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int64(s,2,amount);sqlite3_bind_int64(s,3,expires);}
     XP_Bind(s,4,source);XP_Bind(s,5,key);
-    return XP_Done(s) && Billing_Ledger(owner,key,"grant",amount,"credit","",source,actor);
+    return Billing_WriteOne(s) && Billing_Ledger(owner,key,"grant",amount,"credit","",source,actor);
 }
 static int Billing_Grant(int64_t owner,int64_t amount,int64_t expires,const char* source,const char* key,const char* actor)
 {
@@ -59,7 +59,7 @@ static void Billing_Notify(const char* id)
 static bool Billing_Allocation(const char* request_id,int64_t bucket,int64_t amount)
 {
     sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO allocation(request_id,credit_id,amount) VALUES(?,?,?)");
-    XP_Bind(s,1,request_id);if(s){sqlite3_bind_int64(s,2,bucket);sqlite3_bind_int64(s,3,amount);}return XP_Done(s);
+    XP_Bind(s,1,request_id);if(s){sqlite3_bind_int64(s,2,bucket);sqlite3_bind_int64(s,3,amount);}return Billing_WriteOne(s);
 }
 static int Billing_Reserve(const XBillingReservation* r)
 {
@@ -78,14 +78,14 @@ static int Billing_Reserve(const XBillingReservation* r)
     s=XP_SQL(G_DB,"INSERT INTO reservation(request_id,member_id,amount,service,model,state,expires_at,created_at)VALUES(?,?,?,?,?,'reserved',?,?)");
     XP_Bind(s,1,r->request_id);if(s){sqlite3_bind_int64(s,2,r->member_id);sqlite3_bind_int64(s,3,r->amount);
         sqlite3_bind_int64(s,6,r->expires_at);sqlite3_bind_int64(s,7,now);}XP_Bind(s,4,r->service);XP_Bind(s,5,r->model);
-    bool ok=XP_Done(s);int64_t remaining=r->amount;
+    bool ok=Billing_WriteOne(s);int64_t remaining=r->amount;
     s=ok?XP_SQL(G_DB,"SELECT id,balance-reserved AS available FROM credit WHERE member_id=? AND balance>reserved AND (expires_at=0 OR expires_at>?) ORDER BY CASE WHEN expires_at=0 THEN 9223372036854775807 ELSE expires_at END,id"):NULL;
     if(s){sqlite3_bind_int64(s,1,r->member_id);sqlite3_bind_int64(s,2,now);}xvalue* buckets=XP_Rows(s);ok=ok && buckets;
     uint32 i;for(i=0;ok && remaining>0 && i<ValueCount(buckets);i++){
         xvalue* bucket=xrtValueArrayGet(buckets,i);int64_t id=ValueInt(bucket,"id"),amount=ValueInt(bucket,"available");if(amount>remaining)amount=remaining;
         s=XP_SQL(G_DB,"UPDATE credit SET reserved=reserved+? WHERE id=? AND balance-reserved>=?");
         if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,id);sqlite3_bind_int64(s,3,amount);}
-        ok=XP_Done(s) && sqlite3_changes(G_DB)==1 && Billing_Allocation(r->request_id,id,amount);remaining-=amount;
+        ok=Billing_WriteOne(s) && Billing_Allocation(r->request_id,id,amount);remaining-=amount;
     }xrtValueRelease(buckets);
     if(ok && remaining){
         s=XP_SQL(G_DB,"UPDATE account SET reserved=reserved+? WHERE member_id=? AND cash-reserved>=?");
@@ -109,7 +109,7 @@ static int Billing_Finalize(const XBillingSettlement* r)
     if(!strcmp(r->outcome,"pending")){
         s=XP_SQL(G_DB,"UPDATE reservation SET state='pending',usage_json=?,expires_at=CASE WHEN state='reserved' THEN ? ELSE expires_at END WHERE request_id=? AND state IN('reserved','pending')");
         XP_Bind(s,1,r->usage_json);XP_Bind(s,3,r->request_id);if(s)sqlite3_bind_int64(s,2,(int64_t)time(NULL)+G_PendingSeconds);
-        return Billing_End(XP_Done(s))?0:XBILL_UNAVAILABLE;
+        return Billing_End(Billing_WriteOne(s))?0:XBILL_UNAVAILABLE;
     }
     s=XP_SQL(G_DB,"SELECT credit_id,amount FROM allocation LEFT JOIN credit ON credit.id=allocation.credit_id WHERE request_id=? ORDER BY CASE WHEN credit_id=0 THEN 1 ELSE 0 END,CASE WHEN credit.expires_at=0 THEN 9223372036854775807 ELSE credit.expires_at END,credit_id");XP_Bind(s,1,r->request_id);
     xvalue* allocations=XP_Rows(s);ok=allocations!=NULL;int64_t remaining=r->amount;uint32 i;
@@ -119,16 +119,16 @@ static int Billing_Finalize(const XBillingSettlement* r)
             if(s){sqlite3_bind_int64(s,1,held);sqlite3_bind_int64(s,2,charge);sqlite3_bind_int64(s,3,id);}}
         else{s=XP_SQL(G_DB,"UPDATE account SET reserved=reserved-?,cash=cash-? WHERE member_id=?");
             if(s){sqlite3_bind_int64(s,1,held);sqlite3_bind_int64(s,2,charge);sqlite3_bind_int64(s,3,hold.member_id);}}
-        ok=XP_Done(s) && sqlite3_changes(G_DB)==1;
+        ok=Billing_WriteOne(s);
         s=ok?XP_SQL(G_DB,"UPDATE allocation SET charged=? WHERE request_id=? AND credit_id=?"):NULL;
-        if(s){sqlite3_bind_int64(s,1,charge);sqlite3_bind_int64(s,3,id);}XP_Bind(s,2,r->request_id);ok=ok && XP_Done(s);
+        if(s){sqlite3_bind_int64(s,1,charge);sqlite3_bind_int64(s,3,id);}XP_Bind(s,2,r->request_id);ok=ok && Billing_WriteOne(s);
         if(ok && charge){char key[140];snprintf(key,sizeof(key),"charge.%s.%lld",r->request_id,(long long)id);
             ok=Billing_Ledger(hold.member_id,key,"consume",-charge,id?"credit":"cash",r->request_id,"Usage settlement","service");}
         remaining-=charge;
     }xrtValueRelease(allocations);ok=ok && remaining==0;
     s=ok?XP_SQL(G_DB,"UPDATE reservation SET state=?,charged=?,usage_json=?,finished_at=? WHERE request_id=? AND state IN('reserved','pending')"):NULL;
     XP_Bind(s,1,r->outcome);XP_Bind(s,3,r->usage_json);XP_Bind(s,5,r->request_id);
-    if(s){sqlite3_bind_int64(s,2,r->amount);sqlite3_bind_int64(s,4,(int64_t)time(NULL));}ok=ok && XP_Done(s) && sqlite3_changes(G_DB)==1;
+    if(s){sqlite3_bind_int64(s,2,r->amount);sqlite3_bind_int64(s,4,(int64_t)time(NULL));}ok=ok && Billing_WriteOne(s);
     if(ok)ok=Billing_Expire(hold.member_id) && Billing_Changed(r->request_id);ok=Billing_End(ok);
     if(ok)Billing_Notify(r->request_id);return ok?0:XBILL_UNAVAILABLE;
 }
@@ -149,13 +149,13 @@ static int Billing_Refund(const char* id,const char* key,const char* reason,cons
     for(i=0;ok && i<ValueCount(allocations);i++){
         xvalue* row=xrtValueArrayGet(allocations,i);int64_t bucket=ValueInt(row,"credit_id"),amount=ValueInt(row,"charged");
         s=XP_SQL(G_DB,bucket?"UPDATE credit SET balance=balance+? WHERE id=?":"UPDATE account SET cash=cash+? WHERE member_id=?");
-        if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,bucket?bucket:hold.member_id);}ok=XP_Done(s) && sqlite3_changes(G_DB)==1;
+        if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,bucket?bucket:hold.member_id);}ok=Billing_WriteOne(s);
         if(ok){char entry[160];snprintf(entry,sizeof(entry),"refund.%s.%lld",id,(long long)bucket);
             ok=Billing_Ledger(hold.member_id,entry,"refund",amount,bucket?"credit":"cash",id,reason,actor);}
     }xrtValueRelease(allocations);
     if(ok)ok=Billing_Ledger(hold.member_id,key,"refund_operation",0,"",id,reason,actor);
     s=ok?XP_SQL(G_DB,"UPDATE reservation SET state='refunded' WHERE request_id=? AND state='settled'"):NULL;XP_Bind(s,1,id);
-    ok=ok && XP_Done(s) && sqlite3_changes(G_DB)==1 && Billing_Expire(hold.member_id) && Billing_Changed(id);ok=Billing_End(ok);
+    ok=ok && Billing_WriteOne(s) && Billing_Expire(hold.member_id) && Billing_Changed(id);ok=Billing_End(ok);
     if(ok)Billing_Notify(id);return ok?0:XBILL_UNAVAILABLE;
 }
 /* Unknown requests are never silently charged. After the bounded recovery

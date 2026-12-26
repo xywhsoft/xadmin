@@ -6,6 +6,9 @@ static bool Billing_End(bool ok)
     if(ok && sqlite3_exec(G_DB,"COMMIT",NULL,NULL,NULL)==SQLITE_OK)return true;
     sqlite3_exec(G_DB,"ROLLBACK",NULL,NULL,NULL);return false;
 }
+/* SQLite may return DONE for an ignored row. Require one change before publishing a dependent entry. */
+static bool Billing_WriteOne(sqlite3_stmt* s)
+{return XP_Done(s) && sqlite3_changes(G_DB)==1;}
 static bool Billing_Schema(void)
 {
     if(!XP_SchemaSupported(G_DB,3))return false;
@@ -45,7 +48,7 @@ static bool Billing_Schema(void)
  * cannot repair consumers that were stopped during a refund or settlement. */
 static bool Billing_Changed(const char* id)
 {
-    sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO receipt_change(service,request_id,member_id,charged,state) SELECT service,request_id,member_id,charged,state FROM reservation WHERE request_id=?");XP_Bind(s,1,id);return XP_Done(s) && sqlite3_changes(G_DB)==1;
+    sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO receipt_change(service,request_id,member_id,charged,state) SELECT service,request_id,member_id,charged,state FROM reservation WHERE request_id=?");XP_Bind(s,1,id);return Billing_WriteOne(s);
 }
 static bool Billing_Ensure(int64_t owner)
 {
@@ -61,7 +64,7 @@ static bool Billing_Ledger(int64_t owner,const char* key,const char* kind,int64_
     sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO ledger(entry_key,member_id,kind,amount,source,request_id,reason,actor,created_at)VALUES(?,?,?,?,?,?,?,?,?)");
     XP_Bind(s,1,key);if(s){sqlite3_bind_int64(s,2,owner);sqlite3_bind_int64(s,4,amount);sqlite3_bind_int64(s,9,(int64_t)time(NULL));}
     XP_Bind(s,3,kind);XP_Bind(s,5,source);XP_Bind(s,6,request_id);XP_Bind(s,7,reason);XP_Bind(s,8,actor);
-    return XP_Done(s) && sqlite3_changes(G_DB)==1;
+    return Billing_WriteOne(s);
 }
 /* Expire only unreserved credit. A running request retains its allocations;
  * later release/refund expires them again without converting to cash. */
@@ -76,7 +79,7 @@ static bool Billing_Expire(int64_t owner)
         /* A random key permits a second expiry after a refund. */
         char random[33];if(!XP_Random(random)){ok=false;break;}snprintf(key,sizeof(key),"expire.%lld.%s",(long long)id,random);
         s=XP_SQL(G_DB,"UPDATE credit SET balance=reserved WHERE id=?");if(s)sqlite3_bind_int64(s,1,id);
-        ok=XP_Done(s) && Billing_Ledger(owner,key,"expire",-amount,"credit","","Credit expired","system");
+        ok=Billing_WriteOne(s) && Billing_Ledger(owner,key,"expire",-amount,"credit","","Credit expired","system");
     }xrtValueRelease(rows);return ok;
 }
 static int Billing_ReadAccount(int64_t owner,XBillingAccount* out)
