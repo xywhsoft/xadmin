@@ -237,9 +237,8 @@
       return String((ca.mountOptions || {}).moderationMode || "inherit");
     }
     function caResolvedModerationMode() {
-      const mode = caModerationMode();
-      if (mode === "require-review" || mode === "auto-publish") return mode;
-      return ((ca.meta || {}).moderationEnabled) === false ? "auto-publish" : "require-review";
+      return ca.meta?.moderationEnabled === false && caModerationMode() !== "require-review"
+        ? "auto-publish" : "require-review";
     }
     function caModerationLabel() {
       const mode = caResolvedModerationMode();
@@ -396,7 +395,7 @@
     async function caApprove(id) {
       const response = await fetch("/admin/api/plugin/comment-system/approve", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": ca.meta.csrf_token },
         body: JSON.stringify(caPayload({ id }))
       });
       const result = await response.json();
@@ -407,7 +406,7 @@
       if (!window.confirm(`Delete comment #${id}?`)) return;
       const response = await fetch("/admin/api/plugin/comment-system/delete", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": ca.meta.csrf_token },
         body: JSON.stringify(caPayload({ id }))
       });
       const result = await response.json();

@@ -217,9 +217,8 @@
       return String((cp.mountOptions || {}).moderationMode || "inherit");
     }
     function cpResolvedModerationMode() {
-      const mode = cpModerationMode();
-      if (mode === "require-review" || mode === "auto-publish") return mode;
-      return ((cp.meta || {}).moderationEnabled) === false ? "auto-publish" : "require-review";
+      return cp.meta?.moderationEnabled === false && cpModerationMode() !== "require-review"
+        ? "auto-publish" : "require-review";
     }
     function cpModerationLabel() {
       const mode = cpResolvedModerationMode();
@@ -378,9 +377,10 @@
         cpSetStatus("Comment body is required.", "#f87171");
         return;
       }
+      const csrf = document.cookie.split(";").map(s => s.trim()).find(s => s.startsWith("MCSRF="))?.slice(6);
       const response = await fetch("/api/plugin/comment-system/post", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(csrf && {"X-CSRF-Token": csrf}) },
         body: JSON.stringify(cpPayload({ author, body }))
       });
       const result = await response.json();
