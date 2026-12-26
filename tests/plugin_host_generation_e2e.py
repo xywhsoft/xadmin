@@ -132,7 +132,7 @@ def main():
                 submit('/admin/plugin/disable', {'name': xid}, False)
                 submit('/admin/sched/task/save', {'name': name, 'enabled': True, 'scheduleType': 'once',
                        'onceAt': time.time_ns() // 1000 + 250000, 'execType': 'shell',
-                       'shellType': 'cmd', 'codeText': '@echo ok'})
+                       'shellType': 'cmd' if os.name == 'nt' else 'sh', 'codeText': 'echo ok'})
                 wait_for(lambda: sql('SELECT status FROM sched_run_log WHERE taskName=?', (name,)) == [('success',)],
                          'isolated callback stalled the scheduler')
                 assert entered.exists(), 'callback timed out before the task ran'
