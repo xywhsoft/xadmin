@@ -222,6 +222,12 @@ def main():
             assert api('GET', '/archive/new-key', who=None)['data']['id'] == original
             with closing(sqlite3.connect(db_path)) as db, db:
                 db.execute('DELETE FROM content_route_rule WHERE id=?', (conflict_rule,))
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as main:
+                main.execute("CREATE TRIGGER reject_repair BEFORE INSERT ON plugin_resource "
+                             "WHEN NEW.resource_ref LIKE '/archive/%' BEGIN SELECT RAISE(IGNORE); END")
+                api('POST', admin + '/slug/repair', {'confirm': True, 'limit': 5, 'afterId': physical - 1}, ok=False)
+                main.execute('DROP TRIGGER reject_repair')
+            assert keys() == before
             repair = api('POST', admin + '/slug/repair', {'confirm': True, 'limit': 100, 'afterId': physical - 1})['data']
             assert repair['saved'] == 2 and repair['limit'] == 5 and repair['taskId'] > 0
             assert repair['syncedRouteRules'] == 1 and repair['runtimeRefreshed'] and repair['runtimeRouteCount'] == 1

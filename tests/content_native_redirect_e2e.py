@@ -127,6 +127,17 @@ def main():
         assert plan['packsMounted'] == {'slug': True, 'redirect': True, 'static': False}, plan
         assert plan['redirect']['dynamicPattern'] == prefix + '/{*target}', plan
         assert plan['runtimeRouteCount'] == 1, plan
+        # A rejected host registration must not persist the rule in the private database.
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as main:
+            main.execute("CREATE TRIGGER skip_route BEFORE INSERT ON plugin_resource "
+                         "WHEN NEW.resource_ref LIKE '/rejected/%' BEGIN SELECT RAISE(IGNORE); END")
+            failed = api('POST', admin + '/route-rule/save', {
+                'sourcePack': 'content.redirect', 'ruleType': 'redirect', 'ruleKey': 'rejected',
+                'matchPattern': '^/rejected/[^?#]+$', 'status': 1}, ok=False)
+            main.execute('DROP TRIGGER skip_route')
+            assert not failed['runtimeRefreshed'] and failed['runtimeRouteCount'] == 1
+        with closing(sqlite3.connect(database)) as db:
+            assert not db.execute("SELECT 1 FROM content_route_rule WHERE rule_key='rejected'").fetchone()
         http(legacy_alias, '/archive-target', 301)
         http(source, '/legacy-target', 302)
         http(public + '?' + urlencode({'url': source, 'go': 'true'}), '/legacy-target', 302)

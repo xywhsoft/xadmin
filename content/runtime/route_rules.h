@@ -29,7 +29,7 @@ void RouteRules_Stop(void);
  * Prepare sees pending SQL writes and builds the matcher before COMMIT. */
 bool RouteRules_Sync(int* count);
 XAdminDynamicRoutePlan RouteRules_Prepare(bool allowUnsupported, int* count);
-bool RouteRules_Publish(XAdminDynamicRoutePlan plan, int count);
+bool RouteRules_CommitPlan(XAdminDynamicRoutePlan plan, int count);
 bool RouteRules_Commit(xvalue* reply, bool ok, bool allowUnsupported);
 
 #endif

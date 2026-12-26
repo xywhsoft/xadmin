@@ -1250,7 +1250,7 @@ failed:
 	return NULL;
 }
 
-int XAdmin_CommitDynamicRouteGroup(XAdminDynamicRoutePlan plan)
+static int Plugin_CommitRouteGroup(XAdminDynamicRoutePlan plan, sqlite3* privateDB)
 {
 	if (!plan || plan->revision != G_DynamicRevision || !plan->owner->started ||
 		plan->owner->generation != plan->generation) return -1;
@@ -1265,6 +1265,8 @@ int XAdmin_CommitDynamicRouteGroup(XAdminDynamicRoutePlan plan)
 	}
 	for (size_t i = plan->kept; ok && i < plan->count; i++)
 		ok = Plugin_LedgerAdd(inst, "route", plan->keys[i - plan->kept], plan->routes[i].Path, "auto_unload");
+	/* 先检查主库台账，私库提交失败时仍可撤回本次登记。 */
+	if (ok && privateDB) ok = sqlite3_exec(privateDB, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
 	if (!DB_EndWrite(ok)) return -1;
 	for (size_t i = 0; i < G_DynamicCount; i++)
 		if (Plugin_RouteInGroup(&G_DynamicRoutes[i], inst, plan->group)) Plugin_FreeDynamicRoute(&G_DynamicRoutes[i]);
@@ -1272,6 +1274,17 @@ int XAdmin_CommitDynamicRouteGroup(XAdminDynamicRoutePlan plan)
 	plan->matcher = NULL;
 	plan->count = plan->kept;
 	return 0;
+}
+
+int XAdmin_CommitDynamicRouteGroup(XAdminDynamicRoutePlan plan)
+{
+	return Plugin_CommitRouteGroup(plan, NULL);
+}
+
+int XAdmin_CommitDynamicRouteGroupWithDB(XAdminDynamicRoutePlan plan, sqlite3* privateDB)
+{
+	if (!privateDB || privateDB == G_DB || sqlite3_get_autocommit(privateDB) || !sqlite3_get_autocommit(G_DB)) return -1;
+	return Plugin_CommitRouteGroup(plan, privateDB);
 }
 
 /* 查找可复用的业务 ID。0 表示未找到，查询失败或 ID 超出 SDK 范围时禁止插入。 */
@@ -2297,6 +2310,7 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 			{"XAdmin_RegisterDynamicRoute", (const void*)XAdmin_RegisterDynamicRoute},
 			{"XAdmin_PrepareDynamicRouteGroup", (const void*)XAdmin_PrepareDynamicRouteGroup},
 			{"XAdmin_CommitDynamicRouteGroup", (const void*)XAdmin_CommitDynamicRouteGroup},
+			{"XAdmin_CommitDynamicRouteGroupWithDB", (const void*)XAdmin_CommitDynamicRouteGroupWithDB},
 			{"XAdmin_ReleaseDynamicRouteGroup", (const void*)XAdmin_ReleaseDynamicRouteGroup},
 			{"XAdmin_Free", (const void*)XAdmin_Free},
 			{"XAdmin_ReqPath", (const void*)XAdmin_ReqPath},

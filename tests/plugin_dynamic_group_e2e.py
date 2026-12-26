@@ -69,6 +69,10 @@ def main():
                                       "ORDER BY id", (xid,)).fetchall()
 
                 original = ledger()
+                change('private-failure')
+                assert ledger() == original
+                hit('old/a', 'old')
+                hit('new/a')
                 for event in ("UPDATE ON plugin_resource WHEN OLD.resource_ref='/group-test/old/{item}'",
                               "INSERT ON plugin_resource WHEN NEW.resource_ref='/group-test/exact/{item}'"):
                     db.execute(f"CREATE TRIGGER reject_swap BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")

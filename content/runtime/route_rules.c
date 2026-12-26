@@ -86,9 +86,12 @@ int RouteRules_ActiveCount(void)
 	return Rules.active;
 }
 
-bool RouteRules_Publish(XAdminDynamicRoutePlan plan, int count)
+bool RouteRules_CommitPlan(XAdminDynamicRoutePlan plan, int count)
 {
-	if (!plan || XAdmin_CommitDynamicRouteGroup(plan) != 0) return false;
+	if (!plan || XAdmin_CommitDynamicRouteGroupWithDB(plan, Rules.db) != 0) {
+		if (!sqlite3_get_autocommit(Rules.db)) Pack_Exec(Rules.db, "ROLLBACK");
+		return false;
+	}
 	Rules.active = count;
 	return true;
 }
@@ -99,9 +102,7 @@ bool RouteRules_Commit(xvalue* reply, bool ok, bool allowUnsupported)
 	XAdminDynamicRoutePlan plan = ok ? RouteRules_Prepare(allowUnsupported, &count) : NULL;
 	if (!plan && ok) ValueSetText(reply, "routeRefreshError", "dynamic routes conflict, are invalid, or exceed host capacity");
 	ok = plan && ValueSetBool(reply, "runtimeRefreshed", true) && ValueSetInt(reply, "runtimeRouteCount", count);
-	ok = Pack_Commit(Rules.db, ok);
-	/* The host serializes the callback, so no matcher change intervenes. */
-	if (ok) ok = RouteRules_Publish(plan, count);
+	ok = RouteRules_CommitPlan(ok ? plan : NULL, count);
 	XAdmin_ReleaseDynamicRouteGroup(plan);
 	if (!ok) {
 		ValueSetBool(reply, "runtimeRefreshed", false);
@@ -305,7 +306,8 @@ bool RouteRules_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	if (!Rules.enabled || !Rules.prune || !Rules.snapshot || !Rules.reject || !RouteRules_Sync(&count) ||
 		!RouteRules_AdminStart(db, handle, xid)) return false;
 	XAdminDynamicRoutePlan plan = RouteRules_Prepare(true, &count);
-	bool ok = RouteRules_Publish(plan, count);
+	bool ok = plan && XAdmin_CommitDynamicRouteGroup(plan) == 0;
+	if (ok) Rules.active = count;
 	XAdmin_ReleaseDynamicRouteGroup(plan);
 	return ok;
 }

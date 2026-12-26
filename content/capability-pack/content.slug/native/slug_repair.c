@@ -131,8 +131,7 @@ void Slug_Repair(XS_ServerObject server, XS_HostObject host, XS_RequestObject re
 		ValueSetInt(data, "lastContentId", last) && ValueSetInt(data, "taskId", taskId) &&
 		ValueSetInt(data, "syncedRouteRules", syncedRules) && ValueSetBool(data, "runtimeRefreshed", confirm) &&
 		ValueSetInt(data, "runtimeRouteCount", activeRules) && ValueSetRef(data, "rows", rows) && ValueSetRef(result, "data", data);
-	ok = Pack_Commit(Slug.db, ok);
-	if (ok && routePlan) ok = RouteRules_Publish(routePlan, activeRules);
+	ok = confirm ? RouteRules_CommitPlan(ok ? routePlan : NULL, activeRules) : Pack_Commit(Slug.db, ok);
 	XAdmin_ReleaseDynamicRouteGroup(routePlan);
 	xrtValueRelease(rows);
 	xrtValueRelease(data);

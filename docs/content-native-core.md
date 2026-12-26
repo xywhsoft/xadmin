@@ -335,6 +335,8 @@ SEO 基准从 20,000 篇内容中读取每页 10 条内容及其 SEO 元数据�
 
 宿主提供 `XAdmin_PrepareDynamicRouteGroup`、`XAdmin_CommitDynamicRouteGroup` 和 `XAdmin_ReleaseDynamicRouteGroup`。同一插件可独立替换多个组。编译失败或候选过期时保留当前匹配器，卸载按插件实例移除全部路由。静态路由优先，动态规则中较小的优先级数值先匹配。
 
+新生成的原生内容插件通过 `XAdmin_CommitDynamicRouteGroupWithDB` 保存规则。宿主先检查整组路由登记，随后提交插件私库，再提交主库并切换匹配器。登记被拒绝时，私库中的规则、重定向和 slug 修复一并回滚。两库各自提交，若在私库提交后发生断电或主库最终提交失败，需要在数据库恢复后重新加载插件，从私库重建路由。已有生成包仍可使用原接口，重新生成并加载后才会采用新流程。
+
 隔离测试默认在 `tests/.runtime` 创建站点。可通过 `XADMIN_TEST_RUNTIME_ROOT` 将测试站点放在另一块盘，代码和生成器输入仍取自当前仓库。
 
 ## 运营功能

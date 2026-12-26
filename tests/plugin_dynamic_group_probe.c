@@ -68,6 +68,17 @@ void GroupTest_Change(XS_ServerObject server, XS_HostObject host, XS_RequestObje
 			sizeof(Replacement) / sizeof(*Replacement));
 		ok = plan != NULL;
 		XAdmin_ReleaseDynamicRouteGroup(plan);
+	} else if (!strcmp(op, "private-failure")) {
+		sqlite3* db = NULL;
+		XAdminDynamicRoutePlan plan = XAdmin_PrepareDynamicRouteGroup(Owner, "editable", Replacement,
+			sizeof(Replacement) / sizeof(*Replacement));
+		ok = plan && sqlite3_open(":memory:", &db) == SQLITE_OK &&
+			sqlite3_exec(db, "PRAGMA foreign_keys=ON; CREATE TABLE parent(id INTEGER PRIMARY KEY);"
+				"CREATE TABLE child(id INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED);"
+				"BEGIN; INSERT INTO child VALUES(1);", NULL, NULL, NULL) == SQLITE_OK &&
+			XAdmin_CommitDynamicRouteGroupWithDB(plan, db) != 0 && sqlite3_errcode(db) == SQLITE_CONSTRAINT;
+		sqlite3_close(db);
+		XAdmin_ReleaseDynamicRouteGroup(plan);
 	} else if (!strcmp(op, "swap-and-reject-stale")) {
 		XAdminDynamicRoutePlan plan = XAdmin_PrepareDynamicRouteGroup(Owner, "editable", Original,
 			sizeof(Original) / sizeof(*Original));

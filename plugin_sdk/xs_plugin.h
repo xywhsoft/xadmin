@@ -356,6 +356,10 @@ int XAdmin_RegisterDynamicRoute(XAdminPluginHandle plugin_handle, const XAdminDy
 XAdminDynamicRoutePlan XAdmin_PrepareDynamicRouteGroup(XAdminPluginHandle plugin_handle, const char* group,
 	const XAdminDynamicRouteDecl* routes, size_t count);
 int XAdmin_CommitDynamicRouteGroup(XAdminDynamicRoutePlan plan);
+/* Validate ledger writes before committing the plugin's open SQLite transaction.
+ * On failure roll back any still-open private transaction. The two databases
+ * have independent commit points. Always release the plan. */
+int XAdmin_CommitDynamicRouteGroupWithDB(XAdminDynamicRoutePlan plan, struct sqlite3* private_db);
 void XAdmin_ReleaseDynamicRouteGroup(XAdminDynamicRoutePlan plan);
 int XAdmin_RouteParam(int index, char* out_value, size_t out_cap);
 int XAdmin_RouteParamCount(void);
