@@ -2279,7 +2279,7 @@ static bool Plugin_CompileSources(TCCState* tcc, PluginInstance* inst, char* err
 static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize, bool releaseLock)
 {
 	TCCState* tcc;
-	char* sSdk = xrtPathJoin(AppPath, "plugin_sdk");
+	static const char* const appIncludes[] = {"plugin_sdk", "include"};
 	xvalue* arr;
 	bool bOk = false;
 
@@ -2291,9 +2291,14 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 	PluginCompileDiagnostics diagnostics = {sError, iErrorSize};
 	tcc_set_error_func(tcc, &diagnostics, Plugin_TccErrorProc);
 	tcc_add_include_path(tcc, inst->rootPath);
-	if (sSdk) {
-		tcc_add_include_path(tcc, sSdk);
-		xrtFree(sSdk);
+	for (size_t i = 0; i < sizeof(appIncludes) / sizeof(appIncludes[0]); i++) {
+		char* dir = xrtPathJoin(AppPath, appIncludes[i]);
+		bool added = dir && tcc_add_include_path(tcc, dir) >= 0;
+		xrtFree(dir);
+		if (!added) {
+			Plugin_AppendError(sError, iErrorSize, "cannot add application include path");
+			goto failed;
+		}
 	}
 	arr = ValueGet(ValueGet(inst->manifest, "build"), "includeDirs");
 	if (arr && xrtValueType(arr) == XVALUE_ARRAY)

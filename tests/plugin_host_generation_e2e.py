@@ -29,6 +29,9 @@ def main():
 }}
 """
     code = source.read_text(encoding='utf-8').replace('static int HelloSdk_OnStart(', poll + 'static int HelloSdk_OnStart(')
+    # Only the disposable application has this header, even if XS has a sibling include/ tree.
+    (site / 'include/xadmin/site_only.h').write_text('/* per-site header */\n', encoding='utf-8')
+    code = '#include "xadmin/site_only.h"\n' + code
     # Use actual SDK tokens on the disposable plugin's unregister route.
     code = code.replace('static XAdminPluginHandle G_Handle;', 'static XAdminPluginHandle G_Handle;\n'
                         'static XAdminAuthToken grant;\nstatic XAdminAuthGroupToken category;\n'
