@@ -67,6 +67,17 @@ def main():
             assert post('/admin/content/advisor', model)['data']['status'] == 'error'
             post('/admin/content/save', model, ok=False)
         build(capabilities=[{'key': 'content.static', 'config': {'autoGenerate': False}}])
+        grants = sql(main_db, 'SELECT authList FROM role WHERE id=1')
+        sql(main_db, f"CREATE TRIGGER reject_first BEFORE UPDATE OF active_generation ON plugin_runtime "
+                     f"WHEN new.xid='{xid}' AND new.status='running' BEGIN SELECT RAISE(IGNORE); END")
+        post('/admin/plugin/enable', {'name': xid}, ok=False)
+        sql(main_db, 'DROP TRIGGER reject_first')
+        assert revision() == 0 and request(port, 'GET', sdk_asset)[0] == 404
+        assert sql(main_db, 'SELECT authList FROM role WHERE id=1') == grants
+        assert not sql(main_db, 'SELECT 1 FROM plugin_resource WHERE xid=?', (xid,))
+        for table in ('auth', 'authGroup', 'menu', 'uris'):
+            assert not sql(main_db, f'SELECT 1 FROM {table} WHERE plugin_xid=?', (xid,)), table
+
         post('/admin/plugin/enable', {'name': xid})
         item = post(admin + '/save', {'data': {'title': 'First release'}})['id']
         old_asset = request(port, 'GET', sdk_asset)[2]

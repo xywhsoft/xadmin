@@ -77,6 +77,7 @@ typedef struct PluginInstance {
 	int activeLeases; /* 未归还的服务租借数：>0 时代际停用不得销毁代码镜像 */
 	int activeIo; /* callbacks or gate waiters pinning this generation outside the request lock */
 	bool started;
+	bool deferAuth, authDirty; /* 原生内容包在启动事务提交后统一刷新权限 */
 	bool stopping; /* unlocked channel join: reject concurrent restart/unload */
 	RouteInfo* routes[PLUGIN_ROUTES_MAX]; /* xmap 扩容保持值地址稳定，删除前取出 Path */
 	size_t routeCount;
@@ -867,6 +868,11 @@ static bool Plugin_LedgerRemove(PluginInstance* inst, const char* type, const ch
 static void Plugin_ReloadPermissionCaches(void)
 {
 	if (!G_Ready) return;
+	PluginInstance* inst = Plugin_Caller();
+	if (inst && inst->deferAuth) {
+		inst->authDirty = true;
+		return;
+	}
 	Auth_UpdateURIS();
 	Auth_ReloadAll();
 }
@@ -2510,8 +2516,6 @@ static void Plugin_RemoveRoutes(PluginInstance* inst)
 
 static bool Plugin_RecordActive(PluginInstance* inst)
 {
-	if (inst->contentImage && !sqlite3_get_autocommit(G_DB)) return false;
-	if (!DB_BeginWrite()) return false;
 	sqlite3_stmt* stmt = NULL;
 	bool ok = sqlite3_prepare_v2(G_DB,
 		"UPDATE plugin_runtime SET status='running',enabled=1,active_generation=?1,update_time=?2 WHERE xid=?3 AND active_generation<=?1",
@@ -2523,7 +2527,7 @@ static bool Plugin_RecordActive(PluginInstance* inst)
 		ok = DB_Write(stmt, true);
 	}
 	sqlite3_finalize(stmt);
-	return DB_EndWrite(ok && Content_ApplyPluginRevision(inst) && PluginContent_Approve(inst));
+	return ok && Content_ApplyPluginRevision(inst) && PluginContent_Approve(inst);
 }
 
 static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sError, size_t iErrorSize)
@@ -2611,14 +2615,26 @@ static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sEr
 		snprintf(sError, iErrorSize, "OnConfigChanged rejected initial configuration");
 		goto rollback;
 	}
-	if (inst->desc->OnStart && inst->desc->OnStart(handle) != 0) {
-		snprintf(sError, iErrorSize, "OnStart failed");
+
+	/* 原生内容包只在私库管理自己的事务。主库登记和代际审批一起提交，
+	 * 普通插件和兼容引擎仍可在 OnStart 自行开启主库事务。 */
+	const char* engine = ValueText(ValueGet(inst->manifest, "runtime"), "contentEngine");
+	bool batch = inst->contentImage && engine && !strcmp(engine, "native-core");
+	if (batch && (!sqlite3_get_autocommit(G_DB) || !DB_BeginWrite())) {
+		snprintf(sError, iErrorSize, "could not begin content registration");
 		goto rollback;
 	}
-	if (!Plugin_RecordActive(inst)) {
-		snprintf(sError, iErrorSize, "could not record active plugin generation");
+	inst->deferAuth = batch;
+	inst->authDirty = false;
+	bool started = !inst->desc->OnStart || inst->desc->OnStart(handle) == 0;
+	inst->deferAuth = false;
+	bool writing = batch ? !sqlite3_get_autocommit(G_DB) :
+		started && (!inst->contentImage || sqlite3_get_autocommit(G_DB)) && DB_BeginWrite();
+	if (!writing || !DB_EndWrite(started && (!inst->authDirty || Auth_UpdateURIS()) && Plugin_RecordActive(inst))) {
+		snprintf(sError, iErrorSize, started ? "could not record active plugin generation" : "OnStart failed");
 		goto rollback;
 	}
+	if (inst->authDirty) Auth_ReloadAll();
 	if (inst->contentImage) {
 		PluginContent_Discard(inst->xid, inst->contentImage, false);
 		void (*activated)(void) = (void (*)(void))tcc_get_symbol(inst->tcc, "XAdmin_ContentActivated");
