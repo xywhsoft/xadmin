@@ -1,3 +1,5 @@
+#ifndef XADMIN_UTIL_H
+#define XADMIN_UTIL_H
 /* 应用级小工具：令牌生成、十六进制、数值与路径解析。
  * 全部为原生 xrt 组合，无 v1 语义。 */
 #include <string.h>
@@ -101,3 +103,4 @@ static bool Util_LikeEscape(const char* in, char* out, size_t cap)
 	out[w] = 0;
 	return true;
 }
+#endif

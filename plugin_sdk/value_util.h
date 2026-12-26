@@ -1,3 +1,5 @@
+#ifndef XADMIN_VALUE_UTIL_H
+#define XADMIN_VALUE_UTIL_H
 #include "../include/xadmin/time.h"
 /* 原生 xrtValue 便捷层：仅消除双步取值与 xstrview 样板。
  * 语义与 xrt 完全一致——Get 系返回借用视图，SetOwn 系消费调用方引用，
@@ -230,3 +232,4 @@ static str TimeText(int64 microseconds, int fmt)
 	xtime time;
 	return XAdmin_TimeFromUnixUs(microseconds, &time) ? XrtTimeText(time, fmt) : xrtStrDup("");
 }
+#endif

@@ -1,5 +1,8 @@
 #include "content_pack.h"
 #include "pack_http.h"
+#include "value_util.h" /* also included by pack_http.h through plugin_support.h */
+#include "util.h"
+#include "util.h"
 
 static XAdminPluginHandle Owner;
 static XAdminRouteToken ExactToken, SingleToken;
