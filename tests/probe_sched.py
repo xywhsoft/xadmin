@@ -1,28 +1,20 @@
 # -*- coding: utf-8 -*-
 """sched 家族功能探针：CRUD/启停/复制/示例/预览/批量、shell 与 C 双执行器真跑、
 运行日志、导入导出、调度线程自动触发（短间隔任务）。"""
-import sys, json, time, sqlite3, subprocess
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent))
-import smoke
+import json
+import os
+import time
 
-PORT = 19320
+import smoke
+from mainline_recovery_e2e import server, spare_port
+
 
 def main():
+    PORT = spare_port()
     target = smoke.fixture(PORT)
-    log = open(target / 'sched-probe.log', 'wb')
-    proc = subprocess.Popen([str(smoke.ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=smoke.ROOT,
-                            stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+    shell = 'cmd' if os.name == 'nt' else 'sh'
     r = smoke.request
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                raise RuntimeError('server died: ' + open(target / 'sched-probe.log', errors='replace').read()[-2000:])
-            try:
-                if r(PORT, 'GET', '/admin/login')[0] == 200: break
-            except OSError: pass
-            time.sleep(0.2)
-
+    with server(target, PORT):
         s, h, b = r(PORT, 'POST', '/admin/login', {'username': smoke.USER,
             'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
         assert json.loads(b)['result'], b
@@ -34,9 +26,9 @@ def main():
 
         # ---- CRUD：创建 shell 任务 ----
         s, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
-            'name': 'probe-shell', 'execType': 'shell', 'shellType': 'cmd',
+            'name': 'probe-shell', 'execType': 'shell', 'shellType': shell,
             'scheduleType': 'once', 'onceAt': int(time.time() * 1000000) + 3600 * 1000000,
-            'timeoutSec': 10, 'codeText': '@echo probe-shell-output-%RANDOM%\n'}, cookie=ck)
+            'timeoutSec': 10, 'codeText': 'echo probe-shell-output\n'}, cookie=ck)
         ret = json.loads(b)
         assert ret['result'], b
         shell_id = ret['id']
@@ -65,9 +57,9 @@ def main():
 
         # 更新
         s, _, b = r(PORT, 'PUT', '/admin/sched/task/save', {
-            'id': shell_id, 'name': 'probe-shell-2', 'execType': 'shell', 'shellType': 'cmd',
+            'id': shell_id, 'name': 'probe-shell-2', 'execType': 'shell', 'shellType': shell,
             'scheduleType': 'once', 'onceAt': int(time.time() * 1000000) + 7200 * 1000000,
-            'timeoutSec': 10, 'codeText': '@echo updated\n'}, cookie=ck)
+            'timeoutSec': 10, 'codeText': 'echo updated\n'}, cookie=ck)
         assert json.loads(b)['result'], b
         s, _, b = r(PORT, 'GET', '/admin/sched/tasks?page=1&limit=10&search=probe-shell-2', cookie=ck)
         assert json.loads(b)['count'] == 1, b
@@ -87,11 +79,15 @@ def main():
                 break
         assert ok, 'shell run log missing'
 
-        # ---- C 任务真跑（生成 runner → 独立 xs.exe 子进程） ----
+        # ---- C 任务真跑（生成 runner → 独立 XS 子进程） ----
+        cached = target / 'data/sched/cache/value_util.h'
+        stale = b'#error obsolete cached SDK\n'
+        cached.write_bytes(stale)
         s, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
-            'name': 'probe-c', 'execType': 'c', 'scheduleType': 'once',
+            'name': 'probe-c', 'execType': 'c', 'scheduleType': 'once', 'customText': '{"value":42}',
             'onceAt': int(time.time() * 1000000) + 3600 * 1000000, 'timeoutSec': 30,
             'codeText': 'int TaskProc(TaskInfo* info) {\n'
+                        '    if (ValueInt(info->custom_data, "value") != 42) return 1;\n'
                         '    snprintf(info->output, SCHED_OUTPUT_CAP, "c-task-%lld", (long long)info->task_id);\n'
                         '    return 0;\n'
                         '}\n'}, cookie=ck)
@@ -100,16 +96,17 @@ def main():
         c_id = ret['id']
         s, _, b = r(PORT, 'POST', '/admin/sched/task/run?id=%d' % c_id, cookie=ck)
         assert json.loads(b)['result'], b
-        ok = False
         for _ in range(60):
             time.sleep(0.5)
-            s, _, b = r(PORT, 'GET', '/admin/sched/logs?page=1&limit=5&taskId=%d' % c_id, cookie=ck)
-            rows = json.loads(b)['data']
-            if rows and rows[0]['status'] in ('success', 'failed'):
-                assert rows[0]['status'] == 'success', rows[0]
-                ok = True
+            _, _, b = r(PORT, 'GET', f'/admin/sched/logs/export?taskId={c_id}', cookie=ck)
+            rows = json.loads(b)
+            if rows and rows[0]['status'] != 'running':
+                assert rows[0]['status'] == 'success' and f'c-task-{c_id}' in rows[0]['stdout'], rows[0]
                 break
-        assert ok, 'c run log missing'
+        else:
+            raise AssertionError('C task did not finish')
+        assert cached.read_bytes() == stale
+        assert not list(cached.parent.glob(f'task_{c_id}_*'))
 
         # ---- 复制 / 示例 / 批量 ----
         s, _, b = r(PORT, 'POST', '/admin/sched/task/copy?id=%d' % shell_id, cookie=ck)
@@ -124,9 +121,9 @@ def main():
 
         # ---- 调度线程自动触发（3 秒间隔任务，等 8 秒） ----
         s, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
-            'name': 'probe-auto', 'execType': 'shell', 'shellType': 'cmd',
+            'name': 'probe-auto', 'execType': 'shell', 'shellType': shell,
             'scheduleType': 'interval', 'intervalValue': 3, 'intervalUnit': 'second',
-            'timeoutSec': 10, 'codeText': '@echo auto\n'}, cookie=ck)
+            'timeoutSec': 10, 'codeText': 'echo auto\n'}, cookie=ck)
         auto_id = json.loads(b)['id']
         s, _, b = r(PORT, 'POST', '/admin/sched/task/enable?id=%d&enabled=1' % auto_id, cookie=ck)
         assert json.loads(b)['result'], b
@@ -160,11 +157,6 @@ def main():
         # 停用自动任务，避免 teardown 竞态
         r(PORT, 'POST', '/admin/sched/task/enable?id=%d&enabled=0' % auto_id, cookie=ck)
         print('SCHED PROBE PASS')
-    finally:
-        proc.terminate()
-        try: proc.wait(timeout=15)
-        except Exception: proc.kill()
-        print('fixture:', target)
 
 if __name__ == '__main__':
     main()

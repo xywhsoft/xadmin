@@ -1,5 +1,5 @@
 /* 计划任务核心：cron/间隔/单次三种调度、skip/queue_one/parallel 重叠策略、
- * misfire 策略、失败重试、shell 与 C 双执行器（C 任务以独立 xs.exe 子进程
+ * misfire 策略、失败重试、shell 与 C 双执行器（C 任务以独立 XS 子进程
  * 运行生成的 runner）、运行日志与系统 tick 钩子。时间统一微秒。 */
 
 #define SCHED_YEAR_BASE 2000
@@ -591,29 +591,32 @@ static bool Sched_RunProcessCommand(const char* commandLine, const char* workDir
 	return ok;
 }
 
+/* 同一任务可以在同一时钟刻度并发执行，每个已提交的运行日志有独立 ID。 */
+static str Sched_TaskPath(int64 taskId, int64 runId, const char* suffix)
+{
+	char file[80];
+	snprintf(file, sizeof(file), "task_%lld_%lld%s", (long long)taskId, (long long)runId, suffix);
+	return xrtPathJoin(G_SchedCachePath, file);
+}
+
 /* ---- shell 执行器 ---- */
 
-static bool Sched_RunShellTask(const SchedTaskSnapshot* task, const char* triggerSource,
+static bool Sched_RunShellTask(const SchedTaskSnapshot* task, int64 runId,
 	int* exitCode, int* timedOut, str* outStdout, str* outStderr, str* outMessage)
 {
 	const char* ext;
-	char* fileName;
 	char* scriptPath;
 	char* commandLine;
 	bool ok;
 
-	(void)triggerSource;
 	if (!G_SchedCachePath) {
 		if (outMessage) *outMessage = xrtStrDup("Scheduler cache path is missing");
 		return false;
 	}
-	if (Sched_TextEquals(task->sShellType, "cmd")) ext = "bat";
-	else if (Sched_TextEquals(task->sShellType, "powershell")) ext = "ps1";
-	else ext = "sh";
-
-	fileName = xrtFormat("task_%lld_%lld.%s", (long long)task->id, (long long)XAdmin_UnixNowUs(), ext);
-	scriptPath = xrtPathJoin(G_SchedCachePath, fileName);
-	xrtFree(fileName);
+	if (Sched_TextEquals(task->sShellType, "cmd")) ext = ".bat";
+	else if (Sched_TextEquals(task->sShellType, "powershell")) ext = ".ps1";
+	else ext = ".sh";
+	scriptPath = Sched_TaskPath(task->id, runId, ext);
 	if (!scriptPath
 		|| !xrtFileWriteAtomic(scriptPath, (xbytesview){(cbytes)Sched_CStrOrEmpty(task->sCodeText), strlen(Sched_CStrOrEmpty(task->sCodeText))})) {
 		xrtFree(scriptPath);
@@ -638,153 +641,77 @@ static bool Sched_RunShellTask(const SchedTaskSnapshot* task, const char* trigge
 	return ok;
 }
 
-/* ---- C 执行器：生成 runner 交独立 xs.exe 子进程运行 ---- */
+/* ---- C 执行器：由当前 XS 的独立子进程运行 ---- */
 
-/* JSON 内路径统一正斜杠，规避反斜杠转义问题 */
-static str Sched_JsonPath(const char* path)
+static bool Sched_WriteRunner(const char* path, const char* code)
 {
-	str out = xrtStrDup(path ? path : "");
-	char* p;
-	for (p = out; *p; p++)
-		if (*p == '\\') *p = '/';
-	return out;
+	size_t size = 0;
+	str tpl = xrtPathJoin(AppPath, "template/sched/c_task_runner.c");
+	str source = tpl ? (str)xrtFileReadAll(tpl, &size) : NULL;
+	xrtFree(tpl);
+	const char* mark = "{{$taskSourceCode}}";
+	str runner = source && strstr(source, mark) ? xrtStrReplace(xrtStrViewN(source, size),
+		xrtStrView(mark), xrtStrView(code)) : NULL;
+	xrtFree(source);
+	bool ok = runner && xrtFileWriteAtomic(path, (xbytesview){(cbytes)runner, strlen(runner)});
+	xrtFree(runner);
+	return ok;
 }
 
-static str Sched_EscapeCString(const char* text)
+static bool Sched_WriteRunnerConfig(const char* path, const char* runner, const char* param)
 {
-	size_t n = 0, i;
-	char* out;
-	size_t j = 0;
-
-	if (!text) return xrtStrDup("");
-	for (i = 0; text[i]; i++) {
-		switch (text[i]) {
-		case '\"': case '\\': n += 2; break;
-		case '\n': case '\r': case '\t': n += 2; break;
-		default:
-			if ((unsigned char)text[i] < 0x20) n += 4;
-			else n++;
-		}
-	}
-	out = xrtMalloc(n + 1);
-	for (i = 0; text[i]; i++) {
-		switch (text[i]) {
-		case '\"': out[j++] = '\\'; out[j++] = '\"'; break;
-		case '\\': out[j++] = '\\'; out[j++] = '\\'; break;
-		case '\n': out[j++] = '\\'; out[j++] = 'n'; break;
-		case '\r': out[j++] = '\\'; out[j++] = 'r'; break;
-		case '\t': out[j++] = '\\'; out[j++] = 't'; break;
-		default:
-			if ((unsigned char)text[i] < 0x20) j += (size_t)sprintf(out + j, "\\x%02x", (unsigned char)text[i]);
-			else out[j++] = text[i];
-		}
-	}
-	out[j] = '\0';
-	return out;
+	/* XS 在脚本目录前搜索 dev_inc。直接使用站点 SDK，避免并发覆盖旧缓存。 */
+	xvalue* config = JsonParseN("{\"services\":[{\"enabled\":true,\"class\":\"custom\","
+		"\"name\":\"SchedRunner\",\"ip\":\"127.0.0.1\",\"port\":0,"
+		"\"host_default\":{\"enabled\":true,\"name\":\"runner\",\"devlang\":\"c\"}}]}", 0);
+	if (!config) return false;
+	xvalue* host = ValueGet(xrtValueArrayGet(ValueGet(config, "services"), 0), "host_default");
+	str sdk = xrtPathJoin(AppPath, "plugin_sdk");
+	bool ok = host && sdk && ValueSetText(host, "param", param) &&
+		ValueSetText(host, "path", G_SchedCachePath) && ValueSetText(host, "dev_inc", sdk) &&
+		ValueSetText(host, "devfile", runner) && JsonWriteFile(path, config, false);
+	xrtFree(sdk);
+	xrtValueRelease(config);
+	return ok;
 }
 
-static bool Sched_RunCTask(const SchedTaskSnapshot* task, const char* triggerSource,
+static bool Sched_RunCTask(const SchedTaskSnapshot* task, int64 runId, const char* triggerSource,
 	int* exitCode, int* timedOut, str* outStdout, str* outStderr, str* outMessage)
 {
-	char* baseName;
-	char* runnerFile;
-	char* paramFile;
-	char* configFile;
-	char* runnerTemplate = NULL;
-	char* runnerCode = NULL;
-	char* paramJson = NULL;
-	char* configJson = NULL;
-	char* commandLine = NULL;
-	size_t runnerSize = 0;
-	bool ok = false;
-
 	if (!G_SchedCachePath || !G_SchedXSPath || !xrtFileExists(G_SchedXSPath)) {
 		if (outMessage) *outMessage = xrtStrDup("Scheduler xs runtime is missing");
 		return false;
 	}
-	baseName = xrtFormat("task_%lld_%lld", (long long)task->id, (long long)XAdmin_UnixNowUs());
-	runnerFile = xrtPathJoin(G_SchedCachePath, xrtFormat("%s_runner.c", baseName));
-	paramFile = xrtPathJoin(G_SchedCachePath, xrtFormat("%s_param.json", baseName));
-	configFile = xrtPathJoin(G_SchedCachePath, xrtFormat("%s_runner.json", baseName));
-	{
-		str name = Sched_EscapeCString(task->sName);
-		str trig = Sched_EscapeCString(triggerSource ? triggerSource : "scheduler");
-		str custom = Sched_EscapeCString(task->sCustomText);
-		paramJson = xrtFormat(
-			"{\"taskId\": %lld, \"taskName\": \"%s\", \"triggerSource\": \"%s\", "
-			"\"customJson\": \"%s\", \"startTime\": %lld, \"timeoutSec\": %d}\n",
-			(long long)task->id, Sched_CStrOrEmpty(name), Sched_CStrOrEmpty(trig),
-			Sched_CStrOrEmpty(custom), (long long)XAdmin_UnixNowUs(), task->timeoutSec);
-		xrtFree(name); xrtFree(trig); xrtFree(custom);
-	}
-	if (!paramJson || !xrtFileWriteAtomic(paramFile, (xbytesview){(cbytes)paramJson, strlen(paramJson)})) {
+	str runner = Sched_TaskPath(task->id, runId, "_runner.c");
+	str param = Sched_TaskPath(task->id, runId, "_param.json");
+	str config = Sched_TaskPath(task->id, runId, "_runner.json");
+	xvalue* data = ValueObject();
+	bool ok = false;
+	bool written = runner && param && config && data && ValueSetInt(data, "taskId", task->id) &&
+		ValueSetText(data, "taskName", task->sName) &&
+		ValueSetText(data, "triggerSource", triggerSource ? triggerSource : "scheduler") &&
+		ValueSetText(data, "customJson", task->sCustomText) &&
+		ValueSetInt(data, "startTime", XAdmin_UnixNowUs()) && ValueSetInt(data, "timeoutSec", task->timeoutSec) &&
+		JsonWriteFile(param, data, false);
+	xrtValueRelease(data);
+	if (!written) {
 		if (outMessage) *outMessage = xrtStrDup("Failed to write C task param file");
-		goto cleanup;
-	}
-	{
-		char* tplPath = xrtPathJoin(xrtPathJoin(AppPath, "template"), "sched/c_task_runner.c");
-		runnerTemplate = (char*)xrtFileReadAll(tplPath, &runnerSize);
-		xrtFree(tplPath);
-	}
-	if (runnerTemplate) {
-		const char* mark = strstr(runnerTemplate, "{{$taskSourceCode}}");
-		const char* code = Sched_CStrOrEmpty(task->sCodeText);
-		if (mark) {
-			size_t head = (size_t)(mark - runnerTemplate);
-			runnerCode = xrtMalloc(head + strlen(code) + strlen(mark + 19) + 1);
-			memcpy(runnerCode, runnerTemplate, head);
-			strcpy(runnerCode + head, code);
-			strcat(runnerCode, mark + 19);
-		}
-		xrtFree(runnerTemplate);
-	}
-	if (!runnerCode || !xrtFileWriteAtomic(runnerFile, (xbytesview){(cbytes)runnerCode, strlen(runnerCode)})) {
+	} else if (!Sched_WriteRunner(runner, Sched_CStrOrEmpty(task->sCodeText))) {
 		if (outMessage) *outMessage = xrtStrDup("Failed to write C task runner file");
-		goto cleanup;
-	}
-	{
-		char* dir = xrtPathParent(runnerFile);
-		char* name = xrtPathStem(runnerFile);
-		char* file = xrtFormat("%s.c", name);
-		/* 同目录部署共享便捷层，runner 与应用同一套 value 语义 */
-		{
-			char* src = xrtPathJoin(AppPath, "plugin_sdk/value_util.h");
-			char* dst = xrtPathJoin(dir, "value_util.h");
-			bytes data;
-			size_t size = 0;
-			if ((data = xrtFileReadAll(src, &size)) != NULL) {
-				xrtFileWriteAtomic(dst, (xbytesview){data, size});
-				xrtFree(data);
-			}
-			xrtFree(src); xrtFree(dst);
-		}
-		configJson = xrtFormat(
-			"{\"services\": [{\"enabled\": true, \"class\": \"custom\", \"name\": \"SchedRunner\", \"ip\": \"127.0.0.1\", \"port\": 0, "
-			"\"host_default\": {\"enabled\": true, \"name\": \"runner\", \"param\": \"%s\", "
-			"\"path\": \"%s\", \"dev_inc\": \"%s\", \"devlang\": \"c\", \"devfile\": \"%s\"}}]}\n",
-			Sched_JsonPath(paramFile), Sched_JsonPath(dir), Sched_JsonPath(dir), Sched_JsonPath(file));
-		xrtFree(dir); xrtFree(name); xrtFree(file);
-	}
-	if (!configJson || !xrtFileWriteAtomic(configFile, (xbytesview){(cbytes)configJson, strlen(configJson)})) {
+	} else if (!Sched_WriteRunnerConfig(config, runner, param)) {
 		if (outMessage) *outMessage = xrtStrDup("Failed to write C task runner config");
-		goto cleanup;
+	} else {
+		str command = xrtFormat("\"%s\" \"%s\"", G_SchedXSPath, config);
+		ok = command && Sched_RunProcessCommand(command, AppPath, Sched_GetTimeoutMs(task),
+			exitCode, timedOut, outStdout, outStderr, outMessage);
+		xrtFree(command);
 	}
-	commandLine = xrtFormat("\"%s\" \"%s\"", G_SchedXSPath, configFile);
-	ok = Sched_RunProcessCommand(commandLine, AppPath, Sched_GetTimeoutMs(task),
-		exitCode, timedOut, outStdout, outStderr, outMessage);
-
-cleanup:
-	xrtFileDelete(runnerFile);
-	xrtFileDelete(paramFile);
-	xrtFileDelete(configFile);
-	xrtFree(runnerFile);
-	xrtFree(paramFile);
-	xrtFree(configFile);
-	xrtFree(baseName);
-	xrtFree(runnerCode);
-	xrtFree(paramJson);
-	xrtFree(configJson);
-	xrtFree(commandLine);
+	if (runner) xrtFileDelete(runner);
+	if (param) xrtFileDelete(param);
+	if (config) xrtFileDelete(config);
+	xrtFree(runner);
+	xrtFree(param);
+	xrtFree(config);
 	return ok;
 }
 
@@ -888,13 +815,13 @@ static int32 Sched_WorkerProc(ptr param)
 
 	if (!db) goto done;
 	if (Sched_TextEquals(ctx->task.sExecType, "shell"))
-		result = Sched_RunShellTask(&ctx->task, ctx->sTriggerSource, &exitCode, &timedOutFlag, &stdoutText, &stderrText, &message);
+		result = Sched_RunShellTask(&ctx->task, ctx->runLogId, &exitCode, &timedOutFlag, &stdoutText, &stderrText, &message);
 	else if (Sched_TextEquals(ctx->task.sExecType, "builtin")) {
 		result = Sched_TextEquals(ctx->task.sCodeText, SCHED_LOG_CLEANUP_KEY) && Logs_RunScheduledCleanup(db, &message);
 		exitCode = result ? 0 : 1;
 	}
 	else
-		result = Sched_RunCTask(&ctx->task, ctx->sTriggerSource, &exitCode, &timedOutFlag, &stdoutText, &stderrText, &message);
+		result = Sched_RunCTask(&ctx->task, ctx->runLogId, ctx->sTriggerSource, &exitCode, &timedOutFlag, &stdoutText, &stderrText, &message);
 
 	int64 finish = XAdmin_UnixNowUs();
 	finalStatus = timedOutFlag ? "timeout" : (result && exitCode == 0 ? "success" : "failed");
@@ -1579,7 +1506,7 @@ void Sched_Init(void)
 	printf("        Sched_Init \n");
 	G_SchedPath = AppDataPath("sched");
 	G_SchedCachePath = xrtPathJoin(G_SchedPath, "cache");
-	G_SchedXSPath = xrtPathJoin(xsAppPath(), "xs.exe");
+	G_SchedXSPath = xrtPathExecutable();
 	xrtDirCreateAll(G_SchedCachePath);
 
 	sqlite3_exec(G_DB, "CREATE TABLE IF NOT EXISTS sched_task (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, enabled INTEGER DEFAULT 1, scheduleType TEXT NOT NULL, execType TEXT NOT NULL, shellType TEXT DEFAULT '', codeText TEXT DEFAULT '', customText TEXT DEFAULT '', cronExpr TEXT DEFAULT '', onceAt INTEGER DEFAULT 0, intervalValue INTEGER DEFAULT 0, intervalUnit TEXT DEFAULT '', startAt INTEGER DEFAULT 0, nextRunAt INTEGER DEFAULT 0, lastRunAt INTEGER DEFAULT 0, lastFinishAt INTEGER DEFAULT 0, timeoutSec INTEGER DEFAULT 300, overlapPolicy TEXT DEFAULT 'skip', misfirePolicy TEXT DEFAULT 'skip', workDir TEXT DEFAULT '', isRunning INTEGER DEFAULT 0, runningCount INTEGER DEFAULT 0, pendingRun INTEGER DEFAULT 0, parallelLimit INTEGER DEFAULT 0, retryCount INTEGER DEFAULT 0, retryDelaySec INTEGER DEFAULT 60, retryState INTEGER DEFAULT 0, lastStatus TEXT DEFAULT '', lastMessage TEXT DEFAULT '', lastExitCode INTEGER DEFAULT 0, createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0, isDelete INTEGER DEFAULT 0)", NULL, NULL, NULL);
