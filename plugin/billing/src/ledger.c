@@ -145,14 +145,17 @@ static int Billing_Refund(const char* id,const char* key,const char* reason,cons
     sqlite3_finalize(s);
     if(rc!=SQLITE_DONE || strcmp(hold.state,"settled")){Billing_End(false);return XBILL_CONFLICT;}
     s=XP_SQL(G_DB,"SELECT credit_id,charged FROM allocation WHERE request_id=? AND charged>0");XP_Bind(s,1,id);
-    xvalue* allocations=XP_Rows(s);bool ok=allocations!=NULL;uint32 i;
+    xvalue* allocations=XP_Rows(s);bool ok=allocations!=NULL;int64_t remaining=hold.charged;uint32 i;
     for(i=0;ok && i<ValueCount(allocations);i++){
         xvalue* row=xrtValueArrayGet(allocations,i);int64_t bucket=ValueInt(row,"credit_id"),amount=ValueInt(row,"charged");
-        s=XP_SQL(G_DB,bucket?"UPDATE credit SET balance=balance+? WHERE id=?":"UPDATE account SET cash=cash+? WHERE member_id=?");
-        if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,bucket?bucket:hold.member_id);}ok=Billing_WriteOne(s);
+        if(amount<=0 || amount>remaining){ok=false;break;}
+        remaining-=amount;
+        s=XP_SQL(G_DB,bucket?"UPDATE credit SET balance=balance+? WHERE member_id=? AND id=?":"UPDATE account SET cash=cash+? WHERE member_id=?");
+        if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,hold.member_id);if(bucket)sqlite3_bind_int64(s,3,bucket);}
+        ok=Billing_WriteOne(s);
         if(ok){char entry[160];snprintf(entry,sizeof(entry),"refund.%s.%lld",id,(long long)bucket);
             ok=Billing_Ledger(hold.member_id,entry,"refund",amount,bucket?"credit":"cash",id,reason,actor);}
-    }xrtValueRelease(allocations);
+    }xrtValueRelease(allocations);ok=ok && remaining==0;
     if(ok)ok=Billing_Ledger(hold.member_id,key,"refund_operation",0,"",id,reason,actor);
     s=ok?XP_SQL(G_DB,"UPDATE reservation SET state='refunded' WHERE request_id=? AND state='settled'"):NULL;XP_Bind(s,1,id);
     ok=ok && Billing_WriteOne(s) && Billing_Expire(hold.member_id) && Billing_Changed(id);ok=Billing_End(ok);

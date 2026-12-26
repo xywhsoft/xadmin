@@ -50,11 +50,15 @@ def main():
     def account():return call('GET','/api/v1/billing/account',headers=bearer)[0]
     def operation(action,id,amount=0,outcome='settled',status=200):
         call('POST','/__test/billing',{'action':action,'request_id':id,'amount':amount,'outcome':outcome},headers=bearer,status=status)
+    def snapshot():
+        tables=('account','credit','reservation','allocation','ledger','receipt_change','subscription','plan')
+        return {t:sql(db,f'SELECT * FROM {t} ORDER BY rowid') for t in tables}
+    def reject_refund(body):
+        before=snapshot()
+        mutate('/admin/billing/refund',body,status=503)
+        assert snapshot()==before
     @contextmanager
     def ignored(event):
-        tables=('account','credit','reservation','allocation','ledger','receipt_change','subscription','plan')
-        def snapshot():
-            return {t:sql(db,f'SELECT * FROM {t} ORDER BY rowid') for t in tables}
         before=snapshot()
         sql(db,f'CREATE TRIGGER billing_ignore BEFORE {event} BEGIN SELECT RAISE(IGNORE); END')
         try:
@@ -62,7 +66,7 @@ def main():
         finally:
             sql(db,'DROP TRIGGER billing_ignore')
             after=snapshot()
-            assert before==after, (event, [t for t in tables if before[t]!=after[t]])
+            assert before==after, (event, [t for t in before if before[t]!=after[t]])
     try:
         ready();admin=login()
         member,_,_=call('POST','/api/v1/register',{'username':'billing_member','password':PASSWORD},status=201);owner=member['id']
@@ -96,6 +100,11 @@ def main():
         operation('finalize','request.1',4,status=409)
         assert account()['cash_micros']==2229997 and account()['cash_reserved_micros']==0
         refund={'request_id':'request.1','operation_id':'refund.1','reason':'Test refund'}
+        # Old settlements could commit even when a charged allocation was skipped.
+        for charged in (0,2,4):
+            sql(db,"UPDATE allocation SET charged=? WHERE request_id='request.1'",(charged,))
+            reject_refund(refund)
+        sql(db,"UPDATE allocation SET charged=3 WHERE request_id='request.1'")
         mutate('/admin/billing/refund',refund);mutate('/admin/billing/refund',refund)
         assert account()['cash_micros']==2230000
         grant={'member_id':owner,'amount_micros':1000000,'expires_at':int(time.time())+3600,'operation_id':'grant.1','reason':'Test credit'}
@@ -109,6 +118,10 @@ def main():
         assert account()['cash_micros']==2130000 and account()['credit_micros']==0
         sql(db,'UPDATE credit SET expires_at=? WHERE operation_id=?',(int(time.time())-1,'grant.1'))
         expired={'request_id':'request.3','operation_id':'refund.3','reason':'Credit expired'}
+        sql(db,'INSERT INTO account(member_id) VALUES(?)',(owner+100,))
+        sql(db,"UPDATE credit SET member_id=? WHERE operation_id='grant.1'",(owner+100,))
+        reject_refund(expired)
+        sql(db,"UPDATE credit SET member_id=? WHERE operation_id='grant.1'",(owner,))
         with ignored('UPDATE ON credit WHEN NEW.balance < OLD.balance'):
             mutate('/admin/billing/refund',expired,status=503)
         mutate('/admin/billing/refund',expired)
