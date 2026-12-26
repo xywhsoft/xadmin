@@ -4,7 +4,9 @@
  * No plugin callback runs outside G_RequestLock except its owned HTTP I/O. */
 #define PLUGIN_ASYNC_MAX 16
 static xthread* G_PluginThreads[PLUGIN_ASYNC_MAX];
+typedef void (*PluginCompileProc)(PluginInstance*, XS_ResponseObject);
 typedef struct PluginAsyncJob {
+    PluginCompileProc compile;
     PluginInstance* plugin;
     XAdminAsyncRouteProc proc;
     XAdminRequest req;
@@ -48,10 +50,13 @@ static int32 PluginAsync_Run(void* data)
 {
     PluginAsyncJob* job = data;
     xrtMutexLock(G_RequestLock);
-    job->proc(job->raw.server,job->raw.host,&job->req,&job->req,job->session);
+    if (job->compile) {
+        job->plugin->compiling = false; /* The worker holds the lock through the handoff to reload. */
+        job->compile(job->plugin, &job->req);
+    } else job->proc(job->raw.server,job->raw.host,&job->req,&job->req,job->session);
     if (job->req.streaming) XAdmin_StreamFinish(&job->req,false);
     if (!job->req.replied) xsHttpReplyAuto(&job->req,500,HTTP_CT_JSON,"{\"code\":500,\"message\":\"Async route produced no response\"}",0);
-    if (job->plugin) job->plugin->activeIo--;
+    if (job->plugin && !job->compile) job->plugin->activeIo--;
     xrtMutexUnlock(G_RequestLock);
     /* Close flushes accepted writes; do not abort a successful response. */
     if (job->raw.tls) xrtTlsStreamClose(job->raw.tls);
@@ -71,6 +76,24 @@ static int PluginAsync_Slot(void)
     }
     return slot;
 }
+/* Takes ownership even on failure. A validated admin operation needs only the reply stream. */
+static int PluginAsync_Start(PluginAsyncJob* job, XS_RequestObject req, int slot)
+{
+    job->req.deferred = true;
+    job->head.MethodCode = req->raw->head->MethodCode;
+    job->head.Flags |= XHTTP1_CONNECTION_CLOSE;
+    job->raw.server = xsServerRetain(req->raw->server); job->raw.host = req->raw->host;
+    job->raw.tcp = req->raw->tcp ? xrtNetStreamRef(req->raw->tcp) : NULL;
+    job->raw.tls = req->raw->tls ? xrtTlsStreamRef(req->raw->tls) : NULL;
+    job->raw.head = &job->head; job->req.raw = &job->raw;
+    if (!job->raw.server || (!job->raw.tcp && !job->raw.tls)) { PluginAsync_Free(job); return -1; }
+    G_PluginThreads[slot] = xrtThreadCreate(PluginAsync_Run,job,0);
+    if (!G_PluginThreads[slot]) { PluginAsync_Free(job); return -1; }
+    /* PluginAsync_Run first acquires our request lock. */
+    if (job->compile) job->plugin->compiling = true;
+    else if (job->plugin) job->plugin->activeIo++;
+    req->deferred = true; return 0;
+}
 /* Built-in handlers have no plugin owner. SDK callers must pass the handle check below. */
 static int Http_DeferRoute(PluginInstance* plugin, XS_RequestObject req,
     xvalue* session, XAdminAsyncRouteProc proc)
@@ -83,9 +106,7 @@ static int Http_DeferRoute(PluginInstance* plugin, XS_RequestObject req,
     if (slot < 0) return -1;
     PluginAsyncJob* job = xrtCalloc(1,sizeof(*job)); if (!job) return -1;
     job->plugin = plugin; job->proc = proc;
-    job->req.deferred = true; /* owned callback, eligible for bounded streaming */
     job->head = *req->raw->head; job->head.Fields = job->fields; job->head.FieldCapacity = 64;
-    job->head.Flags |= XHTTP1_CONNECTION_CLOSE;
     job->head.Method = job->head.Target = job->head.Reason = (xstrview){0};
     job->req.body_size = req->body_size;
     job->req.path = xrtStrDup(req->path);
@@ -94,13 +115,8 @@ static int Http_DeferRoute(PluginInstance* plugin, XS_RequestObject req,
     job->req.body = xrtStrDupN(req->body ? req->body : "",req->body_size);
     memcpy(job->req.remote,req->remote,sizeof(job->req.remote));
     memcpy(job->req.method,req->method,sizeof(job->req.method));
-    job->raw.server = xsServerRetain(req->raw->server); job->raw.host = req->raw->host;
-    job->raw.tcp = req->raw->tcp ? xrtNetStreamRef(req->raw->tcp) : NULL;
-    job->raw.tls = req->raw->tls ? xrtTlsStreamRef(req->raw->tls) : NULL;
-    job->raw.head = &job->head; job->req.raw = &job->raw;
     job->session = session ? xrtValueDeepClone(session) : NULL;
-    bool ok = job->req.path && job->req.query && job->req.body && job->raw.server &&
-        (job->raw.tcp || job->raw.tls) && (!session || job->session) &&
+    bool ok = job->req.path && job->req.query && job->req.body && (!session || job->session) &&
         PluginAsync_CopyView(req->raw->head->Method,&job->head.Method) &&
         PluginAsync_CopyView(req->raw->head->Target,&job->head.Target);
     size_t header_bytes = 0;
@@ -116,10 +132,7 @@ static int Http_DeferRoute(PluginInstance* plugin, XS_RequestObject req,
             PluginAsync_CopyView(req->param_value[i],&job->req.param_value[i]);
     }
     if (!ok) { PluginAsync_Free(job); return -1; }
-    G_PluginThreads[slot] = xrtThreadCreate(PluginAsync_Run,job,0);
-    if (!G_PluginThreads[slot]) { PluginAsync_Free(job); return -1; }
-    if (plugin) plugin->activeIo++; /* PluginAsync_Run first acquires our request lock. */
-    req->deferred = true; return 0;
+    return PluginAsync_Start(job, req, slot);
 }
 static int XAdmin_DeferRoute(XAdminPluginHandle handle, XS_RequestObject req,
     xvalue* session, XAdminAsyncRouteProc proc)

@@ -137,6 +137,31 @@ def main():
         print('PASS live reads during compilation, conflicting operations, pinned reader and retry')
         print(f'PASS two models, {rows} rows each, 8 clients, mixed operations p50 {elapsed[54]:.1f} ms p95 {elapsed[102]:.1f} ms')
 
+    # Force the accept loop and all HTTP callbacks onto one network worker.
+    config = site / 'xs.json'
+    settings = json.loads(config.read_bytes())
+    settings['engine'] = {'workers': 1}
+    config.write_text(json.dumps(settings), encoding='utf8')
+    jobs = site / 'src/net/plugin_async.c'
+    jobs.write_text(jobs.read_text('utf8').replace('#define PLUGIN_ASYNC_MAX 16', '#define PLUGIN_ASYNC_MAX 1'), 'utf8')
+    with server(site, port), ThreadPoolExecutor(max_workers=1) as pool:
+        _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
+        cookie = headers['Set-Cookie'].split(';')[0]
+        for action, name, other in [('enable', 'qa.guarded', xid), ('reload', xid, 'qa.guarded')]:
+            compiling.unlink(missing_ok=True)
+            compiler.touch()
+            pending = pool.submit(call, '/admin/plugin/' + action, {'name': name})
+            try:
+                wait_for(compiling)
+                exercise(11)
+                blocked = call('/admin/plugin/reload', {'name': other}, ok=False)
+                assert '暂时无法编译' in blocked['message'] and not pending.done(), blocked
+            finally:
+                compiler.unlink()
+            pending.result(timeout=15)
+            large(6)
+        print('PASS single-worker reads, bounded compile queue and retry')
+
 
 if __name__ == '__main__':
     main()

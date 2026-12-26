@@ -126,13 +126,42 @@ static PluginInstance* PluginRoute_Target(XS_RequestObject req, XS_ResponseObjec
 	return NULL;
 }
 
+static void PluginRoute_Enable(PluginInstance* inst, XS_ResponseObject objResp)
+{
+	bool ok = PluginHost_SetEnabled(inst, true, true);
+	PluginRoute_SendResult(objResp, ok, ok ? "插件已启用" : "插件启用失败（详见服务端日志）");
+}
+
+static void PluginRoute_Reload(PluginInstance* inst, XS_ResponseObject objResp)
+{
+	bool ok = Plugin_WaitPeriodicForReload(inst) && PluginHost_Reload(inst, true);
+	PluginRoute_SendResult(objResp, ok, ok ? "插件已重载" :
+		inst->activeIo ? "插件仍有请求执行中，请稍后重试" : "插件重载失败（详见服务端日志）");
+}
+
+/* XS 的网络线程也负责接收连接。只把需要编译的内容操作交给有界工作线程。 */
+static void PluginRoute_Compile(XS_RequestObject req, XS_ResponseObject resp, PluginCompileProc run)
+{
+	PluginInstance* inst = PluginRoute_Target(req, resp);
+	if (!inst) return;
+	if (!PluginContent_IsManaged(inst->manifest) || (run == PluginRoute_Enable && inst->started)) {
+		run(inst, resp);
+		return;
+	}
+	int slot = PluginAsync_Slot();
+	PluginAsyncJob* job = slot < 0 ? NULL : xrtCalloc(1, sizeof(*job));
+	if (job) {
+		job->plugin = inst;
+		job->compile = run;
+		if (!PluginAsync_Start(job, req, slot)) return;
+	}
+	PluginRoute_SendResult(resp, false, "暂时无法编译插件，请稍后重试");
+}
+
 void Request_Plugin_Enable(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer; (void)objHost; (void)objSession;
-	PluginInstance* inst = PluginRoute_Target(objReq, objResp);
-	if (!inst) return;
-	bool ok = PluginHost_SetEnabled(inst, true, true);
-	PluginRoute_SendResult(objResp, ok, ok ? "插件已启用" : "插件启用失败（详见服务端日志）");
+	PluginRoute_Compile(objReq, objResp, PluginRoute_Enable);
 }
 
 void Request_Plugin_Disable(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -148,11 +177,7 @@ void Request_Plugin_Disable(XS_ServerObject objServer, XS_HostObject objHost, XS
 void Request_Plugin_Reload(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer; (void)objHost; (void)objSession;
-	PluginInstance* inst = PluginRoute_Target(objReq, objResp);
-	if (!inst) return;
-	bool ok = Plugin_WaitPeriodicForReload(inst) && PluginHost_Reload(inst, true);
-	PluginRoute_SendResult(objResp, ok, ok ? "插件已重载" :
-		inst->activeIo ? "插件仍有请求执行中，请稍后重试" : "插件重载失败（详见服务端日志）");
+	PluginRoute_Compile(objReq, objResp, PluginRoute_Reload);
 }
 
 void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
