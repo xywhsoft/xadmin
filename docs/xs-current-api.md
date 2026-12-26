@@ -16,6 +16,21 @@ HTTP、TLS、异步回复和 SMTP 在一项操作内共享单调截止预算，�
 
 插件 SDK 公开同一个时间头。原生和兼容引擎共享 `content_item`，用 `xrtNow()` 写入基础时间列。升级后的插件在启动事务内把旧 Unix 微秒记录除以 1000 并加上 XRT 的 Unix 纪元偏移。v1 的本地日历秒按旧纪元及部署时区还原为 XRT 毫秒。能力包自有表按各自的时间契约读写。
 
+## 随包插件适配
+
+`comment-system` 和 `firewall` 已迁移到 ABI v4 的请求接口和 XRT 的 `xvalue*`。管理页面已自动处理 CSRF 令牌。自行调用管理接口的客户端需要先在同一管理员会话下读取下表中的字段，再把值作为 `X-CSRF-Token` 请求头随同源 POST 发出。
+
+| 插件 | 获取令牌的 GET 请求 | JSON 字段 | 需要令牌的操作 |
+| --- | --- | --- | --- |
+| 评论 | `/admin/api/plugin/comment-system/meta` | `data.csrf_token` | `approve`、`delete` |
+| Linux 防火墙 | `/admin/api/plugin/firewall/list` | `csrf_token` | `add`、`delete`、`toggle`、`save` |
+
+评论插件首次启动时在私库事务内补齐旧表的内容关联列，替换四个旧列表索引并将 `user_version` 设为 1。已有评论和 Unix 微秒时间保留。默认开启全局审核，客户端的 `auto-publish` 无法取消全局审核。关闭全局审核后，挂载选项 `require-review` 仍可要求审核。旧的 `plugin/content-system` 仅供历史参考，现用内容生成器在宿主内。
+
+防火墙插件在 Windows 上保留平台提示。Linux 上需能执行 `iptables-save`、`iptables-restore` 并能原子写入 `/etc/iptables/rules.v4`。若要避免启动时自动应用规则，可将 `autoApplyOnStart` 设为 `false`。列表的 `liveStatsAvailable` 为 `false` 表示实时统计不可用。发布回归在临时站点使用替身进程和临时规则文件，不操作宿主机防火墙。
+
+## 隔离回归
+
 使用待发布的完整 xs 程序执行隔离回归。主线恢复测试在临时站点缩短会话清理周期，验证安装后和重启后都能连续清理过期记录。
 
 ```sh
