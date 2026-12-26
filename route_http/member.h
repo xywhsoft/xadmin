@@ -740,7 +740,7 @@ void Request_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 			sqlite3_bind_int64(stmt_mauth_mov, 2, id);
 			sqlite3_bind_int64(stmt_mauth_del, 1, now);
 			sqlite3_bind_int64(stmt_mauth_del, 2, id);
-			bool written = DB_MoveAndDelete(stmt_mauth_mov, stmt_mauth_del);
+			bool written = Auth_DeleteGrant(stmt_mauth_mov, stmt_mauth_del);
 			if (ReplyIfWriteFailed(objResp, written)) return;
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分组删除成功！\"}", 0);
 			ReloadCache_MemberAuth(); ReloadCache_MemberAuthGroup(); MemberAuth_ReloadCache();

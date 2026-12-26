@@ -283,15 +283,33 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
             _, listing = call('GET', path + '?search=write_parent_' + parent)
             assert listing['count'] == 1 and listing['data'][0]['authCount'] == 1, listing
         else:
-            child_id = execute('INSERT INTO uris(authID,uri,desc,isBackend,needAuth,needLog,keepActive,sort,createTime,updateTime) '
-                               'VALUES(?,?,?,?,1,0,0,0,0,0)',
-                               (parent_id, '/__write/' + parent, '', int(parent == 'auth')))
+            backend = int(parent == 'auth')
+            uri = '/admin/view/tool/reload' if backend else '/api/v1/notify/list'
+            child_id = query('SELECT id FROM uris WHERE uri=?', (uri,))[0][0]
+            call('PUT', '/admin/auth/uris', dict(id=child_id, authID=parent_id, desc='test', needAuth=1,
+                                                 isBackend=backend, isPersistent=1))
+            other = execute('INSERT INTO uris(authID,uri,isBackend,isPersistent) VALUES(?,?,?,1)',
+                            (parent_id, '/__write/other_' + parent, 1 - backend))
+
+            def live_grant():
+                _, routes = call('GET', '/admin/trace/route')
+                return next(row['authId'] for row in routes['data'] if row['uri'] == uri)
+
+            assert live_grant() == parent_id
+            with fail('uris', ignore=True):
+                call('DELETE', path + '?id=' + str(parent_id), success=False)
+            assert live_grant() == parent_id
         for failing_table in (child, parent):
             before_parent, before_child = snapshot(parent), snapshot(child)
             with fail(failing_table):
                 call('DELETE', path + '?id=' + str(parent_id), success=False)
             assert snapshot(parent) == before_parent and snapshot(child) == before_child, (parent, 'partial write')
+            if not child_path:
+                assert live_grant() == parent_id
         call('DELETE', path + '?id=' + str(parent_id))
+        if not child_path:
+            assert live_grant() == 1
+            assert query('SELECT authID FROM uris WHERE id=?', (other,)) == [(parent_id,)]
         assert query(f'SELECT "{field}" FROM "{child}" WHERE id=?', (child_id,)) == [(1,)]
         if child_path:
             editor = 'auth/role' if child == 'auth' else 'member/group'

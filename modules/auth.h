@@ -69,7 +69,7 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_put] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE auth SET isDelete = 1 WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_auth_del, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "UPDATE auth SET isDelete = 1 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM uris WHERE authID = ?1 AND isBackend = 1);", -1, SQL_PREPARE_DEFAULT, &stmt_auth_del, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_del] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -79,7 +79,7 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE uris SET authID = 1 WHERE authID = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_auth_mov, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "UPDATE uris SET authID = 1 WHERE authID = ? AND isBackend = 1 RETURNING uri, isPersistent;", -1, SQL_PREPARE_DEFAULT, &stmt_auth_mov, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_mov] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -371,6 +371,35 @@ static void Auth_ReloadSubjects(sqlite3_stmt* stmt, xvalue** list, xmap** index)
 static void Auth_ReloadCache(void)
 {
 	Auth_ReloadSubjects(stmt_cache_role, &G_CACHE_Role, &G_CACHE_RoleGrants);
+}
+
+/* 仅在两条写入一起提交后更新路由。请求锁保证此期间静态和动态路由地址稳定。 */
+static bool Auth_DeleteGrant(sqlite3_stmt* move, sqlite3_stmt* remove)
+{
+	xarray routes = {0};
+	bool ok = xrtArrayInit(&routes, sizeof(RouteInfo*)) && DB_BeginWrite();
+	if (ok) {
+		int rc;
+		while ((rc = sqlite3_step(move)) == SQLITE_ROW) {
+			if (sqlite3_column_type(move, 0) == SQLITE_NULL) continue;
+			const char* path = (const char*)sqlite3_column_text(move, 0);
+			if (!path) break;
+			RouteInfo* route = RouteHTTP_Registered(path);
+			/* 自动占位记录不能覆盖插件声明的具名权限，与启动同步规则一致。 */
+			if (route && (!route->bPluginNamedAuth || sqlite3_column_int(move, 1)) &&
+				!xrtArrayPush(&routes, &route)) break;
+		}
+		DB_ResetStatement(move);
+		ok = DB_EndWrite(rc == SQLITE_DONE && DB_Write(remove, true));
+	}
+	if (ok) {
+		for (size_t i = 0; i < routes.Count; i++) ((RouteInfo**)routes.Data)[i]->AuthID = 1;
+	} else {
+		DB_ResetStatement(move);
+		DB_ResetStatement(remove);
+	}
+	xrtArrayUnit(&routes);
+	return ok;
 }
 
 /* 自动收录需要鉴权的路由，写入失败时停止遍历。 */

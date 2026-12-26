@@ -1058,7 +1058,7 @@ void Request_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 			// 有关联的URI权限，将他们移入未分组
 			sqlite3_bind_int64(stmt_auth_mov, 1, id);
 			sqlite3_bind_int64(stmt_auth_del, 1, id);
-			bool written = DB_MoveAndDelete(stmt_auth_mov, stmt_auth_del);
+			bool written = Auth_DeleteGrant(stmt_auth_mov, stmt_auth_del);
 			if (ReplyIfWriteFailed(objResp, written)) return;
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限组删除成功！\"}", 0);
 			

@@ -151,12 +151,13 @@ void Member_Init()
 	
 	// memberAuth 表 - 删除前台权限分组记录（软删除）
 	sqlite3_prepare_v3(db,
-		"UPDATE memberAuth SET isDelete = 1, updateTime = ? WHERE id = ?",
+		"UPDATE memberAuth SET isDelete = 1, updateTime = ? WHERE id = ?2 "
+		"AND NOT EXISTS (SELECT 1 FROM uris WHERE authID = ?2 AND isBackend = 0)",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_del, NULL);
 	
 	// memberAuth 表 - 移动权限分组下的 URI 权限到默认分组（仅前台 URI）
 	sqlite3_prepare_v3(db,
-		"UPDATE uris SET authID = 1, updateTime = ? WHERE authID = ? AND isBackend = 0",
+		"UPDATE uris SET authID = 1, updateTime = ? WHERE authID = ? AND isBackend = 0 RETURNING uri, isPersistent",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_mov, NULL);
 	
 	// memberBalanceLog 表 - 分页获取余额变动日志
