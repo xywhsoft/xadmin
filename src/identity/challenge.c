@@ -9,12 +9,24 @@ typedef struct XAChallenge {
 static int XA_Rate(const char* category,const char* value,int limit,int window)
 {
     char key[65];char* input=xrtFormat("%s:%s",category,value);bool hashed=input&&XA_Hash(input,key);xrtFree(input);
-    if(!hashed)return 500;sqlite3_stmt* s=XA_SQL("DELETE FROM identity_rate WHERE expires_at<=?");
-    if(s)sqlite3_bind_int64(s,1,XA_Now());if(!XA_Done(s,false))return 500;
-    s=XA_SQL("SELECT count FROM identity_rate WHERE key=?");XA_BindText(s,1,key);int rc=s?sqlite3_step(s):SQLITE_ERROR;
-    int count=rc==SQLITE_ROW?sqlite3_column_int(s,0):0;sqlite3_finalize(s);
-    if(rc==SQLITE_ROW){if(count>=limit)return 429;s=XA_SQL("UPDATE identity_rate SET count=count+1 WHERE key=?");XA_BindText(s,1,key);return XA_Done(s,true)?0:500;}
-    if(rc!=SQLITE_DONE)return 500;
+    if(!hashed)return 500;
+    sqlite3_stmt* s=XA_SQL("SELECT count,expires_at FROM identity_rate WHERE key=?");
+    XA_BindText(s,1,key);
+    int rc=s?sqlite3_step(s):SQLITE_ERROR;
+    int64 now=XA_Now();
+    bool active=rc==SQLITE_ROW && sqlite3_column_int64(s,1)>now;
+    int count=active?sqlite3_column_int(s,0):0;
+    sqlite3_finalize(s);
+    if(active){
+        if(count>=limit)return 429;
+        s=XA_SQL("UPDATE identity_rate SET count=count+1 WHERE key=? AND count<?");
+        XA_BindText(s,1,key);if(s)sqlite3_bind_int(s,2,limit);
+        return XA_Done(s,true)?0:500;
+    }
+    if(rc!=SQLITE_ROW && rc!=SQLITE_DONE)return 500;
+    /* Reclaim expired rows only when opening a window. An exhausted live window is read-only. */
+    s=XA_SQL("DELETE FROM identity_rate WHERE expires_at<=?");
+    if(s)sqlite3_bind_int64(s,1,now);if(!XA_Done(s,false))return 500;
     s=XA_SQL("SELECT count(*) FROM identity_rate");int rows=s&&sqlite3_step(s)==SQLITE_ROW?sqlite3_column_int(s,0):-1;sqlite3_finalize(s);
     if(rows<0)return 500;if(rows>=10000)return 429;
     s=XA_SQL("INSERT INTO identity_rate VALUES(?,?,1)");XA_BindText(s,1,key);if(s)sqlite3_bind_int64(s,2,XA_Now()+window);return XA_Done(s,true)?0:500;

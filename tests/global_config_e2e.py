@@ -161,12 +161,22 @@ def run(args):
         assert status == 200 and json.loads(raw)['data']['expires_in'] == 37
         challenge('policy@example.com', 429)
         # The IP limit counts attempts, including an attempt rejected by target throttling.
-        challenge('other@example.com', 429)
+        with closing(sqlite3.connect(database)) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            challenge('other@example.com', 429)
         values['verification_ip_limit_per_hour'] = 10; save(values)
         # Advance only the target bucket, independent of disk latency during delivery.
         sql('UPDATE identity_rate SET expires_at=0 WHERE expires_at=?', (target_expiry,))
         challenge('policy@example.com')
         assert sql('SELECT count FROM identity_rate WHERE expires_at=?', (ip_expiry,)) == [(3,)]
+        # A new target needs capacity, and must be able to use a slot that just expired.
+        sql("""WITH RECURSIVE slots(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM slots WHERE n<9998)
+               INSERT INTO identity_rate SELECT 'fixture-'||n,?,1 FROM slots""", (ip_expiry,))
+        challenge('capacity@example.com', 429)
+        sql("UPDATE identity_rate SET expires_at=0 WHERE key='fixture-1'")
+        challenge('capacity@example.com')
+        assert sql('SELECT count(*) FROM identity_rate') == [(10000,)]
+        sql("DELETE FROM identity_rate WHERE key LIKE 'fixture-%'")
         print('PASS OTP expiry in storage, delivery and API; target interval and IP hourly limit')
 
         task_id = sql('SELECT id FROM sched_task WHERE systemKey=?', (KEY,))[0][0]
