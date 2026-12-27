@@ -140,15 +140,21 @@ def run(args):
         result, cookie = login(); assert result['result'], result.get('message')
         print('PASS immediate account session cap, new-login eviction and configurable failure cooldown')
 
-        values.update(verification_code_ttl_seconds=37, verification_send_interval_seconds=2, verification_ip_limit_per_hour=2)
+        interval = 121
+        values.update(verification_code_ttl_seconds=37, verification_send_interval_seconds=interval, verification_ip_limit_per_hour=2)
         save(values)
         def challenge(target_, expected=202):
             status, _, raw = request(args.port, 'POST', '/api/v1/auth/challenges', {'purpose':'login','channel':'email','target':target_})
             result = json.loads(raw)
             assert status == expected, (status, result.get('message'))
             return result.get('data')
+        before = int(time.time())
         challenge_data = challenge('policy@example.com')
+        after = int(time.time())
         assert challenge_data['expires_in'] == 37
+        target_expiry, ip_expiry = sql('SELECT min(expires_at),max(expires_at) FROM identity_rate')[0]
+        assert before + interval <= target_expiry <= after + interval
+        assert before + 3600 <= ip_expiry <= after + 3600
         stored = sql('SELECT expires_at-created_at FROM identity_challenge WHERE id=?', (challenge_data['challenge_id'],))
         assert stored == [(37,)]
         status, _, raw = request(args.port, 'GET', '/__test/identity/delivery/' + challenge_data['challenge_id'])
@@ -157,8 +163,10 @@ def run(args):
         # The IP limit counts attempts, including an attempt rejected by target throttling.
         challenge('other@example.com', 429)
         values['verification_ip_limit_per_hour'] = 10; save(values)
-        time.sleep(2.1)
+        # Advance only the target bucket, independent of disk latency during delivery.
+        sql('UPDATE identity_rate SET expires_at=0 WHERE expires_at=?', (target_expiry,))
         challenge('policy@example.com')
+        assert sql('SELECT count FROM identity_rate WHERE expires_at=?', (ip_expiry,)) == [(3,)]
         print('PASS OTP expiry in storage, delivery and API; target interval and IP hourly limit')
 
         task_id = sql('SELECT id FROM sched_task WHERE systemKey=?', (KEY,))[0][0]

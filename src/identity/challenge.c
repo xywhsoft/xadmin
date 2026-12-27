@@ -60,7 +60,8 @@ static void XA_ChallengeStart(XAdminRequest* req,xvalue* body,xvalue* session,bo
     bool ok=XA_Random(c.id);s=XA_SQL("SELECT id FROM identity_key WHERE active=1");
     ok=ok&&s&&sqlite3_step(s)==SQLITE_ROW&&XA_CopyColumn(s,0,c.kid,sizeof(c.kid));sqlite3_finalize(s);
     int ttl=Global_Int("verification_code_ttl_seconds");
-    c.expires=XA_Now()+ttl;
+    int64 issued=XA_Now();
+    c.expires=issued+ttl;
     XAIdentityMessage message={c.id,channel,c.target,purpose,code,ttl,req->raw->server->Engine};
     if(!ok||!XA_ChallengeMac(&c,code,mac)){xrtSecureZero(code,sizeof(code));XA_Reply(req,500,"verification unavailable",NULL,NULL);return;}
     if(!XA_DeliveryPrepare(&message,&job)){xrtSecureZero(code,sizeof(code));xrtSecureZero(&job,sizeof(job));XA_Reply(req,503,"verification delivery is not configured",NULL,NULL);return;}
@@ -70,7 +71,7 @@ static void XA_ChallengeStart(XAdminRequest* req,xvalue* body,xvalue* session,bo
     s=XA_SQL("INSERT INTO identity_challenge(id,purpose,channel,target,member_id,session_id,key_id,code_hash,created_at,expires_at)VALUES(?,?,?,?,?,?,?,?,?,?)");
     XA_BindText(s,1,c.id);XA_BindText(s,2,purpose);XA_BindText(s,3,channel);XA_BindText(s,4,c.target);
     if(s)sqlite3_bind_int64(s,5,c.member);XA_BindText(s,6,c.sid);XA_BindText(s,7,c.kid);XA_BindText(s,8,mac);
-    if(s){sqlite3_bind_int64(s,9,XA_Now());sqlite3_bind_int64(s,10,c.expires);}ok=XA_Done(s,true);
+    if(s){sqlite3_bind_int64(s,9,issued);sqlite3_bind_int64(s,10,c.expires);}ok=XA_Done(s,true);
     if(!ok){xrtSecureZero(code,sizeof(code));xrtSecureZero(&job,sizeof(job));XA_Reply(req,500,"verification unavailable",NULL,NULL);return;}
     xrtMutexUnlock(G_RequestLock);XAIdentityDeliveryResult delivered=XA_Deliver(&job);xrtMutexLock(G_RequestLock);
     xrtSecureZero(code,sizeof(code));xrtSecureZero(&job,sizeof(job));
