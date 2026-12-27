@@ -75,98 +75,48 @@ static void OptionFile_AttachMenuInfo(xvalue* arrData)
 	sqlite3_finalize(stmt);
 }
 
-static int64 OptionFile_FindMenuParent(void)
-{
-	int64 iParent = 0;
-	sqlite3_stmt* stmt = NULL;
-	int iRet;
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT parent FROM menu WHERE href = '/admin/view/option?file=global.json' AND isDelete = 0 ORDER BY id ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet == SQLITE_OK ) {
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iParent = sqlite3_column_int64(stmt, 0);
-		}
-		sqlite3_finalize(stmt);
-	}
-
-	if ( iParent > 0 ) {
-		return iParent;
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id FROM menu WHERE title = '设置' AND type = 0 AND isDelete = 0 ORDER BY sort ASC, id ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet == SQLITE_OK ) {
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iParent = sqlite3_column_int64(stmt, 0);
-		}
-		sqlite3_finalize(stmt);
-	}
-
-	return iParent;
-}
-
-/* 新配置页排在 global.json 与下一个固定条目之间，占满则排到末尾。 */
-static int OptionFile_FindMenuSort(int64 iParent)
+/* 新配置页接在同组的配置链接后面。与下一个固定菜单不足一个步长时追加到末尾。 */
+static bool OptionFile_MenuPosition(MenuFields* item)
 {
 	sqlite3_stmt* stmt = NULL;
-	int iRet;
-	int iGlobalSort = 600300;
-	int iBarrierSort = 0;
-	int iMaxCustomSort = 0;
-	int iMaxSort = 0;
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT sort FROM menu WHERE href = '/admin/view/option?file=global.json' AND isDelete = 0 ORDER BY id ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet == SQLITE_OK ) {
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iGlobalSort = sqlite3_column_int(stmt, 0);
-		}
+	if (sqlite3_prepare_v2(G_DB, "SELECT parent,sort FROM menu WHERE href='/admin/view/option?file=global.json' "
+		"AND isDelete=0 ORDER BY id LIMIT 1", -1, &stmt, NULL) != SQLITE_OK) return false;
+	int rc = sqlite3_step(stmt);
+	item->parent = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
+	int64 after = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 1) : 600300;
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
+	if (item->parent <= 0) {
+		if (sqlite3_prepare_v2(G_DB, "SELECT id FROM menu WHERE title='设置' AND type=0 AND isDelete=0 ORDER BY sort,id LIMIT 1",
+			-1, &stmt, NULL) != SQLITE_OK) return false;
+		rc = sqlite3_step(stmt);
+		item->parent = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
+		sqlite3_finalize(stmt);
+		if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
+	}
+	const char* bounds = "SELECT min(sort),max(sort),min(sort) FILTER (WHERE href IS NULL OR href NOT LIKE '/admin/view/option?file=%.json') "
+		"FROM menu WHERE parent=? AND isDelete=0 AND sort>?";
+	if (sqlite3_prepare_v2(G_DB, bounds, -1, &stmt, NULL) != SQLITE_OK) return false;
+	bool ok = sqlite3_bind_int64(stmt, 1, item->parent) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, after) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW;
+	if (!ok) { sqlite3_finalize(stmt); return false; }
+	int64 first = sqlite3_column_int64(stmt, 0);
+	int64 tail = sqlite3_column_type(stmt, 1) == SQLITE_NULL ? after : sqlite3_column_int64(stmt, 1);
+	bool fixed = sqlite3_column_type(stmt, 2) != SQLITE_NULL;
+	int64 stop = sqlite3_column_int64(stmt, 2);
+	sqlite3_finalize(stmt);
+	if (fixed && first < stop) {
+		if (sqlite3_prepare_v2(G_DB, "SELECT max(sort) FROM menu WHERE parent=? AND isDelete=0 AND sort>? AND sort<?",
+			-1, &stmt, NULL) != SQLITE_OK) return false;
+		ok = sqlite3_bind_int64(stmt, 1, item->parent) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, after) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 3, stop) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW;
+		if (ok) after = sqlite3_column_int64(stmt, 0);
 		sqlite3_finalize(stmt);
 	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT sort FROM menu WHERE parent = ? AND isDelete = 0 AND sort > ? ORDER BY sort ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, iParent);
-		sqlite3_bind_int(stmt, 2, iGlobalSort);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iBarrierSort = sqlite3_column_int(stmt, 0);
-		}
-		sqlite3_finalize(stmt);
-	}
-	if ( iBarrierSort <= iGlobalSort ) {
-		iBarrierSort = iGlobalSort + 100;
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT MAX(sort) FROM menu WHERE parent = ? AND isDelete = 0 AND sort > ? AND sort < ?;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, iParent);
-		sqlite3_bind_int(stmt, 2, iGlobalSort);
-		sqlite3_bind_int(stmt, 3, iBarrierSort);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iMaxCustomSort = sqlite3_column_int(stmt, 0);
-		}
-		sqlite3_finalize(stmt);
-	}
-	if ( iMaxCustomSort > iGlobalSort ) {
-		int iNextSort = iMaxCustomSort + 10;
-		if ( iNextSort < iBarrierSort ) {
-			return iNextSort;
-		}
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT MAX(sort) FROM menu WHERE parent = ? AND isDelete = 0 AND sort >= ?;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, iParent);
-		sqlite3_bind_int(stmt, 2, iGlobalSort);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iMaxSort = sqlite3_column_int(stmt, 0);
-		}
-		sqlite3_finalize(stmt);
-	}
-
-	if ( iMaxSort < iGlobalSort ) {
-		return iGlobalSort + 10;
-	}
-
-	return iMaxSort + 10;
+	if (!fixed || after > INT_MAX-10 || after+10 >= stop) after = tail;
+	if (!ok || after > INT_MAX-10 || after < INT_MIN) return false;
+	item->sort = (int)after + 10;
+	return true;
 }
 
 static bool OptionFile_AddMenu(str name, str* error)
@@ -184,12 +134,11 @@ static bool OptionFile_AddMenu(str name, str* error)
 	int linked = Option_MenuLinked(href);
 	bool ok = false;
 	if (linked == 0) {
-		int64 parent = OptionFile_FindMenuParent();
 		const char* title = ValueText(config, "title");
 		const char* desc = ValueText(config, "desc");
-		MenuFields item = {parent, title && *title ? title : name, "layui-icon layui-icon-set",
-			1, "_iframe", href, OptionFile_FindMenuSort(parent), 1, desc && *desc ? desc : "自定义配置页面"};
-		ok = Menu_Save(0, &item) != 0;
+		MenuFields item = {0, title && *title ? title : name, "layui-icon layui-icon-set",
+			1, "_iframe", href, 0, 1, desc && *desc ? desc : "自定义配置页面"};
+		ok = OptionFile_MenuPosition(&item) && Menu_Save(0, &item) != 0;
 	}
 	xrtFree(href);
 	xrtValueRelease(config);

@@ -91,9 +91,31 @@ def install_recovery(legacy_empty=False):
     print('PASS installation retries, restart and session timer rearming' + (' with an old empty database' if legacy_empty else ''))
 
 
+def check_option_order(port, db, cookie):
+    def add_option(expected):
+        db.commit()
+        status, _, body = request(port, 'POST', '/admin/option/file/menu', {'file': 'example.json'}, cookie)
+        assert status == 200 and json.loads(body)['result'], body
+        assert db.execute("SELECT parent,sort FROM menu WHERE href='/admin/view/option?file=example.json' "
+                          "AND isDelete=0").fetchall() == [(parent, expected)]
+        db.execute("UPDATE menu SET isDelete=1 WHERE href='/admin/view/option?file=example.json'")
+
+    parent, start = db.execute("SELECT parent,sort FROM menu WHERE href='/admin/view/option?file=global.json'").fetchone()
+    add_option(start+10)
+    db.execute("INSERT INTO menu(parent,sort,href) VALUES (?,?,'/admin/view/option?file=custom.json')", (parent, start+10))
+    add_option(start+20)
+    db.execute("INSERT INTO menu(parent,sort,href) VALUES (?,?,'/fixed')", (parent, start+15))
+    tail = db.execute('SELECT max(sort) FROM menu WHERE parent=? AND isDelete=0', (parent,)).fetchone()[0]
+    add_option(tail+10)
+    db.execute("UPDATE menu SET isDelete=1 WHERE href='/admin/view/option?file=global.json'")
+    add_option(tail+10)
+    print('PASS option links fit between fixed menu items, append on overflow and fall back to Settings')
+
+
 def check_menu_tree(port, db):
     _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
     cookie = headers['Set-Cookie'].split(';')[0]
+    check_option_order(port, db, cookie)
     root = 2**32 + 12345
     with db:
         db.execute('UPDATE menu SET visible=0')
