@@ -42,13 +42,8 @@ static bool XA_Done(sqlite3_stmt* s, bool require_row)
     bool ok=s&&sqlite3_step(s)==SQLITE_DONE&&(!require_row||sqlite3_changes(G_DB)>0);
     sqlite3_finalize(s);return ok;
 }
-static bool XA_Begin(void) { return sqlite3_exec(G_DB,"SAVEPOINT xa_identity",NULL,NULL,NULL)==SQLITE_OK; }
-static bool XA_End(bool ok)
-{
-    if(ok&&sqlite3_exec(G_DB,"RELEASE xa_identity",NULL,NULL,NULL)==SQLITE_OK)return true;
-    sqlite3_exec(G_DB,"ROLLBACK TO xa_identity",NULL,NULL,NULL);
-    sqlite3_exec(G_DB,"RELEASE xa_identity",NULL,NULL,NULL);return false;
-}
+static bool XA_Begin(void) { return DB_BeginWrite(); }
+static bool XA_End(bool ok) { return DB_EndWrite(ok); }
 static void XA_BindText(sqlite3_stmt* s,int index,const char* text)
 {
     if(s)sqlite3_bind_text(s,index,text,-1,SQLITE_TRANSIENT);

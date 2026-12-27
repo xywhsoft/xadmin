@@ -114,7 +114,18 @@ def run(args):
         # The same minute does not write the session again, and bad JWTs cannot renew it.
         call('GET','/api/v1/profile',headers={'Authorization':'Bearer '+active['access_token']})
         assert sql('SELECT expires_at,last_used FROM member_session WHERE sid=?',(active_sid,))[0]==(expiry,last_used)
-        active,_=call('POST','/api/v1/token/refresh',{'refresh_token':active['refresh_token']})
+        # A busy commit must neither consume the refresh credential nor keep the host write lock.
+        renewal={'refresh_token':active['refresh_token']}
+        with sqlite3.connect(db_path,timeout=.5) as reader:
+            reader.execute('BEGIN')
+            reader.execute('SELECT sid FROM member_session LIMIT 1').fetchone()
+            status,_,raw=request(args.port,'POST','/api/v1/token/refresh',renewal,timeout=30)
+            assert status==500 and json.loads(raw)['code']==500, status
+            reader.rollback()
+            reader.execute('BEGIN IMMEDIATE')
+            assert reader.execute('SELECT used_at FROM member_refresh WHERE sid=?',(active_sid,)).fetchall()==[(0,)]
+            reader.rollback()
+        active,_=call('POST','/api/v1/token/refresh',renewal)
         sql('UPDATE member_session SET expires_at=? WHERE sid=?',(now-1,active_sid))
         call('GET','/api/v1/profile',headers={'Authorization':'Bearer '+active['access_token']},status=401)
         call('POST','/api/v1/token/refresh',{'refresh_token':active['refresh_token']},status=401)
