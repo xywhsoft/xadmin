@@ -196,17 +196,25 @@ static bool DB_Write(sqlite3_stmt* stmt, bool require_row)
 	DB_ResetStatement(stmt);
 	return written;
 }
+/* G_DB 由请求锁串行化。只计入借用外部事务的保存点，包括插件自行 BEGIN 的情况。 */
+static unsigned DB_NestedWrites;
 static bool DB_BeginWrite(void)
 {
-	return sqlite3_exec(G_DB, "SAVEPOINT xadmin_write", NULL, NULL, NULL) == SQLITE_OK;
+	bool nested = !sqlite3_get_autocommit(G_DB);
+	if (sqlite3_exec(G_DB, "SAVEPOINT xadmin_write", NULL, NULL, NULL) != SQLITE_OK) return false;
+	DB_NestedWrites = nested ? DB_NestedWrites + 1 : 0;
+	return true;
 }
 static bool DB_EndWrite(bool written)
 {
+	bool nested = DB_NestedWrites != 0;
+	if (nested) --DB_NestedWrites;
 	if (written && sqlite3_exec(G_DB, "RELEASE xadmin_write", NULL, NULL, NULL) == SQLITE_OK) return true;
-	/* 外层 RELEASE 在读锁下可能再次失败。不能把未结束的写事务留给下一个请求。 */
-	if (sqlite3_exec(G_DB, "ROLLBACK TO xadmin_write; RELEASE xadmin_write", NULL, NULL, NULL) != SQLITE_OK &&
-		!sqlite3_get_autocommit(G_DB))
-		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	/* 外层直接回滚。此时 ROLLBACK TO 后再 RELEASE 会再次等待提交锁。 */
+	if (nested && sqlite3_exec(G_DB, "ROLLBACK TO xadmin_write; RELEASE xadmin_write", NULL, NULL, NULL) == SQLITE_OK)
+		return false;
+	if (!sqlite3_get_autocommit(G_DB)) sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	DB_NestedWrites = 0;
 	return false;
 }
 /* 两个语句在调用前完成绑定；迁移关联和删除主记录必须一起提交。 */

@@ -391,6 +391,8 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
     with sqlite3.connect(database, timeout=0.5) as reader:
         reader.execute('BEGIN')
         reader.execute('SELECT id FROM member LIMIT 1').fetchone()
+        status, _, waits = request(port, 'POST', '/__test/write-scope')
+        assert (status, waits) == (200, b'1'), (status, waits)
         status, _, body = request(port, 'POST', '/admin/member/user/balance', payload, cookie, timeout=60)
         assert status == 200 and not json.loads(body)['result'], body
         reader.rollback()

@@ -80,6 +80,26 @@ static void ProbeReplyFailure(XS_ServerObject s, XS_HostObject h, XS_RequestObje
 	(void)s; (void)h; (void)req; (void)session;
 	xsHttpReplyAuto(resp, 200, HTTP_CT_TEXT, NULL, 1);
 }
+/* Count busy waits independently of machine load. The fixture holds a read lock. */
+static int ProbeBusy(void* counter, int retry)
+{
+	(void)retry;
+	++*(int*)counter;
+	return 0;
+}
+static void ProbeWriteScope(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
+{
+	int waits = 0;
+	(void)s; (void)h; (void)req; (void)session;
+	sqlite3_busy_handler(G_DB, ProbeBusy, &waits);
+	bool ok = DB_BeginWrite() && sqlite3_exec(G_DB, "CREATE TABLE __scope_probe(id)", NULL, NULL, NULL) == SQLITE_OK &&
+		DB_BeginWrite() && sqlite3_exec(G_DB, "DROP TABLE __scope_probe", NULL, NULL, NULL) == SQLITE_OK &&
+		!DB_EndWrite(false) && sqlite3_exec(G_DB, "DROP TABLE __scope_probe", NULL, NULL, NULL) == SQLITE_OK &&
+		!DB_EndWrite(true) && sqlite3_get_autocommit(G_DB);
+	if (!sqlite3_get_autocommit(G_DB)) sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	sqlite3_busy_timeout(G_DB, 5000);
+	xsHttpReplyFormat(resp, ok ? 200 : 500, HTTP_CT_TEXT, "%d", waits);
+}
 static void Public(RouteInfo* route)
 {
 	if (route) { route->bAuth = false; route->bAdmin = false; }
@@ -105,5 +125,6 @@ void ServiceInit(XS_HostInfo* host)
 	Public(AddStaticRouteHTTP("/__test/params", XHTTP_METHOD_GET, ProbeParams, false));
 	Public(AddStaticRouteHTTP("/__test/echo", XHTTP_METHOD_POST, ProbeEcho, false));
 	Public(AddStaticRouteHTTP("/__test/reply-failure", XHTTP_METHOD_GET, ProbeReplyFailure, false));
+	Public(AddStaticRouteHTTP("/__test/write-scope", XHTTP_METHOD_POST, ProbeWriteScope, false));
 	G_Ready = RouteHTTP_Compile();
 }
