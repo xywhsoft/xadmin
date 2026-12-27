@@ -126,6 +126,13 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 assert page['data'][0]['authCount'] == 0
             elif table == 'memberAuth':
                 assert page['data'][0]['groupName'] == query('SELECT name FROM memberAuthGroup WHERE id=1')[0][0]
+            elif table == 'member':
+                execute("INSERT INTO member(username,isDelete) VALUES('hidden_legacy',NULL),('hidden_other',2)")
+                expected = query('SELECT id FROM member WHERE isDelete=0 ORDER BY id DESC')
+                _, listing = call('GET', path + '?limit=100')
+                assert listing['count'] == len(expected)
+                assert [row['id'] for row in listing['data']] == [row[0] for row in expected[:100]]
+                assert call('GET', path + '?search=hidden%25')[1]['count'] == 0
         update = {**payload, 'id': row_id, 'authLevel': 12, 'sort': 12, 'nickname': 'after_write'}
         before = snapshot(table)
         for ignore in (False, True):

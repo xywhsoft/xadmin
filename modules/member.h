@@ -19,7 +19,8 @@ void Member_Init()
 	sqlite3* db = G_DB;
 	if (sqlite3_exec(db,
 		"CREATE INDEX IF NOT EXISTS idx_member_group ON member(groupId,isDelete);"
-		"CREATE INDEX IF NOT EXISTS idx_member_balance_owner ON memberBalanceLog(memberId);",
+		"CREATE INDEX IF NOT EXISTS idx_member_balance_owner ON memberBalanceLog(memberId);"
+		"CREATE INDEX IF NOT EXISTS idx_member_removed ON member(isDelete) WHERE isDelete IS NOT 0;",
 		NULL, NULL, NULL) != SQLITE_OK)
 		printf("[member] list indexes: %s\n", sqlite3_errmsg(db));
 
@@ -35,7 +36,8 @@ void Member_Init()
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_all, NULL);
 	sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS MEMBER_LIST_FROM MEMBER_LIST_FILTER MEMBER_LIST_ORDER,
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_sel, NULL);
-	sqlite3_prepare_v3(db, "SELECT COUNT(*) " MEMBER_LIST_FROM,
+	/* 总数用 SQLite 的整表计数，只遍历不可见记录的部分索引。IS NOT 0 也排除旧库的 NULL。 */
+	sqlite3_prepare_v3(db, "SELECT (SELECT COUNT(*) FROM member)-COUNT(*) FROM member WHERE isDelete IS NOT 0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_count_all, NULL);
 	sqlite3_prepare_v3(db, "SELECT COUNT(*) " MEMBER_LIST_FROM MEMBER_LIST_FILTER,
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_count_sel, NULL);
