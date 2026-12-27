@@ -387,6 +387,15 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
     before_member, before_logs = snapshot('member'), snapshot('memberBalanceLog')
     with fail('memberBalanceLog', 'INSERT'):
         call('POST', '/admin/member/user/balance', payload, success=False)
+    # An outer savepoint can fail to commit while another connection holds a reader.
+    with sqlite3.connect(database, timeout=0.5) as reader:
+        reader.execute('BEGIN')
+        reader.execute('SELECT id FROM member LIMIT 1').fetchone()
+        status, _, body = request(port, 'POST', '/admin/member/user/balance', payload, cookie, timeout=60)
+        assert status == 200 and not json.loads(body)['result'], body
+        reader.rollback()
+        reader.execute('BEGIN IMMEDIATE')
+        reader.rollback()
     assert snapshot('member') == before_member and snapshot('memberBalanceLog') == before_logs
     call('POST', '/admin/member/user/balance', payload)
     assert query('SELECT balance FROM member WHERE id=?', (member_id,)) == [(100,)]

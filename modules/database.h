@@ -203,8 +203,10 @@ static bool DB_BeginWrite(void)
 static bool DB_EndWrite(bool written)
 {
 	if (written && sqlite3_exec(G_DB, "RELEASE xadmin_write", NULL, NULL, NULL) == SQLITE_OK) return true;
-	sqlite3_exec(G_DB, "ROLLBACK TO xadmin_write", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "RELEASE xadmin_write", NULL, NULL, NULL);
+	/* 外层 RELEASE 在读锁下可能再次失败。不能把未结束的写事务留给下一个请求。 */
+	if (sqlite3_exec(G_DB, "ROLLBACK TO xadmin_write; RELEASE xadmin_write", NULL, NULL, NULL) != SQLITE_OK &&
+		!sqlite3_get_autocommit(G_DB))
+		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
 	return false;
 }
 /* 两个语句在调用前完成绑定；迁移关联和删除主记录必须一起提交。 */
