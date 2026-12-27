@@ -59,7 +59,12 @@ def run(args):
         assert password[0].startswith('pbkdf2-sha256$600000$') and password[1]==''
         assert sql('SELECT cookie_hash FROM member_session')[0][0]!=cookie.split('=',1)[1]
         assert sql('SELECT hash FROM member_refresh')[0][0]!=refresh
-        call('GET','/api/v1/profile',headers=bearer)
+        # Fresh sessions only need a read lock, even when another writer is active.
+        with sqlite3.connect(db_path) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            call('GET','/api/v1/profile',headers=bearer)
+            call('GET','/api/v1/profile',cookie=cookie)
+            writer.rollback()
         call('GET','/api/v1/profile',cookie=cookie,headers={'Authorization':'Bearer invalid'},status=401)
         assert request(args.port,'GET','/admin',extra_headers=bearer)[0]==302
         call('PUT','/api/v1/profile',{'nickname':'changed'},cookie,{'X-CSRF-Token':''},status=403)

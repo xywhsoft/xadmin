@@ -25,13 +25,18 @@ static int64 XA_SessionDeadline(int64 created, int64 now)
 static xvalue* XA_SessionRead(const char* sid,const char* cookie)
 {
     sqlite3_stmt* s;char hash[65];xvalue* session=NULL;XAAccount a;char session_id[65],csrf[65];int64 expiry,reauth,created,mfa_version,mfa_verified;
-    if(cookie){if(!XA_IsHex(cookie,64)||!XA_Hash(cookie,hash))return NULL;
-        s=XA_SQL("SELECT sid,member_id,csrf_hash,expires_at,reauth_until,created_at,mfa_version,mfa_verified_at,persistent_refresh FROM member_session WHERE cookie_hash=? AND revoked_at=0 AND expires_at>?");XA_BindText(s,1,hash);}
-    else {if(!XA_IsHex(sid,64))return NULL;
-        s=XA_SQL("SELECT sid,member_id,csrf_hash,expires_at,reauth_until,created_at,mfa_version,mfa_verified_at,persistent_refresh FROM member_session WHERE sid=? AND revoked_at=0 AND expires_at>?");XA_BindText(s,1,sid);}
+    int64 last_used;
+    if(cookie){if(!XA_IsHex(cookie,64)||!XA_Hash(cookie,hash))return NULL;}
+    else if(!XA_IsHex(sid,64))return NULL;
+#define XA_LIVE_SESSION "SELECT sid,member_id,csrf_hash,expires_at,reauth_until,created_at,mfa_version,mfa_verified_at," \
+    "persistent_refresh,last_used FROM member_session WHERE revoked_at=0 AND expires_at>?2 AND "
+    s=XA_SQL(cookie ? XA_LIVE_SESSION "cookie_hash=?1" : XA_LIVE_SESSION "sid=?1");
+#undef XA_LIVE_SESSION
+    XA_BindText(s,1,cookie?hash:sid);
     if(s)sqlite3_bind_int64(s,2,XA_Now());
     if(s&&sqlite3_step(s)==SQLITE_ROW&&XA_CopyColumn(s,0,session_id,sizeof(session_id))&&XA_CopyColumn(s,2,csrf,sizeof(csrf))){
         bool persistent=sqlite3_column_int(s,8)!=0;
+        last_used=sqlite3_column_int64(s,9);
         int64 owner=sqlite3_column_int64(s,1);expiry=sqlite3_column_int64(s,3);reauth=sqlite3_column_int64(s,4);created=sqlite3_column_int64(s,5);mfa_version=sqlite3_column_int64(s,6);mfa_verified=sqlite3_column_int64(s,7);
         sqlite3_finalize(s);s=NULL;
         int64 group_level=-1;
@@ -48,6 +53,10 @@ static xvalue* XA_SessionRead(const char* sid,const char* cookie)
     sqlite3_finalize(s);
     if(session){
         int64 now=XA_Now(), deadline=XA_SessionDeadline(created,now);
+        if(expiry<=now||deadline<=now){xrtValueRelease(session);return NULL;}
+        /* Even an UPDATE matching zero rows requests a SQLite write lock.
+         * Keep the same minute window and recheck the row on actual renewals. */
+        if(last_used>=now-60 && expiry>=deadline-60 && expiry<=deadline)return session;
         s=XA_SQL("UPDATE member_session SET last_used=?,expires_at=? WHERE sid=? AND revoked_at=0 AND expires_at>? AND (last_used<? OR expires_at<? OR expires_at>?)");
         if(s){sqlite3_bind_int64(s,1,now);sqlite3_bind_int64(s,2,deadline);sqlite3_bind_int64(s,4,now);
             sqlite3_bind_int64(s,5,now-60);sqlite3_bind_int64(s,6,deadline-60);sqlite3_bind_int64(s,7,deadline);}
