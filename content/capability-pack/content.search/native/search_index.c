@@ -137,14 +137,13 @@ static bool Search_Remove(int64 id, bool document)
 
 static bool Search_WriteGrams(sqlite3_stmt* source, int64 id)
 {
+	/* Search_AppendBody already includes the title and every searchable field,
+	 * including summary and keywords. A NULL public body shares the full text. */
+	const char* body = (const char*)sqlite3_column_text(source, 6);
+	const char* visible = (const char*)sqlite3_column_text(source, 9);
 	Search.grams.Count = 0;
-	bool ok = Search_CollectGrams((const char*)sqlite3_column_text(source, 3), true);
-	for (int i = 4; ok && i <= 6; i++) {
-		const char* main = (const char*)sqlite3_column_text(source, i);
-		const char* publicText = (const char*)sqlite3_column_text(source, i + 3);
-		ok = Search_CollectGrams(main, !publicText) && Search_CollectGrams(publicText, true);
-	}
-	if (!ok || !Search_Remove(id, false)) return false;
+	if (!body || !Search_CollectGrams(body, !visible) || !Search_CollectGrams(visible, true) ||
+		!Search_Remove(id, false)) return false;
 	uint32* entries = (uint32*)Search.grams.Data;
 	size_t count = Search.grams.Count;
 	if (count > 1) qsort(entries, count, sizeof(*entries), Search_CompareGrams);
