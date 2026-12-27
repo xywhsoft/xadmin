@@ -121,9 +121,9 @@ static int64 Sched_IntervalSeconds(int64 value, const char* unit)
 	return scale && value <= INT64_MAX / 1000000 / scale ? value * scale : 0;
 }
 
-static const char* Sched_GetWorkDir(const SchedTaskSnapshot* task)
+static const char* Sched_GetWorkDir(const SchedTaskSnapshot* task, const char* fallback)
 {
-	return task->sWorkDir && task->sWorkDir[0] ? task->sWorkDir : G_SchedPath;
+	return task->sWorkDir && task->sWorkDir[0] ? task->sWorkDir : fallback;
 }
 
 static int64 Sched_GetTimeoutMs(const SchedTaskSnapshot* task)
@@ -585,7 +585,7 @@ static bool Sched_RunShellTask(const SchedTaskSnapshot* task, int64 runId,
 #endif
 	xprocessconfig cfg;
 	ok = commandLine && xrtProcessShellConfigInit(&cfg, commandLine) &&
-		Sched_RunProcess(&cfg, Sched_GetWorkDir(task), Sched_GetTimeoutMs(task), result, outMessage);
+		Sched_RunProcess(&cfg, Sched_GetWorkDir(task, G_SchedPath), Sched_GetTimeoutMs(task), result, outMessage);
 	xrtFree(commandLine);
 	xrtFileDelete(scriptPath);
 	xrtFree(scriptPath);
@@ -636,11 +636,18 @@ static bool Sched_RunCTask(const SchedTaskSnapshot* task, int64 runId, const cha
 	str runner = Sched_TaskPath(task->id, runId, "_runner.c");
 	str param = Sched_TaskPath(task->id, runId, "_param.json");
 	str config = Sched_TaskPath(task->id, runId, "_runner.json");
+	const char* workDir = Sched_GetWorkDir(task, AppPath);
 	xvalue* data = ValueObject();
 	bool ok = false;
 	bool written = runner && param && config && data && ValueSetInt(data, "taskId", task->id) &&
 		ValueSetText(data, "taskName", task->sName) &&
 		ValueSetText(data, "triggerSource", triggerSource ? triggerSource : "scheduler") &&
+		ValueSetText(data, "scheduleType", task->sScheduleType) && ValueSetText(data, "execType", task->sExecType) &&
+		ValueSetText(data, "shellType", task->sShellType) && ValueSetText(data, "overlapPolicy", task->sOverlapPolicy) &&
+		ValueSetText(data, "workDir", workDir) && ValueSetText(data, "appPath", AppPath) &&
+		ValueSetText(data, "schedPath", G_SchedPath) && ValueSetText(data, "cachePath", G_SchedCachePath) &&
+		ValueSetText(data, "runnerFile", runner) && ValueSetText(data, "runnerConfigFile", config) &&
+		ValueSetText(data, "runnerParamFile", param) &&
 		ValueSetText(data, "customJson", task->sCustomText) &&
 		ValueSetInt(data, "startTime", XAdmin_UnixNowUs()) && ValueSetInt(data, "timeoutSec", task->timeoutSec) &&
 		JsonWriteFile(param, data, false);
@@ -658,7 +665,7 @@ static bool Sched_RunCTask(const SchedTaskSnapshot* task, int64 runId, const cha
 		cfg.Program = G_SchedXSPath;
 		cfg.Args = args;
 		cfg.ArgCount = 1;
-		ok = Sched_RunProcess(&cfg, AppPath, Sched_GetTimeoutMs(task), result, outMessage);
+		ok = Sched_RunProcess(&cfg, workDir, Sched_GetTimeoutMs(task), result, outMessage);
 	}
 	if (runner) xrtFileDelete(runner);
 	if (param) xrtFileDelete(param);

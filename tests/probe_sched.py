@@ -90,11 +90,23 @@ def main():
         cached = target / 'data/sched/cache/value_util.h'
         stale = b'#error obsolete cached SDK\n'
         cached.write_bytes(stale)
+        work = target / 'task workspace'
+        work.mkdir()
+        (work / 'sched-input').touch()
         s, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
             'name': 'probe-c', 'execType': 'c', 'scheduleType': 'once', 'customText': '{"value":42}',
+            'workDir': str(work), 'shellType': 'sh', 'overlapPolicy': 'skip',
             'onceAt': int(time.time() * 1000000) + 3600 * 1000000, 'timeoutSec': 10,
             'codeText': 'int TaskProc(TaskInfo* info) {\n'
                         '    if (ValueInt(info->custom_data, "value") != 42) return 1;\n'
+                        '    if (!info->schedule_type || strcmp(info->schedule_type,"once") ||\n'
+                        '        !info->exec_type || strcmp(info->exec_type,"c") ||\n'
+                        '        !info->shell_type || strcmp(info->shell_type,"sh") ||\n'
+                        '        !info->overlap_policy || strcmp(info->overlap_policy,"skip")) return 2;\n'
+                        '    if (!info->work_dir || !xrtDirExists(info->work_dir) || !xrtFileExists("sched-input")) return 3;\n'
+                        '    if (!xrtDirExists(info->app_path) || !xrtDirExists(info->sched_path) || !xrtDirExists(info->cache_path)) return 4;\n'
+                        '    if (!xrtFileExists(info->runner_file) || !xrtFileExists(info->runner_config_file) ||\n'
+                        '        !xrtFileExists(info->runner_param_file)) return 5;\n'
                         '    char block[4096]; memset(block, 65, sizeof(block));\n'
                         '    for (int i = 0; i < 32; ++i) {\n'
                         '        block[0]=65; fwrite(block, 1, sizeof(block), stdout);\n'
@@ -119,6 +131,7 @@ def main():
         copy_id = json.loads(b)['id']
         s, _, b = r(PORT, 'POST', '/admin/sched/task/example?kind=c', cookie=ck)
         assert json.loads(b)['result'], b
+        assert 'hello from C task' in run_task(json.loads(b)['id'])['stdout']
         _, _, b = r(PORT, 'POST', '/admin/sched/task/example?kind=shell', cookie=ck)
         example = json.loads(b)['id']
         assert 'sched example task ran' in run_task(example)['stdout']
