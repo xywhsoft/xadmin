@@ -14,14 +14,13 @@ static bool Content_ParseCursor(const char* cursor, bool byId, int64* key, int64
 }
 
 static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject req, xvalue* session,
-	enum ContentListScope scope, int* statusCode)
+	enum ContentListScope scope, bool html, int* statusCode)
 {
 	if (xsReqMethodID(req) != XHTTP_METHOD_GET && xsReqMethodID(req) != XHTTP_METHOD_HEAD) {
 		*statusCode = 405;
 		return Core_Result("method not allowed");
 	}
-	char search[160] = {0}, sortBy[100] = {0}, sortDir[16] = {0};
-	xsReqQueryValue(req, "q", search, sizeof(search));
+	char sortBy[100] = {0}, sortDir[16] = {0};
 	xsReqQueryValue(req, "sortBy", sortBy, sizeof(sortBy));
 	xsReqQueryValue(req, "sortDir", sortDir, sizeof(sortDir));
 	int64 pageSize = xrtAtomic32Load(&G_PageSize, XMEMORY_RELAXED);
@@ -73,6 +72,8 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 	}
 	sqlite3_stmt* rows = *rowSlot;
 	sqlite3_stmt* count = countSlot ? *countSlot : NULL;
+	char local[161];
+	char* search = Core_QueryText(req, "q", local, sizeof(local));
 	xvalue* items = ValueArray();
 	xvalue* result = NULL;
 	bool bound = true;
@@ -89,7 +90,7 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 #endif
 	/* Keep the count cursor on its result while the rows are selected, so both
 	 * statements see the same SQLite snapshot. */
-	bool ok = items && bound && (!count || (Content_BindList(count, status, draft, search, req, publicOnly, category) &&
+	bool ok = search && items && bound && (!count || (Content_BindList(count, status, draft, search, req, publicOnly, category) &&
 		sqlite3_step(count) == SQLITE_ROW));
 	int64 total = ok && count ? sqlite3_column_int64(count, 0) : 0;
 	int64 offset = cursorMode ? 0 : (page - 1) * limit;
@@ -121,6 +122,7 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 		result = Core_Result(NULL);
 		if (result) {
 			ok = (!count || ValueSetInt(result, "count", total)) &&
+				(!html || ValueSetText(result, "query", search)) &&
 				(cursorMode ? ValueSetText(result, "nextCursor", next) && ValueSetBool(result, "hasMore", more) : ValueSetInt(result, "page", page)) &&
 				ValueSetInt(result, "pageSize", limit) && ValueSetBool(result, "scanLimitReached", false) &&
 				(category <= 0 || ValueSetInt(result, "categoryId", category)) &&
@@ -129,16 +131,17 @@ static xvalue* Content_ReadListOn(ContentStatements* runtime, XS_RequestObject r
 		}
 	}
 	if (count) Core_Reset(count);
+	if (search != local) xrtFree(search);
 	if (publicOnly) ContentPolicy_Batch(&reader, false);
 	xrtValueRelease(items);
 	*statusCode = result ? 200 : 500;
 	return result ? result : Core_Result("content query failed");
 }
 
-static xvalue* Content_ReadList(XS_RequestObject req, xvalue* session, enum ContentListScope scope, int* statusCode)
+static xvalue* Content_ReadList(XS_RequestObject req, xvalue* session, enum ContentListScope scope, bool html, int* statusCode)
 {
 	Content_LockWriter();
-	xvalue* result = Content_ReadListOn(&G_Content, req, session, scope, statusCode);
+	xvalue* result = Content_ReadListOn(&G_Content, req, session, scope, html, statusCode);
 	Content_UnlockWriter();
 	return result;
 }
@@ -146,7 +149,7 @@ static xvalue* Content_ReadList(XS_RequestObject req, xvalue* session, enum Cont
 void Content_ReplyStandardList(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, bool admin)
 {
 	int status;
-	xvalue* result = Content_ReadList(req, session, admin ? CONTENT_LIST_ADMIN : CONTENT_LIST_PUBLIC, &status);
+	xvalue* result = Content_ReadList(req, session, admin ? CONTENT_LIST_ADMIN : CONTENT_LIST_PUBLIC, false, &status);
 	Content_ReplyRead(resp, status, result, !admin);
 }
 
@@ -156,7 +159,7 @@ void Content_ReplyStandardList(XS_RequestObject req, XS_ResponseObject resp, xva
 	{ \
 		(void)server; (void)host; \
 		int status; \
-		xvalue* result = Content_ReadList(req, session, scope, &status); \
+		xvalue* result = Content_ReadList(req, session, scope, false, &status); \
 		Content_ReplyRead(resp, status, result, scope == CONTENT_LIST_PUBLIC); \
 	}
 
@@ -167,10 +170,10 @@ static void Content_PublicList(XS_ServerObject server, XS_HostObject host, XS_Re
 	int status;
 #if CONTENT_PARALLEL_LIST
 	ContentStatements* reader = Content_BorrowReader();
-	xvalue* result = Content_ReadListOn(reader, req, session, CONTENT_LIST_PUBLIC, &status);
+	xvalue* result = Content_ReadListOn(reader, req, session, CONTENT_LIST_PUBLIC, false, &status);
 	Content_ReturnReader(reader);
 #else
-	xvalue* result = Content_ReadList(req, session, CONTENT_LIST_PUBLIC, &status);
+	xvalue* result = Content_ReadList(req, session, CONTENT_LIST_PUBLIC, false, &status);
 #endif
 	Content_ReplyRead(resp, status, result, true);
 }
@@ -197,15 +200,12 @@ static void Content_IndexPage(XS_ServerObject server, XS_HostObject host, XS_Req
 #endif
 	(void)server; (void)host;
 	int status;
-	xvalue* page = Content_ReadList(req, session, CONTENT_LIST_PUBLIC, &status);
+	xvalue* page = Content_ReadList(req, session, CONTENT_LIST_PUBLIC, true, &status);
 	if (status == 200) {
 		int64 number = ValueInt(page, "page");
 		int64 limit = ValueInt(page, "pageSize");
 		int64 total = ValueInt(page, "count");
-		char search[160] = {0};
-		xsReqQueryValue(req, "q", search, sizeof(search));
 		bool ready = ValueSetText(page, "title", CONTENT_TITLE) && ValueSetText(page, "documentTitle", CONTENT_TITLE) &&
-			ValueSetText(page, "query", search) &&
 			ValueSetInt(page, "previousPage", number > 1 ? number - 1 : 0) &&
 			ValueSetInt(page, "nextPage", total > 0 && number <= (total - 1) / limit ? number + 1 : 0);
 #if CONTENT_PACK_LIST_FILTERS

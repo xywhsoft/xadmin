@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 import json
 import sqlite3
 
@@ -58,7 +59,10 @@ def main():
             first = call('POST', admin_api + '/save', {'data': {
                 'title': 'first', 'summary': 'text <em>', 'stars': 4, 'featured': True,
                 'price': 1.5, 'private_note': 'only admin'}})['id']
-            second = call('POST', admin_api + '/save', {'data': {'title': 'second'}})['id']
+            prefix = 'a' * 159
+            long_text = prefix + 'b' + '\u754c' * 60
+            second = call('POST', admin_api + '/save', {'data': {
+                'title': 'second', 'summary': long_text, 'private_note': long_text}})['id']
             draft = call('POST', admin_api + '/save', {'isDraft': True, 'data': {'title': 'draft'}})['id']
             assert call('GET', admin_api + '/drafts')['data'][0]['id'] == draft
             detail = call('GET', api + f'/detail?id={first}')['data']
@@ -115,6 +119,15 @@ def main():
             assert len(drafts) == 16
             assert all(call('GET', admin_api + f'/get?id={id_}')['data']['title'] == title for id_, title in drafts.items())
             assert call('GET', api + '/list?q=text')['data'][0]['id'] == first
+            assert call('GET', api + '/list?q=' + prefix + 'c')['count'] == 0
+            assert call('GET', api + '/list?q=' + prefix)['count'] == 1
+            encoded = quote(long_text)
+            matches = call('GET', api + '/list?cursor=start&count=1&q=' + encoded)
+            assert matches['count'] == 1 and matches['data'][0]['id'] == second
+            assert call('GET', admin_api + '/list?f_private_note=' + encoded)['data'][0]['id'] == second
+            assert call('GET', admin_api + '/list?f_private_note=' + encoded + 'x')['count'] == 0
+            html = request(port, 'GET', f'/plugin/{xid}?q=' + encoded)[2]
+            assert f'name="q" value="{long_text}"'.encode() in html
             assert call('GET', api + '/list?q=only%20admin')['count'] == 0
             assert call('GET', api + '/list?f_stars=4')['count'] == 1
             assert call('GET', api + '/list?sortBy=stars&sortDir=desc')['data'][0]['id'] == first

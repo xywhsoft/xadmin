@@ -146,14 +146,34 @@ static bool Core_HasValue(const xvalue* value)
 	return *text != '\0';
 }
 
+/* The SDK reports bytes copied, so retry a full buffer before comparing text.
+ * Only long parameters need owned storage. */
+static char* Core_QueryText(XS_RequestObject req, const char* key, char* local, size_t size)
+{
+	if (xsReqQueryValue(req, key, local, size) < (int)size - 1) return local;
+	while (size <= INT_MAX / 2) {
+		size *= 2;
+		char* text = xrtMalloc(size);
+		if (!text) break;
+		int n = xsReqQueryValue(req, key, text, size);
+		if (n >= 0 && n < (int)size - 1) return text;
+		xrtFree(text);
+		if (n < 0) break;
+	}
+	return NULL;
+}
+
 static bool Core_BindFilter(sqlite3_stmt* stmt, int index, XS_RequestObject req, const char* key, bool boolean)
 {
-	char text[160] = {0};
-	xsReqQueryValue(req, key, text, sizeof(text));
+	char local[161];
+	char* text = Core_QueryText(req, key, local, sizeof(local));
+	if (!text) return false;
 	const char* value = text;
 	if (boolean && !strcmp(text, "true")) value = "1";
 	if (boolean && !strcmp(text, "false")) value = "0";
-	return sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT) == SQLITE_OK;
+	bool ok = sqlite3_bind_text(stmt, index, value, -1, SQLITE_TRANSIENT) == SQLITE_OK;
+	if (text != local) xrtFree(text);
+	return ok;
 }
 
 static bool Core_ReadText(xvalue* object, const char* key, sqlite3_stmt* stmt, int column)
