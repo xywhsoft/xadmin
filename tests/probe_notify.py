@@ -262,7 +262,7 @@ def main(tls=False):
         # 管理员发送（按用户定向）
         s, _, b = r(port, 'POST', '/admin/member/notify', {
             'sendType': 'users', 'memberIds': str(mid),
-            'title': '探针标题', 'content': '探针内容', 'actionUrl': '/x'}, cookie=ck)
+            'title': '探针标题', 'content': "探针内容<&>\"'", 'actionUrl': '/x'}, cookie=ck)
         ret = json.loads(b)
         assert ret['result'] and ret['data']['recipientCount'] == 1, b
 
@@ -272,11 +272,13 @@ def main(tls=False):
         s, _, b = r(port, 'GET', '/api/v1/notify/list', extra_headers=bearer)
         lst = json.loads(b)
         assert lst['code'] == 0 and lst['count'] == 1 and lst['data'][0]['title'] == '探针标题', b
+        escaped = '探针内容&lt;&amp;&gt;&quot;&#39;'
+        assert lst['data'][0]['content'] == escaped
         rid = lst['data'][0]['id']
         s, _, b = r(port, 'GET', f'/api/v1/notify/detail?id={rid:063d}9999', extra_headers=bearer)
         assert json.loads(b)['code'] == 404, b
         s, _, b = r(port, 'GET', '/api/v1/notify/detail?id=%d' % rid, extra_headers=bearer)
-        assert json.loads(b)['data']['content'] == '探针内容', b
+        assert json.loads(b)['data']['content'] == escaped, b
         s, _, b = r(port, 'GET', '/api/v1/notify/detail?id=%d' % (rid + 9999), extra_headers=bearer)
         assert json.loads(b)['code'] == 404, b
         s, _, b = r(port, 'POST', '/api/v1/notify/read', {'id': rid}, extra_headers=bearer)
@@ -292,7 +294,7 @@ def main(tls=False):
         # 全部已读 + 删除
         s, _, b = r(port, 'POST', '/admin/member/notify', {
             'sendType': 'users', 'memberIds': str(mid),
-            'title': '第二条', 'content': '内容2'}, cookie=ck)
+            'title': '第二条&', 'content': '内容2'}, cookie=ck)
         assert json.loads(b)['result'], b
         # Mixed read/unread rows page by receipt id, regardless of read state.
         def page(url, args):
@@ -303,12 +305,12 @@ def main(tls=False):
             return result['count'], [row['title'] for row in result['data']]
 
         for url in ('/api/v1/notify/list', '/admin/member/notify'):
-            assert page(url, 'limit=1') == (2, ['第二条'])
+            assert page(url, 'limit=1') == (2, ['第二条&amp;'])
             assert page(url, 'limit=1&page=2') == (2, ['探针标题'])
             assert page(url, 'limit=100&page=9223372036854775807') == (2, [])
-        assert page('/admin/member/notify', 'search=%252%25') == (1, ['第二条'])
+        assert page('/admin/member/notify', 'search=%252%25') == (1, ['第二条&amp;'])
         sql('UPDATE notify_recipient SET isRead=NULL WHERE id=?', (rid,))
-        assert page('/api/v1/notify/list', 'limit=2') == (2, ['第二条', '探针标题'])
+        assert page('/api/v1/notify/list', 'limit=2') == (2, ['第二条&amp;', '探针标题'])
         assert json.loads(r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)[2])['data']['unread'] == 1
         s, _, b = r(port, 'POST', '/api/v1/notify/read_all', {}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b

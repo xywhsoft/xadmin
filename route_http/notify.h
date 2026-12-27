@@ -44,7 +44,7 @@ void Request_View_Member_Notify_Send(XS_ServerObject objServer, XS_HostObject ob
 static void Notify_FillAdminRow(xvalue* row, sqlite3_stmt* stmt)
 {
 	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetOwnedText(row, "title", Notify_EscapeHtml(Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 1))));
+	Notify_SetHtml(row, "title", (const char*)sqlite3_column_text(stmt, 1));
 	ValueSetText(row, "type", Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 2)));
 	ValueSetText(row, "sendType", Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 3)));
 	ValueSetInt(row, "recipientCount", sqlite3_column_int64(stmt, 5));
