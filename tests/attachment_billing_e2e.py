@@ -241,6 +241,15 @@ def main():
         sql(main_db, "UPDATE attachment SET accessType=0 WHERE xid='public'")
         public = '/attachment?xid=public'
         assert request(args.port, 'GET', public)[2] == b'paid attachment fixture'
+        assert sql(main_db, "SELECT downloadCount FROM attachment WHERE xid='public'") == [(0,)]
+        long_name = 'x' * 550 + '.zip'
+        for name, quoted in [('report"draft.zip', r'report\"draft.zip'), (long_name, long_name),
+                             ('x' * 1100 + '.zip', 'file')]:
+            sql(main_db, "UPDATE attachment SET filename=?,ext='zip',mime='application/zip' WHERE xid='public'", (name,))
+            status, headers, body = request(args.port, 'GET', public)
+            assert status == 200 and body == b'paid attachment fixture'
+            assert headers['Content-Disposition'] == f'attachment; filename="{quoted}"'
+        assert sql(main_db, "SELECT downloadCount FROM attachment WHERE xid='public'") == [(3,)]
         process.terminate()
         process.wait(timeout=10)
         options = target / 'data/options/attachment.json'

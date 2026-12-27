@@ -339,21 +339,37 @@ void Request_Attachment_Stats(XS_ServerObject objServer, XS_HostObject objHost, 
 	xrtValueRelease(data);
 }
 
+/* Build the header while SQLite still owns its strings. Never split a quoted filename. */
+static bool Attachment_FileHeader(sqlite3_stmt* stmt, char* header, size_t capacity)
+{
+	const AttachmentMime* type = Attachment_GetMime((const char*)sqlite3_column_text(stmt, 2));
+	const char* mime = (const char*)sqlite3_column_text(stmt, 3);
+	if (!mime || !*mime || sqlite3_column_bytes(stmt, 3) > 128 || strpbrk(mime, "\r\n"))
+		mime = "application/octet-stream";
+	if (type && type->isInline) {
+		snprintf(header, capacity, "Content-Type: %s\r\n", mime);
+		return false;
+	}
+	size_t start = snprintf(header, capacity, "Content-Type: %s\r\nContent-Disposition: attachment; filename=\"", mime);
+	size_t pos = start;
+	const unsigned char* name = sqlite3_column_text(stmt, 1);
+	for (; name && *name; name++) {
+		if (pos >= capacity || capacity - pos < 6) { pos = start; break; }
+		if (*name == '"' || *name == '\\') header[pos++] = '\\';
+		header[pos++] = *name < 32 || *name == 127 ? '_' : *name;
+	}
+	if (pos == start) snprintf(header, capacity, "Content-Type: %s\r\nContent-Disposition: attachment; filename=\"file\"\r\n", mime);
+	else memcpy(header + pos, "\"\r\n", sizeof("\"\r\n"));
+	return true;
+}
+
 // 附件访问入口 /attachment?xid=...
 void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	char local[65], *xid = Table_Filter(objReq, "xid", local, sizeof(local));
-	char* filename = NULL;
-	char* ext = NULL;
-	char* mime = NULL;
-	char* path = NULL;
-	int64 uploaderId;
-	int uploaderType, allowHotlink, accessType, accessLevel, priceType;
-	int64 price;
-	char* fullPath;
+	char* fullPath = NULL;
 	xfileinfo info;
-	const AttachmentMime* mimeInfo;
-	char header[512];
+	char header[1024];
 
 	(void)objServer; (void)objHost;
 	if (!xid || !*xid) {
@@ -365,17 +381,16 @@ void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost,
 		xsHttpReplyAuto(objResp, 404, HTTP_CT_JSON, "{\"error\":\"Not found\"}", 0);
 		goto done;
 	}
-	filename = xrtStrDup((const char*)sqlite3_column_text(stmt, 1));
-	ext = xrtStrDup((const char*)sqlite3_column_text(stmt, 2));
-	mime = xrtStrDup((const char*)sqlite3_column_text(stmt, 3));
-	path = xrtStrDup((const char*)sqlite3_column_text(stmt, 17));
-	uploaderId = sqlite3_column_int64(stmt, 7);
-	uploaderType = sqlite3_column_int(stmt, 8);
-	allowHotlink = sqlite3_column_int(stmt, 9);
-	accessType = sqlite3_column_int(stmt, 10);
-	accessLevel = sqlite3_column_int(stmt, 11);
-	price = sqlite3_column_int64(stmt, 12);
-	priceType = sqlite3_column_int(stmt, 13);
+	const char* path = (const char*)sqlite3_column_text(stmt, 17);
+	if (path && *path) fullPath = xrtPathJoin(AttachmentPath, path);
+	bool download = Attachment_FileHeader(stmt, header, sizeof(header));
+	int64 uploaderId = sqlite3_column_int64(stmt, 7);
+	int uploaderType = sqlite3_column_int(stmt, 8);
+	int allowHotlink = sqlite3_column_int(stmt, 9);
+	int accessType = sqlite3_column_int(stmt, 10);
+	int accessLevel = sqlite3_column_int(stmt, 11);
+	int64 price = sqlite3_column_int64(stmt, 12);
+	int priceType = sqlite3_column_int(stmt, 13);
 	DB_ResetStatement(stmt);
 
 	if (!Attachment_CheckHotlink(objReq, allowHotlink != 0)) {
@@ -410,25 +425,14 @@ void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost,
 		}
 	}
 
-	fullPath = xrtPathJoin(AttachmentPath, path);
 	const xfileoptions options = {.Flags = XFILE_READ, .Share = XFILE_SHARE_READ | XFILE_SHARE_DELETE};
 	xfile file = fullPath ? xrtFileOpen(fullPath, &options) : NULL;
-	bool missing = !file && (!fullPath || !xrtFileExists(fullPath));
-	xrtFree(fullPath);
-	if (missing) {
+	if (!file && (!fullPath || !xrtFileExists(fullPath))) {
 		xsHttpReplyAuto(objResp, 404, HTTP_CT_JSON, "{\"error\":\"File not found\"}", 0);
 		goto done;
 	}
 	if (!file || !xrtFileStat(file, &info) || info.Type != XFILE_TYPE_FILE || info.Size > (size_t)-1)
 		goto read_failed;
-	mimeInfo = Attachment_GetMime(ext);
-	bool download = !mimeInfo || !mimeInfo->isInline;
-	if (download) {
-		snprintf(header, sizeof(header), "Content-Type: %s\r\nContent-Disposition: attachment; filename=\"%s\"\r\n",
-			mime ? mime : "application/octet-stream", filename ? filename : "file");
-	} else {
-		snprintf(header, sizeof(header), "Content-Type: %s\r\n", mime ? mime : "application/octet-stream");
-	}
 	if (XAdmin_QueueFile(objResp, file, (size_t)info.Size, header) != 0) goto read_failed;
 	if (download) Attachment_UpdateDownloadCount(xid);
 	goto done;
@@ -438,10 +442,7 @@ read_failed:
 	xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"error\":\"Failed to read file\"}", 0);
 
 done:
-	xrtFree(filename);
-	xrtFree(ext);
-	xrtFree(mime);
-	xrtFree(path);
+	xrtFree(fullPath);
 	if (xid != local) xrtFree(xid);
 }
 

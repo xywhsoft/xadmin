@@ -203,6 +203,7 @@ static sqlite3_stmt* stmt_attachment_get;
 static sqlite3_stmt* stmt_attachment_check_order;
 static sqlite3_stmt* stmt_attachment_add_order;
 static sqlite3_stmt* stmt_attachment_update_sales;
+static sqlite3_stmt* stmt_attachment_update_downloads;
 static sqlite3_stmt* stmt_attachment_user_usage;
 static sqlite3_stmt* stmt_attachment_stats;
 
@@ -279,18 +280,11 @@ static bool Attachment_UpdateSales(const char* xid)
 	return DB_Write(stmt_attachment_update_sales, true);
 }
 
-static bool Attachment_UpdateDownloadCount(const char* xid)
+static void Attachment_UpdateDownloadCount(const char* xid)
 {
-	sqlite3_stmt* stmt = NULL;
-	bool ok = false;
-
-	if (sqlite3_prepare_v3(G_DB, "UPDATE attachment SET downloadCount = downloadCount + 1 WHERE xid = ?",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, xid, -1, NULL);
-		ok = sqlite3_step(stmt) == SQLITE_DONE;
-		sqlite3_finalize(stmt);
-	}
-	return ok;
+	sqlite3_stmt* stmt = stmt_attachment_update_downloads;
+	if (stmt && sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) == SQLITE_OK) DB_Write(stmt, true);
+	else DB_ResetStatement(stmt);
 }
 
 static int64 Attachment_GetUserUsage(int64 uploaderId, int uploaderType)
@@ -338,6 +332,9 @@ void Attachment_Init(void)
 		"UPDATE attachment SET salesCount = salesCount + 1 WHERE xid = ?",
 		-1, 0, &stmt_attachment_update_sales, NULL);
 	sqlite3_prepare_v3(G_DB,
+		"UPDATE attachment SET downloadCount = downloadCount + 1 WHERE xid = ?",
+		-1, 0, &stmt_attachment_update_downloads, NULL);
+	sqlite3_prepare_v3(G_DB,
 		"SELECT COALESCE(SUM(size), 0) FROM attachment WHERE uploaderId = ? AND uploaderType = ? AND isDelete = 0",
 		-1, 0, &stmt_attachment_user_usage, NULL);
 	sqlite3_prepare_v3(G_DB,
@@ -358,6 +355,7 @@ void Attachment_Unit(void)
 	if (stmt_attachment_check_order) sqlite3_finalize(stmt_attachment_check_order);
 	if (stmt_attachment_add_order) sqlite3_finalize(stmt_attachment_add_order);
 	if (stmt_attachment_update_sales) sqlite3_finalize(stmt_attachment_update_sales);
+	sqlite3_finalize(stmt_attachment_update_downloads);
 	if (stmt_attachment_user_usage) sqlite3_finalize(stmt_attachment_user_usage);
 	sqlite3_finalize(stmt_attachment_stats);
 }
