@@ -84,25 +84,16 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"File type not allowed\"}", 0);
 		goto done;
 	}
-	{
-		int64 maxSize = Attachment_GetMaxSize();
-		if (maxSize > 0 && (int64)fileSize > maxSize) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"File too large\"}", 0);
-			goto done;
-		}
-	}
-	{
-		int64 quota = Attachment_GetUserQuota();
-		if (quota > 0 && Attachment_GetUserUsage(uploaderId, uploaderType) + (int64)fileSize > quota) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Storage quota exceeded\"}", 0);
-			goto done;
-		}
+	int64 maxSize = Attachment_ByteLimit("maxSize");
+	if (fileSize > INT64_MAX || (maxSize > 0 && (int64)fileSize > maxSize)) {
+		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"File too large\"}", 0);
+		goto done;
 	}
 
 	xid = Util_Token();
 	path = xid ? Attachment_GeneratePath(modelName, xid, ext) : NULL;
 	fullPath = path ? xrtPathJoin(AttachmentPath, path) : NULL;
-	if (!fullPath || !Attachment_EnsureDir(path)) {
+	if (!fullPath) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Failed to save file\"}", 0);
 		xrtFree(fullPath); xrtFree(path); xrtFree(xid);
 		goto done;
@@ -113,12 +104,24 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 		allowHotlink = cfg ? (ValueBool(cfg, "defaultHotlink") ? 1 : 0) : 1;
 		accessType = cfg ? (int)ValueInt(cfg, "defaultAccessType") : 0;
 	}
-	bool stored = false, recorded = false, committed = false;
+	bool stored = false, committed = false;
+	const char* failure = "{\"result\":false,\"message\":\"Failed to save record\"}";
 	if (DB_BeginWrite()) {
-		recorded = Attachment_Add(xid, filename, ext, mime ? mime->mime : "application/octet-stream",
+		/* Validate the uploader's usage in the same snapshot as the insert. */
+		int64 quota = Attachment_ByteLimit("userQuota");
+		int64 used = quota > 0 ? Attachment_GetUserUsage(uploaderId, uploaderType) : 0;
+		if (used < 0)
+			failure = "{\"result\":false,\"message\":\"Failed to check storage quota\"}";
+		else if (quota > 0 && (int64)fileSize > quota - used)
+			failure = "{\"result\":false,\"message\":\"Storage quota exceeded\"}";
+		else if (!Attachment_EnsureDir(fullPath))
+			failure = "{\"result\":false,\"message\":\"Failed to save file\"}";
+		else if (Attachment_Add(xid, filename, ext, mime ? mime->mime : "application/octet-stream",
 			fileSize, path, modelName, recordId, uploaderId, uploaderType,
-			allowHotlink, accessType, accessLevel, price, priceType);
-		if (recorded) stored = xrtFileWriteAtomic(fullPath, (xbytesview){(cbytes)fileData, fileSize});
+			allowHotlink, accessType, accessLevel, price, priceType)) {
+			stored = xrtFileWriteAtomic(fullPath, (xbytesview){(cbytes)fileData, fileSize});
+			if (!stored) failure = "{\"result\":false,\"message\":\"Failed to save file\"}";
+		}
 		committed = DB_EndWrite(stored);
 	}
 	if (committed) {
@@ -129,9 +132,7 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 	} else {
 		if (stored && !xrtFileDelete(fullPath))
 			printf("[attachment][error] could not remove unregistered upload %s\n", xid);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, recorded && !stored ?
-			"{\"result\":false,\"message\":\"Failed to save file\"}" :
-			"{\"result\":false,\"message\":\"Failed to save record\"}", 0);
+		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, failure, 0);
 	}
 	xrtFree(fullPath);
 	xrtFree(path);

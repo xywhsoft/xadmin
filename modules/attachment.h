@@ -169,18 +169,12 @@ static bool Attachment_IsExtAllowed(const char* ext)
 	return found;
 }
 
-static int64 Attachment_GetMaxSize(void)
+static int64 Attachment_ByteLimit(const char* key)
 {
 	xvalue* cfg = ValueGet(G_Option, "attachment");
-	int64 maxMB = cfg ? ValueInt(cfg, "maxSize") : 0;
-	return maxMB > 0 ? maxMB * 1024 * 1024 : 0;
-}
-
-static int64 Attachment_GetUserQuota(void)
-{
-	xvalue* cfg = ValueGet(G_Option, "attachment");
-	int64 quotaMB = cfg ? ValueInt(cfg, "userQuota") : 0;
-	return quotaMB > 0 ? quotaMB * 1024 * 1024 : 0;
+	int64 mb = cfg ? ValueInt(cfg, key) : 0;
+	if (mb <= 0) return 0;
+	return mb > INT64_MAX / 1048576 ? INT64_MAX : mb * 1048576;
 }
 
 /* ---- 存储路径 ---- */
@@ -194,13 +188,11 @@ static char* Attachment_GeneratePath(const char* modelName, const char* xid, con
 	return xrtFormat("%s/%d/%d/%s.%s", subDir, (int)date.Year, (int)date.Month, xid, ext);
 }
 
-static bool Attachment_EnsureDir(const char* path)
+static bool Attachment_EnsureDir(const char* full)
 {
-	char* full = xrtPathJoin(AttachmentPath, path);
 	char* dir = xrtPathParent(full);
-	bool ok = xrtDirCreateAll(dir);
+	bool ok = dir && xrtDirCreateAll(dir);
 	xrtFree(dir);
-	xrtFree(full);
 	return ok;
 }
 
@@ -290,13 +282,12 @@ static bool Attachment_UpdateDownloadCount(const char* xid)
 
 static int64 Attachment_GetUserUsage(int64 uploaderId, int uploaderType)
 {
-	int64 usage = 0;
-
-	sqlite3_bind_int64(stmt_attachment_user_usage, 1, uploaderId);
-	sqlite3_bind_int(stmt_attachment_user_usage, 2, uploaderType);
-	if (sqlite3_step(stmt_attachment_user_usage) == SQLITE_ROW)
-		usage = sqlite3_column_int64(stmt_attachment_user_usage, 0);
-	sqlite3_reset(stmt_attachment_user_usage);
+	sqlite3_stmt* stmt = stmt_attachment_user_usage;
+	int64 usage = -1;
+	if (stmt && sqlite3_bind_int64(stmt, 1, uploaderId) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 2, uploaderType) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
+		usage = sqlite3_column_int64(stmt, 0);
+	DB_ResetStatement(stmt);
 	return usage;
 }
 

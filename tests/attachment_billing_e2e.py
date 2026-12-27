@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import time
 from smoke import DEFAULT_EXECUTABLE, ROOT, USER, PASSWORD, client_hash, fixture, request
+from probe_attachment import multipart
 
 
 def main():
@@ -120,6 +121,14 @@ def main():
         assert [(r['ext'], r['size']) for r in summary['byExt']] == [('zip', 901), ('txt', 123)]
         sql(main_db, "UPDATE attachment SET size=9223372036854775807 WHERE xid='b'")
         assert not call('GET', stats, cookie=admin, status=500)[0]['result']
+        mime, upload = multipart({'modelName': 'quota'}, 'file', 'quota.zip', b'test')
+        # Neither an overflowing SUM nor a single maximal usage may allow a write.
+        sql(main_db, "UPDATE attachment SET uploaderId=(SELECT id FROM user WHERE user=?)", (USER,))
+        for extra in (123, 0):
+            sql(main_db, "UPDATE attachment SET size=? WHERE xid='a'", (extra,))
+            result, _ = call('POST', '/admin/attachment/upload', upload, admin, {'Content-Type': mime})
+            assert not result['result'] and not (target / 'data/uploads/quota').exists()
+        assert sql(main_db, 'SELECT COUNT(*) FROM attachment') == [(3,)]
         sql(main_db, "DELETE FROM attachment WHERE xid IN ('a','b','c')")
         buyer = call('POST', '/api/v1/register', {'username': 'attachment_buyer', 'password': PASSWORD}, status=201)[0]['data']['id']
         seller = call('POST', '/api/v1/register', {'username': 'attachment_seller', 'password': PASSWORD}, status=201)[0]['data']['id']
