@@ -166,6 +166,7 @@ SQLite 使用备份接口，不直接复制可能仍有 WAL 的主文件；先�
 - **F5 锁定文案编码**：login.h/api.h 的 GBK 乱码锁定消息改写为 UTF-8 本意文本。
 - **F6 权限写路径劣化（两段修复）**：(1) 算法反转——`Auth_ReloadCache/MemberAuth_ReloadCache` 改为单次遍历收集 AuthID→URI 清单、每角色按 authList 点取（实测 20k 角色重建循环从秒级降至 ~100ms）；(2) 延迟退役——深挖发现旧缓存同步销毁才是二次方项（20k 角色销毁 8s，位于内嵌 xrt 分配器路径，建议上游排查），写路径改为压入 256 槽退役队列，`Session_Tick`（5 分钟、请求锁内）清扫；满槽清扫最旧一半（延迟与内存均有界）。性能门禁：20k 角色单次角色写 **126ms**（修复前 9.5s）。语义不变：仍同步重建、写后即时生效。
 - **F7 登录审计缺口**：`Request_Login` 在 Guard 通过后显式 `Logs_Add(objReq, NULL, TRUE)`——洪泛被 guard 拒绝不产生日志行（防日志填充 DoS），到达口令验证的尝试全量留痕（body 为空，F2 门控）。uris 的 needLog 标记对公开路由失效的两代共同缺陷由此绕开（调度器内 Logs_Add 位置不动，避免未认证洪泛写日志）。
+- 后台登录通过限流后，以及已获授权且开启 `needLog` 的后台请求，若日志写入失败或未插入记录，返回 HTTP 503，停止验证或执行操作。未登录跳转、隐藏入口、权限拒绝和免日志路由保持原有行为。
 - **F8 API 响应 sprintf 直拼**：`API_Login` 成功响应与 `API_Profile` GET 改为 xvo 构造 + `xrtStringifyJSON`（实测昵称注入 `","backdoor":"1` 原会注入字段，现已转义）；JSON 形状不变。
 - **F9 管理列表 limit 无上限**：auth.h×5、member.h×4、logs.h×1 统一上限 100（与余额日志一致）。
 

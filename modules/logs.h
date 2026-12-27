@@ -67,56 +67,30 @@ static bool Logs_Init(void)
 // add access log
 /* 敏感路由（注册标志 bMaskBody）只记录操作者、来源、路径、方法与时间，
  * 不保存查询串或请求体。其他路由的 POST/PUT 正文保持原有行为。 */
-void Logs_Add(XS_RequestObject objReq, xvalue* objSession, bool bMaskBody)
+static bool Logs_Add(XS_RequestObject req, xvalue* session, bool mask)
 {
-	const char* sUser = "(guest)";
-	const char* sIP = xsReqRemote(objReq);
-	const char* sURI = xsReqPath(objReq);
-	const char* sQuery = bMaskBody ? "" : xsReqQuery(objReq);
-	const char* sMethod = xsReqMethod(objReq);
-	const char* pBody = NULL;
-	size_t iBodyLen = 0;
-	xtime now = XAdmin_UnixNowUs();
-
-	if ( objSession && (xrtValueType(objSession) == XVALUE_OBJECT) ) {
-		sUser = ValueText(objSession, "user");
-		if ( !sUser ) {
-			sUser = "(unknown)";
-		}
+	sqlite3_stmt* stmt = stmt_logs_add;
+	const char* user = xrtValueType(session) == XVALUE_OBJECT ? ValueText(session, "user") : "(guest)";
+	bool body = !mask && req->body && (xsReqMethodID(req) == XHTTP_METHOD_POST || xsReqMethodID(req) == XHTTP_METHOD_PUT);
+	size_t size = body ? req->body_size : 0;
+	if (size > INT_MAX ||
+		sqlite3_bind_text(stmt, 1, user ? user : "(unknown)", -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 2, req->remote[0] ? req->remote : "(unknown)", -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 3, req->path, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 4, req->method, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 5, mask ? "" : req->query, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 6, body ? req->body : "", (int)size, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 7, XAdmin_UnixNowUs()) != SQLITE_OK) {
+		DB_ResetStatement(stmt);
+		return false;
 	}
-	if ( sIP == NULL || sIP[0] == '\0' ) {
-		sIP = "(unknown)";
-	}
-	if ( sURI == NULL ) {
-		sURI = "";
-	}
-	if ( sQuery == NULL ) {
-		sQuery = "";
-	}
-	if ( sMethod == NULL ) {
-		sMethod = "";
-	}
-	if ( !bMaskBody && ((xsReqMethodID(objReq) == XHTTP_METHOD_POST) || (xsReqMethodID(objReq) == XHTTP_METHOD_PUT)) ) {
-		pBody = (str)xsReqBody(objReq);
-		iBodyLen = xsReqBodyLen(objReq);
-	}
-	if ( pBody == NULL ) {
-		pBody = "";
-		iBodyLen = 0;
-	}
-
-	sqlite3_bind_text(stmt_logs_add, 1, sUser, -1, SQLITE_STATIC);
-	sqlite3_bind_text(stmt_logs_add, 2, sIP, -1, SQLITE_STATIC);
-	sqlite3_bind_text(stmt_logs_add, 3, sURI, (int)strlen(sURI), SQLITE_STATIC);
-	sqlite3_bind_text(stmt_logs_add, 4, sMethod, (int)strlen(sMethod), SQLITE_STATIC);
-	sqlite3_bind_text(stmt_logs_add, 5, sQuery, (int)strlen(sQuery), SQLITE_STATIC);
-	sqlite3_bind_text(stmt_logs_add, 6, pBody, (int)iBodyLen, SQLITE_STATIC);
-	sqlite3_bind_int64(stmt_logs_add, 7, now);
-	sqlite3_step(stmt_logs_add);
-	DB_ResetStatement(stmt_logs_add);
+	return DB_Write(stmt, true);
 }
 
-
+static void Logs_ReplyUnavailable(XS_ResponseObject resp)
+{
+	xsHttpReplyAuto(resp, 503, HTTP_CT_JSON, "{\"result\":false,\"code\":503,\"message\":\"操作日志写入失败，请稍后重试\"}", 0);
+}
 
 // free logs module
 void Logs_Unit()

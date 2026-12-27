@@ -21,7 +21,7 @@ import importlib.util
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
-from write_regression import checks as write_checks
+from write_regression import checks as write_checks, without_audit
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_EXECUTABLE = ROOT / ('xs.exe' if os.name == 'nt' else 'xs')
@@ -519,16 +519,17 @@ def checks(port, target, protected=False, functional_only=False):
     assert (smoke_row['menuId'], smoke_row['menuParent']) == (upper, upper + 1)
     option = target / 'data/options/smoke_opt.json'
     original = option.read_bytes()
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    database = target / 'data/db/main.db'
+    with without_audit(port, database, cookie, request, '/admin/option/file'), sqlite3.connect(database) as db:
         db.execute(f'CREATE TRIGGER skip_menu BEFORE UPDATE ON menu WHEN OLD.id={upper} BEGIN SELECT RAISE(IGNORE); END')
         db.commit()
         for busy in (False, True):
             if busy:
                 db.execute('BEGIN')
                 db.execute('SELECT id FROM menu LIMIT 1').fetchone()
-            _, _, body = request(port, 'DELETE', '/admin/option/file?file=smoke_opt.json', cookie=cookie, timeout=30)
+            status, _, body = request(port, 'DELETE', '/admin/option/file?file=smoke_opt.json', cookie=cookie, timeout=30)
             db.rollback()
-            assert not json.loads(body)['result'] and option.read_bytes() == original
+            assert status == 200 and not json.loads(body)['result'] and option.read_bytes() == original
             assert not option.with_suffix('.json.deleting').exists()
             assert db.execute('SELECT isDelete FROM menu WHERE id=?', (upper,)).fetchone() == (0,)
             db.execute('DROP TRIGGER IF EXISTS skip_menu')
@@ -596,7 +597,7 @@ def checks(port, target, protected=False, functional_only=False):
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(parallel_read, range(40)))
         print('PASS concurrent reads with shared legacy SQL statements')
-    write_checks(port, target, cookie, login_path, request, client_hash, PASSWORD)
+    write_checks(port, target, cookie, login_path, request, client_hash, USER, PASSWORD)
     assert request(port, 'GET', '/admin/logout', cookie=cookie)[0] == 404  # R1: POST-only
     status, headers, body = request(port, 'POST', '/admin/logout', cookie=cookie)
     assert status == 302 and 'Max-Age=0' in headers.get('Set-Cookie', ''), (status, headers)

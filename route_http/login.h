@@ -9,7 +9,8 @@ void Request_Login(XS_ServerObject server,XS_HostObject host,XS_RequestObject re
     if(xsReqMethodID(req)!=XHTTP_METHOD_POST){LoadPage(req,404,HTTP_CT_HTML,"status/404.html");return;}
     if(!XA_SameOrigin(req)){XA_Reply(req,403,"origin is not allowed",NULL,NULL);return;}
     if(Guard_Check(G_GuardAdmin,req->remote)){xsHttpReplyAuto(req,200,HTTP_CT_JSON,"{\"result\":false,\"message\":\"登录尝试过多，请稍后再试\"}",0);return;}
-    Logs_Add(req,NULL,true);xvalue* body=XA_Body(req);
+    if(!Logs_Add(req,NULL,true)){Logs_ReplyUnavailable(req);return;}
+    xvalue* body=XA_Body(req);
     if(!body){xsHttpReplyAuto(req,200,HTTP_CT_JSON,"{\"result\":false,\"message\":\"无效的请求数据\"}",0);return;}
     if(ValueHas(body,"challenge_id")){const char* action=XA_Text(body,"action",16);if(action&&!strcmp(action,"cancel"))XA_MFACancelLogin(req,"admin",body);else XA_MFALoginComplete(req,"admin",body);xrtValueRelease(body);return;}
     const char* username=XA_Text(body,"username",256);const char* password=XA_Text(body,"password",64);

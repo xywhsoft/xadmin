@@ -5,7 +5,25 @@ import json
 import sqlite3
 
 
-def checks(port, target, cookie, login_path, request, client_hash, password):
+@contextmanager
+def without_audit(port, database, cookie, request, uri):
+    # Let a held reader reach the business commit instead of blocking the audit first.
+    with sqlite3.connect(database) as db:
+        db.row_factory = sqlite3.Row
+        original = dict(db.execute('SELECT * FROM uris WHERE uri=?', (uri,)).fetchone())
+
+    def apply(row):
+        status, _, body = request(port, 'PUT', '/admin/auth/uris', row, cookie)
+        assert status == 200 and json.loads(body)['result'], body
+
+    apply(dict(original, needLog=0))
+    try:
+        yield
+    finally:
+        apply(original)
+
+
+def checks(port, target, cookie, login_path, request, client_hash, admin, password):
     database = target / 'data/db/main.db'
 
     def query(sql, params=()):
@@ -347,6 +365,8 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
     assert access(cookie) == 200
     call('PUT', '/admin/auth/uris', {**payload, 'authID': 2147483647})
     assert access(cookie) == 403, 'successful URI write did not update authorization'
+    with fail('logs', 'INSERT'):
+        assert access(cookie) == 403
     call('PUT', '/admin/auth/uris', payload)
     assert access(cookie) == 200
     call('PUT', '/admin/auth/uris', {**payload, 'id': 2147483647}, success=False)
@@ -379,27 +399,38 @@ def checks(port, target, cookie, login_path, request, client_hash, password):
     api('POST', '/api/v1/login', {'identifier': username, 'password': new_password})
     print('PASS member API registration/profile/password failures and recovery')
 
-    # A log insertion failure must roll back the preceding balance update.
     username = 'write_balance'
     _, created = call('POST', '/admin/member/user', {'username': username, 'password': password, 'groupId': 1, 'status': 1})
     member_id = created['data']['id']
     payload = {'id': member_id, 'type': 0, 'amount': 100, 'remark': 'write regression'}
     before_member, before_logs = snapshot('member'), snapshot('memberBalanceLog')
+    balance_path = '/admin/member/user/balance'
+    credentials = {'username': admin, 'password': client_hash(admin, password)}
+    for ignore in (False, True):
+        with fail('logs', 'INSERT', ignore=ignore):
+            for path, data, auth in ((login_path, credentials, None), (balance_path, payload, cookie)):
+                status, headers, body = request(port, 'POST', path, data, auth)
+                assert status == 503 and json.loads(body)['result'] is False and 'Set-Cookie' not in headers
+            assert access(None) == revoked_status()
+            assert access(cookie) == 503
+            assert request(port, 'GET', '/admin/menu', cookie=cookie)[0] == 200
+        assert snapshot('member') == before_member and snapshot('memberBalanceLog') == before_logs
+    # A failed balance ledger insert must roll back the preceding balance update.
     with fail('memberBalanceLog', 'INSERT'):
-        call('POST', '/admin/member/user/balance', payload, success=False)
+        call('POST', balance_path, payload, success=False)
     # An outer savepoint can fail to commit while another connection holds a reader.
-    with sqlite3.connect(database, timeout=0.5) as reader:
+    with without_audit(port, database, cookie, request, balance_path), sqlite3.connect(database, timeout=0.5) as reader:
         reader.execute('BEGIN')
         reader.execute('SELECT id FROM member LIMIT 1').fetchone()
         status, _, waits = request(port, 'POST', '/__test/write-scope')
         assert (status, waits) == (200, b'1'), (status, waits)
-        status, _, body = request(port, 'POST', '/admin/member/user/balance', payload, cookie, timeout=60)
+        status, _, body = request(port, 'POST', balance_path, payload, cookie, timeout=60)
         assert status == 200 and not json.loads(body)['result'], body
         reader.rollback()
         reader.execute('BEGIN IMMEDIATE')
         reader.rollback()
     assert snapshot('member') == before_member and snapshot('memberBalanceLog') == before_logs
-    call('POST', '/admin/member/user/balance', payload)
+    call('POST', balance_path, payload)
     assert query('SELECT balance FROM member WHERE id=?', (member_id,)) == [(100,)]
 
     balance_cookie = login(username, member=True)

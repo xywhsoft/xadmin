@@ -30,7 +30,7 @@ static void XAdmin_Dispatch(XAdminRequest* req, const RouteInfo* route, bool ali
 	}
 	if (route->bAuth) {
 		bool ok = false;
-		if (route->bAdmin && route->bPutLog) Logs_Add(req, session, route->bMaskBody);
+		bool logged = !route->bAdmin || !route->bPutLog || Logs_Add(req, session, route->bMaskBody);
 		if (xrtValueType(session) == XVALUE_OBJECT) {
 			int64 role = ValueInt(session, route->bAdmin ? "roleID" : "groupId");
 			ok = Auth_CachedGrant(route, role);
@@ -50,6 +50,7 @@ static void XAdmin_Dispatch(XAdminRequest* req, const RouteInfo* route, bool ali
 			else XA_Reply(req,401,"unauthorized",NULL,NULL);
 			goto done;
 		}
+		if (!logged) { Logs_ReplyUnavailable(req); goto done; }
 		if (route->bActive) {
 			if (route->bAdmin) Session_ExtendAdmin(session); else Session_ExtendMember(session);
 		}
