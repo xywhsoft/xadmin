@@ -149,23 +149,26 @@ void Request_Member_Mail_Delete(XS_ServerObject objServer, XS_HostObject objHost
 // SMTP 连通测试
 static void Mail_TestSmtpWork(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char toEmail[128] = {0};
+	char local[128], *query = Table_Filter(objReq, "to", local, sizeof(local));
+	const char* toEmail = query;
+	xvalue* form = NULL;
 	str message = NULL;
 
 	(void)objServer; (void)objHost; (void)objSession;
-	if (xsReqQueryValue(objReq, "to", toEmail, sizeof(toEmail)) <= 0 || !toEmail[0]) {
-		xvalue* form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-		const char* email = form && xrtValueType(form) == XVALUE_OBJECT ? ValueText(form, "to") : NULL;
-		snprintf(toEmail, sizeof(toEmail), "%s", email ? email : "");
-		xrtValueRelease(form);
+	if (!query) { Form_ReplyError(objResp, "读取收件邮箱失败"); return; }
+	if (!*query) {
+		form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
+		toEmail = form && xrtValueType(form) == XVALUE_OBJECT ? ValueText(form, "to") : NULL;
 	}
-	/* 收件地址位于本次请求的栈上，配置按快照保留，慢速 SMTP 不占用请求锁。 */
+	/* 保留收件地址和配置快照直到投递结束，慢速 SMTP 不占用请求锁。 */
 	xvalue* cfg = Mail_GlobalOption();
 	if (cfg) xrtValueRetain(cfg);
 	xrtMutexUnlock(G_RequestLock);
 	bool ok = Mail_TestSmtp(cfg, toEmail, &message);
 	xrtMutexLock(G_RequestLock);
 	xrtValueRelease(cfg);
+	xrtValueRelease(form);
+	if (query != local) xrtFree(query);
 	if (ok) Form_ReplySuccess(objResp, message, NULL);
 	else Form_ReplyError(objResp, message);
 	xrtFree(message);

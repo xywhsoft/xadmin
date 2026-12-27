@@ -240,7 +240,6 @@ static bool Mail_SendOne(const xvalue* cfg, const xsmtpclientconfig* config, con
 		}
 	}
 	{
-		char mailBody[4096];
 		char* composed;
 		size_t composedSize = 0;
 		composed = xrtMailCompose(&msg, &composedSize);
@@ -250,8 +249,8 @@ static bool Mail_SendOne(const xvalue* cfg, const xsmtpclientconfig* config, con
 			xrtSmtpClientDestroy(client);
 			return false;
 		}
-		ok = xrtSmtpClientMail(client, xrtStrView(toEmail ? toEmail : ""), xrtStrView(""), XAdmin_DeadlineRemainingMs(deadline), NULL)
-			&& xrtSmtpClientRcpt(client, xrtStrView(toEmail ? toEmail : ""), xrtStrView(""), XAdmin_DeadlineRemainingMs(deadline), NULL);
+		ok = xrtSmtpClientMail(client, msg.From.Address, xrtStrView(""), XAdmin_DeadlineRemainingMs(deadline), NULL)
+			&& xrtSmtpClientRcpt(client, to.Address, xrtStrView(""), XAdmin_DeadlineRemainingMs(deadline), NULL);
 		if (ok) {
 			ok = xrtSmtpClientData(client, xrtStrViewN(composed, composedSize), XAdmin_DeadlineRemainingMs(deadline), NULL);
 			if (!ok) {
@@ -267,7 +266,6 @@ static bool Mail_SendOne(const xvalue* cfg, const xsmtpclientconfig* config, con
 			}
 		}
 		xrtFree(composed);
-		(void)mailBody;
 	}
 	xrtSmtpClientQuit(client, XAdmin_DeadlineRemainingMs(deadline), NULL);
 	xrtSmtpClientDestroy(client);

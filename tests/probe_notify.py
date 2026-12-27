@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """notify 家族功能探针：管理员发送 → 会员列表/未读/详情/已读/删除 + 管理列表。"""
 import json
+import socketserver
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +18,44 @@ def enable_mail(target):
             if option.get('name') == 'mail_enabled':
                 option['value'] = True
     config.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
+
+
+def check_smtp(port, cookie):
+    # Real xsmtp client. Only accept mail on this disposable loopback socket.
+    class Capture(socketserver.StreamRequestHandler):
+        timeout = 5
+
+        def handle(self):
+            self.wfile.write(b'220 local fixture\r\n')
+            for line in self.rfile:
+                commands.append(line.rstrip())
+                if line == b'QUIT\r\n':
+                    self.wfile.write(b'221 bye\r\n')
+                    return
+                if line == b'DATA\r\n':
+                    self.wfile.write(b'354 send message\r\n')
+                    for part in self.rfile:
+                        if part == b'.\r\n':
+                            break
+                self.wfile.write(b'250 OK\r\n')
+
+    def post(path, data):
+        return json.loads(smoke.request(port, 'POST', path, data, cookie)[2])
+
+    with socketserver.TCPServer(('127.0.0.1', 0), Capture) as smtp, ThreadPoolExecutor(1) as pool:
+        smtp.timeout = 10
+        cfg = dict(mail_from_email='sender@example.invalid', smtp_host='127.0.0.1', smtp_port=smtp.server_address[1],
+                   smtp_auth=False, smtp_timeout_sec=5, smtp_secure='none')
+        assert post('/admin/form', {'source': 'option', 'file': 'global.json', 'data': cfg})['result']
+        address = 'alice@' + 'a' * 60 + '.' + 'b' * 60 + '.invalid'
+        for suffix in ('', '?to=' + address.replace('@', '%40')):
+            commands = []
+            receiver = pool.submit(smtp.handle_request)
+            result = post('/admin/option/tool/test-smtp' + suffix, {'to': 'other@example.invalid' if suffix else address})
+            receiver.result()
+            assert result['result'] and commands[1:4] == [
+                b'MAIL FROM:<sender@example.invalid>', f'RCPT TO:<{address}>'.encode(), b'DATA'], (result, commands)
+    print('PASS loopback SMTP envelope sender and complete recipient in query and request body')
 
 
 def check_worker():
@@ -398,6 +437,7 @@ def main():
                 assert counts() == before
                 sql('DROP TRIGGER skip')
         print('PASS notification lifecycle, ordered unique recipients, isolated mail queue, send and batch update rollback')
+        check_smtp(port, ck)
 
 
 if __name__ == '__main__':
