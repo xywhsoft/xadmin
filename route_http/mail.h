@@ -25,18 +25,15 @@ void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	(void)objServer; (void)objHost;
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
-		char param[128], pattern[sizeof(param) + 2] = {0};
 		int64 taskId = XA_QueryInteger(objReq, "taskId");
-		if (taskId <= 0 && xsReqQueryValue(objReq, "search", param, sizeof(param)) > 0)
-			snprintf(pattern, sizeof(pattern), "%%%s%%", param);
 		TableQuery query = {
 			"id,memberId,toEmail,subject,status,retryCount,maxRetryCount,createTime,sendTime,errorMessage",
-			taskId > 0 ? "mail_task WHERE id=?1" :
-				*pattern ? "mail_task WHERE toEmail LIKE ?1 OR subject LIKE ?1 OR errorMessage LIKE ?1" : "mail_task",
-			"id DESC", Mail_FillTask, taskId, {pattern}
+			taskId > 0 ? "mail_task WHERE id=?1" : "mail_task", "id DESC", Mail_FillTask, taskId
 		};
 		query.maxLimit = INT32_MAX;
-		Table_Page(objReq, objResp, &query);
+		if (taskId > 0) Table_Page(objReq, objResp, &query);
+		else Table_SearchPage(objReq, objResp, &query, "mail_task WHERE toEmail LIKE '%'||?1||'%' "
+			"OR subject LIKE '%'||?1||'%' OR errorMessage LIKE '%'||?1||'%'");
 		return;
 	}
 

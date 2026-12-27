@@ -57,16 +57,13 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	(void)objServer; (void)objHost;
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
-		char search[128] = {0};
-		xsReqQueryValue(objReq, "search", search, sizeof(search));
 		TableQuery query = {
 			"m.id,m.title,m.type,m.sendType,m.createTime,"
 			"(SELECT COUNT(*) FROM notify_recipient r WHERE r.messageId=m.id)",
-			*search ? "notify_message m WHERE m.title LIKE ?1 OR m.content LIKE ?1" : "notify_message m",
-			"m.id DESC", Notify_FillAdminRow, 0, {search}
+			"notify_message m", "m.id DESC", Notify_FillAdminRow
 		};
 		query.maxLimit = INT64_MAX;
-		Table_Page(objReq, objResp, &query);
+		Table_SearchPage(objReq, objResp, &query, "notify_message m WHERE m.title LIKE ?1 OR m.content LIKE ?1");
 		return;
 	}
 

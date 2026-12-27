@@ -207,6 +207,9 @@ def main():
         # 管理列表可见
         s, _, b = r(port, 'GET', '/admin/member/notify?page=1&limit=10', cookie=ck)
         assert json.loads(b)['count'] == 1 and json.loads(b)['data'][0]['recipientCount'] == 1, b
+        pattern = '%25' * 130 + 'missing_suffix'
+        s, _, b = r(port, 'GET', '/admin/member/notify?search=' + pattern, cookie=ck)
+        assert json.loads(b)['count'] == 0, b
         # 全部已读 + 删除
         s, _, b = r(port, 'POST', '/admin/member/notify', {
             'sendType': 'users', 'memberIds': str(mid),
@@ -276,6 +279,7 @@ def main():
         assert tasks('search=%25queue%25') == (2, [9101, mid])
         assert tasks('search=recipient%27s') == (1, [9101])
         assert tasks('search=absent') == (0, [])
+        assert tasks('search=' + pattern) == (0, [])
         first = sql('SELECT id FROM mail_task WHERE memberId=?', (mid,))[0][0]
         assert tasks(f'taskId={first:0127d}9999') == (0, [])
         status, _, raw = r(port, 'POST', f'/admin/member/mail/delete?id={first:063d}9999', {}, cookie=ck)

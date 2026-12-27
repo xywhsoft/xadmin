@@ -108,6 +108,10 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             search = f'{path}?search={value}&limit=1'
             _, page = call('GET', search)
             assert page['count'] == 1 and page['data'][0]['id'] == row_id, page
+            # The distinguishing suffix must survive a long URL-encoded LIKE pattern.
+            pattern = path + '?search=' + '%25' * 130
+            assert call('GET', pattern + value)[1]['data'][0]['id'] == row_id
+            assert call('GET', pattern + 'missing_suffix')[1]['count'] == 0
             for number, limit in ((2, 1), (9223372036854775807, 100), ('1'.zfill(23) + '0', 1)):
                 _, empty = call('GET', f'{path}?search={value}&limit={limit}&page={number}')
                 assert empty['count'] == 1 and empty['data'] == [], empty

@@ -75,7 +75,10 @@ static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* o
 			bool encoded = decode && memchr(src, '%', n);
 			if (!encoded && !full && n >= capacity) n = capacity - 1;
 			char* value = n < capacity ? out : xrtStrDupN(src, n);
-			if (!value) return -1;
+			if (!value) {
+				if (full) *full = NULL;
+				return -1;
+			}
 			if (value == out) memcpy(out, src, n);
 			if (decode) {
 				char* plus = memchr(value, '+', n);

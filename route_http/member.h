@@ -109,8 +109,8 @@ void Request_View_Member_User_Balance(XS_ServerObject objServer, XS_HostObject o
 static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)
 {
 	/* 前端已给 LIKE 模式加通配符，按原样绑定。 */
-	char search[64] = {0};
-	xsReqQueryValue(req, "search", search, sizeof(search));
+	char local[128], *search = Table_Search(req, local, sizeof(local));
+	if (!search) { Table_Error(resp); return; }
 	sqlite3_stmt* total = *search ? stmt_member_count_sel : stmt_member_count_all;
 	sqlite3_stmt* stmt = *search ? stmt_member_sel : stmt_member_all;
 	MemberBalanceReader reader = {0};
@@ -156,6 +156,7 @@ done:
 	if (reader.lease) XAdmin_ReleaseService(reader.lease);
 	DB_ResetStatement(stmt);
 	DB_ResetStatement(total);
+	if (search != local) xrtFree(search);
 	if (ok) Table_Reply(resp, data, count);
 	else {
 		xrtValueRelease(data);
@@ -437,17 +438,13 @@ static void Member_FillGroup(xvalue* row, sqlite3_stmt* stmt)
 void Request_Member_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char search[64] = {0};
-		xsReqQueryValue(objReq, "search", search, sizeof(search));
 		TableQuery query = {
 			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.authLevel,"
 			"CASE WHEN json_valid(m.authList) THEN json_array_length(m.authList) ELSE 0 END,"
 			"(SELECT count(*) FROM member u WHERE u.groupId=m.id AND u.isDelete=0)",
-			*search ? "memberGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)"
-			        : "memberGroup m WHERE m.isDelete=0",
-			"m.id", Member_FillGroup, 0, {search}, 10
+			"memberGroup m WHERE m.isDelete=0", "m.id", Member_FillGroup, 0, {NULL}, 10
 		};
-		Table_Page(objReq, objResp, &query);
+		Table_SearchPage(objReq, objResp, &query, "memberGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
@@ -566,16 +563,12 @@ static void Member_FillAuthGroup(xvalue* row, sqlite3_stmt* stmt)
 void Request_Member_AuthGroup(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char search[64] = {0};
-		xsReqQueryValue(objReq, "search", search, sizeof(search));
 		TableQuery query = {
 			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.sort,"
 			"(SELECT count(*) FROM memberAuth a WHERE a.groupID=m.id AND a.isDelete=0)",
-			*search ? "memberAuthGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)"
-			        : "memberAuthGroup m WHERE m.isDelete=0",
-			"m.sort,m.id", Member_FillAuthGroup, 0, {search}, 10
+			"memberAuthGroup m WHERE m.isDelete=0", "m.sort,m.id", Member_FillAuthGroup, 0, {NULL}, 10
 		};
-		Table_Page(objReq, objResp, &query);
+		Table_SearchPage(objReq, objResp, &query, "memberAuthGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
@@ -675,16 +668,12 @@ static void Member_FillAuth(xvalue* row, sqlite3_stmt* stmt)
 void Request_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char search[64] = {0};
-		xsReqQueryValue(objReq, "search", search, sizeof(search));
 		TableQuery query = {
 			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.sort,m.groupID,"
 			"(SELECT g.name FROM memberAuthGroup g WHERE g.id=m.groupID)",
-			*search ? "memberAuth m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)"
-			        : "memberAuth m WHERE m.isDelete=0",
-			"m.sort,m.id", Member_FillAuth, 0, {search}, 10
+			"memberAuth m WHERE m.isDelete=0", "m.sort,m.id", Member_FillAuth, 0, {NULL}, 10
 		};
-		Table_Page(objReq, objResp, &query);
+		Table_SearchPage(objReq, objResp, &query, "memberAuth m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
