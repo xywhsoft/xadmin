@@ -672,13 +672,14 @@ static bool Mail_TestSmtp(const xvalue* cfg, const char* toEmail, str* outMessag
 
 /* ---- 初始化 / 卸载 ---- */
 
-void Mail_Init(void)
+static bool Mail_Init(void)
 {
 	printf("        Mail_Init \n");
-	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS mail_template (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE, name TEXT DEFAULT '', sourcePlugin TEXT DEFAULT '', subjectTpl TEXT DEFAULT '', htmlTpl TEXT DEFAULT '', textTpl TEXT DEFAULT '', enabled INTEGER DEFAULT 1, remark TEXT DEFAULT '', createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0)");
-	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS mail_task (id INTEGER PRIMARY KEY AUTOINCREMENT, memberId INTEGER DEFAULT 0, toEmail TEXT DEFAULT '', templateCode TEXT DEFAULT '', subject TEXT DEFAULT '', htmlBody TEXT DEFAULT '', textBody TEXT DEFAULT '', payloadJson TEXT DEFAULT '', sourcePlugin TEXT DEFAULT '', bizType TEXT DEFAULT '', bizId INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', retryCount INTEGER DEFAULT 0, maxRetryCount INTEGER DEFAULT 0, nextRetryAt INTEGER DEFAULT 0, errorMessage TEXT DEFAULT '', createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0, sendTime INTEGER DEFAULT 0)");
-	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS mail_log (id INTEGER PRIMARY KEY AUTOINCREMENT, taskId INTEGER DEFAULT 0, memberId INTEGER DEFAULT 0, toEmail TEXT DEFAULT '', status TEXT DEFAULT '', responseText TEXT DEFAULT '', errorMessage TEXT DEFAULT '', createTime INTEGER DEFAULT 0)");
-	Notify_ExecSQLIgnore("CREATE INDEX IF NOT EXISTS idx_mail_task_due ON mail_task(status, nextRetryAt)");
+	return sqlite3_exec(G_DB,
+		"CREATE TABLE IF NOT EXISTS mail_template (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE, name TEXT DEFAULT '', sourcePlugin TEXT DEFAULT '', subjectTpl TEXT DEFAULT '', htmlTpl TEXT DEFAULT '', textTpl TEXT DEFAULT '', enabled INTEGER DEFAULT 1, remark TEXT DEFAULT '', createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0);"
+		"CREATE TABLE IF NOT EXISTS mail_task (id INTEGER PRIMARY KEY AUTOINCREMENT, memberId INTEGER DEFAULT 0, toEmail TEXT DEFAULT '', templateCode TEXT DEFAULT '', subject TEXT DEFAULT '', htmlBody TEXT DEFAULT '', textBody TEXT DEFAULT '', payloadJson TEXT DEFAULT '', sourcePlugin TEXT DEFAULT '', bizType TEXT DEFAULT '', bizId INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', retryCount INTEGER DEFAULT 0, maxRetryCount INTEGER DEFAULT 0, nextRetryAt INTEGER DEFAULT 0, errorMessage TEXT DEFAULT '', createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0, sendTime INTEGER DEFAULT 0);"
+		"CREATE TABLE IF NOT EXISTS mail_log (id INTEGER PRIMARY KEY AUTOINCREMENT, taskId INTEGER DEFAULT 0, memberId INTEGER DEFAULT 0, toEmail TEXT DEFAULT '', status TEXT DEFAULT '', responseText TEXT DEFAULT '', errorMessage TEXT DEFAULT '', createTime INTEGER DEFAULT 0);"
+		"CREATE INDEX IF NOT EXISTS idx_mail_task_due ON mail_task(status, nextRetryAt);", NULL, NULL, NULL) == SQLITE_OK;
 }
 
 static void Mail_Start(void)

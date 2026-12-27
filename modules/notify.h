@@ -250,11 +250,6 @@ static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
 
 /* ---- 自装：表和索引 ---- */
 
-static void Notify_ExecSQLIgnore(const char* sql)
-{
-	sqlite3_exec(G_DB, sql, NULL, NULL, NULL);
-}
-
 static DBPage notifyInbox;
 
 static void Notify_Unit(void)
@@ -263,27 +258,25 @@ static void Notify_Unit(void)
 	sqlite3_finalize(notifyInbox.rows);
 }
 
-void Notify_Init(void)
+static bool Notify_Init(void)
 {
 	printf("        Notify_Init \n");
-	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS notify_message (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT DEFAULT '', content TEXT DEFAULT '', type TEXT DEFAULT 'manual', sourcePlugin TEXT DEFAULT '', bizType TEXT DEFAULT '', bizId INTEGER DEFAULT 0, actionUrl TEXT DEFAULT '', payloadJson TEXT DEFAULT '', senderAdminId INTEGER DEFAULT 0, sendType TEXT DEFAULT 'users', createTime INTEGER DEFAULT 0)");
-	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS notify_recipient (id INTEGER PRIMARY KEY AUTOINCREMENT, messageId INTEGER DEFAULT 0, memberId INTEGER DEFAULT 0, isRead INTEGER DEFAULT 0, readTime INTEGER DEFAULT 0, isDelete INTEGER DEFAULT 0, deleteTime INTEGER DEFAULT 0, createTime INTEGER DEFAULT 0)");
-	Notify_ExecSQLIgnore("CREATE TABLE IF NOT EXISTS member_notify_setting (memberId INTEGER PRIMARY KEY, siteInboxEnabled INTEGER DEFAULT 1, emailEnabled INTEGER DEFAULT 1, updateTime INTEGER DEFAULT 0)");
 	/* 一个索引同时支持未读统计和收件箱。IS 0 将旧数据中的 NULL 也归入非未读一组。 */
 	if (sqlite3_exec(G_DB,
+		"CREATE TABLE IF NOT EXISTS notify_message (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT DEFAULT '', content TEXT DEFAULT '', type TEXT DEFAULT 'manual', sourcePlugin TEXT DEFAULT '', bizType TEXT DEFAULT '', bizId INTEGER DEFAULT 0, actionUrl TEXT DEFAULT '', payloadJson TEXT DEFAULT '', senderAdminId INTEGER DEFAULT 0, sendType TEXT DEFAULT 'users', createTime INTEGER DEFAULT 0);"
+		"CREATE TABLE IF NOT EXISTS notify_recipient (id INTEGER PRIMARY KEY AUTOINCREMENT, messageId INTEGER DEFAULT 0, memberId INTEGER DEFAULT 0, isRead INTEGER DEFAULT 0, readTime INTEGER DEFAULT 0, isDelete INTEGER DEFAULT 0, deleteTime INTEGER DEFAULT 0, createTime INTEGER DEFAULT 0);"
+		"CREATE TABLE IF NOT EXISTS member_notify_setting (memberId INTEGER PRIMARY KEY, siteInboxEnabled INTEGER DEFAULT 1, emailEnabled INTEGER DEFAULT 1, updateTime INTEGER DEFAULT 0);"
 		"CREATE INDEX IF NOT EXISTS idx_notify_inbox ON notify_recipient(memberId,(isRead IS 0)) WHERE isDelete=0;"
-		"DROP INDEX IF EXISTS idx_notify_recipient_member;", NULL, NULL, NULL) != SQLITE_OK)
-		printf("[notify] inbox indexes: %s\n", sqlite3_errmsg(G_DB));
-	Notify_ExecSQLIgnore("CREATE INDEX IF NOT EXISTS idx_notify_recipient_message ON notify_recipient(messageId)");
+		"DROP INDEX IF EXISTS idx_notify_recipient_member;"
+		"CREATE INDEX IF NOT EXISTS idx_notify_recipient_message ON notify_recipient(messageId);", NULL, NULL, NULL) != SQLITE_OK) return false;
 	/* 按 id 合并索引中的两组记录，只为当前页加载收件信息和正文。 */
 	notifyInbox.total = DB_PageSQL("COUNT(*)", "notify_recipient WHERE memberId=? AND isDelete=0",
 		"", NULL, SQL_PREPARE_DEFAULT);
-	if (sqlite3_prepare_v3(G_DB,
+	return notifyInbox.total && sqlite3_prepare_v3(G_DB,
 		"SELECT r.id,r.messageId,r.isRead,r.readTime,m.title,m.content,m.type,m.actionUrl,m.createTime "
 		"FROM (SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=1 "
 		"UNION ALL SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=0 "
 		"ORDER BY id DESC LIMIT ? OFFSET ?) page "
 		"JOIN notify_recipient r ON r.id=page.id JOIN notify_message m ON m.id=r.messageId ORDER BY r.id DESC",
-		-1, SQL_PREPARE_DEFAULT, &notifyInbox.rows, NULL) != SQLITE_OK || !notifyInbox.total)
-		printf("[notify] inbox query: %s\n", sqlite3_errmsg(G_DB));
+		-1, SQL_PREPARE_DEFAULT, &notifyInbox.rows, NULL) == SQLITE_OK;
 }

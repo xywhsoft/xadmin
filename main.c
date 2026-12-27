@@ -79,7 +79,7 @@ static bool Logs_RunScheduledCleanup(sqlite3* db, str* message);
 #include "src/api/v1/mfa.c"
 enum XAdminStartupPhase {
 	XA_START_NONE, XA_START_SESSION, XA_START_AUTH, XA_START_STANDALONE,
-	XA_START_MAIL, XA_START_MENU, XA_START_LOGS, XA_START_FORM, XA_START_PLUGINS
+	XA_START_MENU, XA_START_LOGS, XA_START_FORM, XA_START_PLUGINS
 };
 static enum XAdminStartupPhase G_StartupPhase;
 #include "route_http/index.h"
@@ -174,13 +174,9 @@ static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 	/* SQL 与业务缓存复用 v1。这里不执行历史数据修复/重新安装。 */
 	G_StartupPhase = XA_START_AUTH;
 	if (!Auth_CompileSQL()) return false;
-	Member_Init(); Notify_Init(); Attachment_Init(); Sched_Init();
+	Member_Init(); Attachment_Init(); Sched_Init();
 	G_StartupPhase = XA_START_STANDALONE;
 	if (!StandalonePage_Init()) return false;
-#if XADMIN_WITH_SMTP
-	G_StartupPhase = XA_START_MAIL;
-	Mail_Init();
-#endif
 	G_StartupPhase = XA_START_MENU;
 	if (!Menu_Init()) return false;
 	G_StartupPhase = XA_START_LOGS;
@@ -189,10 +185,14 @@ static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 	Option_Init(); Form_Init();
 	Form_TemplateRegistryInit(); /* {{#form}} 扩展注册表，晚于全部模板编译点声明 */
 	if (!Content_Init()) return false;
-	if (!DB_BeginWrite() || !DB_EndWrite(Menu_EnsureBuiltins())) {
-		printf("[menu] built-in menu init failed\n");
-		return false;
-	}
+	if (!DB_BeginWrite()) return false;
+	bool ready = Notify_Init();
+#if XADMIN_WITH_SMTP
+	ready = ready && Mail_Init();
+#endif
+	ready = ready && Menu_EnsureBuiltins();
+	if (!ready) printf("[xadmin][error] notification, mail or menu init failed: %s\n", sqlite3_errmsg(G_DB));
+	if (!DB_EndWrite(ready)) return false;
 	G_StartupPhase = XA_START_PLUGINS;
 	PluginHost_ContextInit(host);
 	if (!PluginHost_Init()) return false;
@@ -264,7 +264,7 @@ void ServiceUnit(XS_HostInfo* host)
 	G_Ready = false;
 	if (G_StartupPhase >= XA_START_PLUGINS) Plugin_StopPeriodic();
 #if XADMIN_WITH_SMTP
-	if (G_StartupPhase >= XA_START_MAIL) Mail_Unit();
+	if (G_StartupPhase >= XA_START_PLUGINS) Mail_Unit();
 #endif
 	if (G_StartupPhase >= XA_START_STANDALONE) Sched_Unit();
 	if (G_StartupPhase >= XA_START_PLUGINS) PluginHost_Unit();

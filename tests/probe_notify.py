@@ -133,9 +133,19 @@ def main():
             return db.execute(statement, params).fetchall()
 
     sql('CREATE INDEX IF NOT EXISTS idx_notify_recipient_member ON notify_recipient(memberId,isDelete,isRead)')
+    for name in ('idx_notify_recipient_message', 'idx_mail_task_due'):
+        sql(f'CREATE TABLE {name}(x)')
+        with server(target, port, ready_status=503):
+            assert sql("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_notify_%'") == [
+                ('idx_notify_recipient_member',)]
+            assert not sql("SELECT 1 FROM sqlite_master WHERE name='mail_template'")
+            assert not sql("SELECT 1 FROM menu WHERE href='/admin/view/member/mail'")
+        sql(f'DROP TABLE {name}')
     with server(target, port):
         indexes = {row[1] for row in sql('PRAGMA index_list(notify_recipient)')}
         assert 'idx_notify_inbox' in indexes and 'idx_notify_recipient_member' not in indexes
+        assert 'idx_notify_recipient_message' in indexes
+        assert sql("SELECT 1 FROM sqlite_master WHERE name='idx_mail_task_due' AND type='index'")
         r = smoke.request
         # 管理员登录
         s, h, b = r(port, 'POST', '/admin/login', {'username': smoke.USER,
