@@ -9,6 +9,7 @@ sqlite3_stmt* stmt_menu_add = NULL;
 sqlite3_stmt* stmt_menu_put = NULL;
 sqlite3_stmt* stmt_menu_del = NULL;
 sqlite3_stmt* stmt_menu_chk = NULL;
+static sqlite3_stmt* stmt_menu_cycle = NULL;
 sqlite3_stmt* stmt_menu_tree = NULL;
 
 
@@ -46,11 +47,17 @@ static bool Menu_CompileSQL(void)
 		return false;
 	}
 
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) as cnt FROM menu WHERE parent = ? AND isDelete = 0", -1, SQL_PREPARE_DEFAULT, &stmt_menu_chk, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT 1 FROM menu WHERE parent=? AND isDelete=0 LIMIT 1", -1, SQL_PREPARE_DEFAULT, &stmt_menu_chk, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_chk] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
+
+	/* UNION 对访问过的 ID 去重，旧数据中存在环时也能终止。 */
+	if (sqlite3_prepare_v3(G_DB, "WITH RECURSIVE chain(id) AS (VALUES(?1) UNION "
+		"SELECT m.parent FROM menu m JOIN chain c ON m.id=c.id WHERE m.parent>0) "
+		"SELECT 1 FROM chain WHERE id=?2 LIMIT 1", -1, SQL_PREPARE_DEFAULT, &stmt_menu_cycle, NULL) != SQLITE_OK)
+		return false;
 
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href FROM menu WHERE isDelete = 0 AND visible = 1 ORDER BY sort ASC, id ASC", -1, SQL_PREPARE_DEFAULT, &stmt_menu_tree, NULL);
 	if ( iRet != SQLITE_OK ) {
@@ -127,33 +134,40 @@ static xvalue* Menu_BuildTree(void)
 	return NULL;
 }
 
-// 检查菜单是否有子菜单
-int Menu_HasChildren(int iID)
+typedef struct {
+	int64 parent;
+	const char *title, *icon;
+	int type;
+	const char *openType, *href;
+	int sort, visible;
+	const char* remark;
+} MenuFields;
+
+/* 查询、添加和修改共用前九个参数。字符串由调用方保留至语句重置。 */
+static bool Menu_BindFields(sqlite3_stmt* stmt, const MenuFields* item)
 {
-	sqlite3_bind_int(stmt_menu_chk, 1, iID);
-	int iCount = 0;
-	if ( sqlite3_step(stmt_menu_chk) == SQLITE_ROW ) {
-		iCount = sqlite3_column_int(stmt_menu_chk, 0);
-	}
-	sqlite3_reset(stmt_menu_chk);
-	return iCount;
+	return sqlite3_bind_int64(stmt, 1, item->parent) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, item->title, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, item->icon ? item->icon : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 4, item->type) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, item->openType ? item->openType : "_component", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 6, item->href ? item->href : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 7, item->sort) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 8, item->visible) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 9, item->remark ? item->remark : "", -1, SQLITE_STATIC) == SQLITE_OK;
 }
 
-
-
-/* 内置菜单沿用编辑器的写语句。查询也使用相同的前九个参数。 */
-static bool Menu_BindBuiltin(sqlite3_stmt* stmt, int64 parent, const char* title, const char* href,
-	const char* icon, int sort, const char* remark)
+static int64 Menu_Save(int64 id, const MenuFields* item)
 {
-	return sqlite3_bind_int64(stmt, 1, parent) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, 2, title, -1, SQLITE_STATIC) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, 3, icon, -1, SQLITE_STATIC) == SQLITE_OK &&
-		sqlite3_bind_int(stmt, 4, parent ? 1 : 0) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, 5, parent ? "_component" : "", -1, SQLITE_STATIC) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, 6, href, -1, SQLITE_STATIC) == SQLITE_OK &&
-		sqlite3_bind_int(stmt, 7, sort) == SQLITE_OK &&
-		sqlite3_bind_int(stmt, 8, 1) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, 9, remark, -1, SQLITE_STATIC) == SQLITE_OK;
+	sqlite3_stmt* stmt = id ? stmt_menu_put : stmt_menu_add;
+	int64 now = XAdmin_UnixNowUs();
+	if (!Menu_BindFields(stmt, item) || sqlite3_bind_int64(stmt, 10, now) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 11, id ? id : now) != SQLITE_OK) {
+		DB_ResetStatement(stmt);
+		return 0;
+	}
+	if (!DB_Write(stmt, true)) return 0;
+	return id ? id : sqlite3_last_insert_rowid(G_DB);
 }
 
 static int64 Menu_EnsureBuiltin(int64 parent, const char* title, const char* href, const char* icon, int sort, const char* remark)
@@ -168,22 +182,13 @@ static int64 Menu_EnsureBuiltin(int64 parent, const char* title, const char* hre
 #undef MENU_MATCH
 	sqlite3_stmt* stmt = NULL;
 	if (sqlite3_prepare_v2(G_DB, lookup, -1, &stmt, NULL) != SQLITE_OK) return 0;
-	int rc = Menu_BindBuiltin(stmt, parent, title, href, icon, sort, remark) ? sqlite3_step(stmt) : SQLITE_ERROR;
+	MenuFields item = {parent, title, icon, parent ? 1 : 0, parent ? "_component" : "", href, sort, 1, remark};
+	int rc = Menu_BindFields(stmt, &item) ? sqlite3_step(stmt) : SQLITE_ERROR;
 	int64 id = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
 	bool current = rc == SQLITE_ROW && sqlite3_column_int(stmt, 1);
 	sqlite3_finalize(stmt);
 	if (rc != SQLITE_ROW && rc != SQLITE_DONE) return 0;
-	if (current) return id;
-
-	stmt = id ? stmt_menu_put : stmt_menu_add;
-	int64 now = XAdmin_UnixNowUs();
-	if (!Menu_BindBuiltin(stmt, parent, title, href, icon, sort, remark) ||
-		sqlite3_bind_int64(stmt, 10, now) != SQLITE_OK || sqlite3_bind_int64(stmt, 11, id ? id : now) != SQLITE_OK) {
-		DB_ResetStatement(stmt);
-		return 0;
-	}
-	if (!DB_Write(stmt, true)) return 0;
-	return id ? id : sqlite3_last_insert_rowid(G_DB);
+	return current ? id : Menu_Save(id, &item);
 }
 
 static bool Menu_EnsureBuiltins(void)
@@ -237,5 +242,6 @@ void Menu_Unit()
 	sqlite3_finalize(stmt_menu_put);
 	sqlite3_finalize(stmt_menu_del);
 	sqlite3_finalize(stmt_menu_chk);
+	sqlite3_finalize(stmt_menu_cycle);
 	sqlite3_finalize(stmt_menu_tree);
 }

@@ -106,6 +106,7 @@ def check_menu_tree(port, db):
             (root+5, root+4, 'orphan', 0, 1, '', ''),
             (root+6, root+7, 'cycle', 0, 1, '', ''),
             (root+7, root+6, 'cycle', 0, 1, '', ''),
+            (12346, 0, 'peer', 0, 0, '', ''),
             (12345, None, 'other', 2, 1, '', '')])
     status, _, raw = request(port, 'GET', '/admin/menu', cookie=cookie)
     tree = json.loads(raw)
@@ -115,6 +116,31 @@ def check_menu_tree(port, db):
     assert first == dict(id=root+1, title='first', type=1, icon='', openType='_iframe', href='/first')
     assert second['id'] == root+2 and [c['id'] for c in second['children']] == [root+3]
     print('PASS 64-bit menu hierarchy, stable sibling order and hidden or disconnected branches')
+
+    def edit(method, data=None, query='', expected=True):
+        status, _, body = request(port, method, '/admin/option/menu' + query, data, cookie)
+        reply = json.loads(body)
+        assert status == 200 and reply['result'] is expected, reply
+        return reply.get('data')
+
+    rows = {row['id']: row for row in edit('GET')}
+    assert rows[root]['title'] == 'root' and rows[root+1]['parent'] == root
+    assert request(port, 'GET', f'/admin/view/option/menu/edit?id={root+1}', cookie=cookie)[0] == 200
+    edit('PUT', dict(rows[root], title='updated'))
+    edit('POST', dict(parent=root, title='added', type=1, visible=1))
+    edit('DELETE', query=f'?id={root}', expected=False)
+    edit('DELETE', query=f'?id={root+1}x', expected=False)
+    edit('DELETE', query=f'?id={root+1}')
+    current = {row['id']: row for row in edit('GET')}
+    assert current[12345] == rows[12345] and current[12346] == rows[12346]
+    assert current[root]['title'] == 'updated' and root+1 not in current
+    assert [row['parent'] for row in current.values() if row['title'] == 'added'] == [root]
+    with db:
+        db.executemany('INSERT INTO menu(id,parent,title) VALUES(?,?,?)',
+                       [(root+i, root+i-1 if i > 20 else root, 'level') for i in range(20, 90)])
+    edit('PUT', dict(rows[root], parent=root+89), expected=False)
+    assert db.execute('SELECT parent FROM menu WHERE id=?', (root,)).fetchone() == (0,)
+    print('PASS 64-bit menu edits, leaf deletion and deep cycle rejection')
 
 
 def route_recovery():
