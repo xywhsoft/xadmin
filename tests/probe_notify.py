@@ -89,12 +89,21 @@ def check_worker():
         assert not result['running'] and result['pendingCount'] == 0
         assert abs(time.time() - result['lastRunTime']) < 30
         assert (result['lastLimit'], result['lastConcurrency'], result['lastSuccess'], result['lastFail']) == (60, 1, 3, 1)
-        db.execute("DELETE FROM mail_task WHERE status='pending'")
-        db.execute("INSERT INTO mail_task(id,subject) VALUES(7,'manual')")
+        # Retrying a single task must not bypass backoff for earlier queue entries.
+        db.execute("UPDATE mail_task SET subject='manual' WHERE id IN(2,6)")
+        db.execute("INSERT INTO mail_task(id,subject,status) VALUES(7,'manual','fail')")
         db.commit()
-        _, _, data = smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)
+        delayed = 'SELECT id,status,retryCount,nextRetryAt FROM mail_task WHERE id IN(2,6) ORDER BY id'
+        before = db.execute(delayed).fetchall()
+        _, _, data = smoke.request(port, 'POST', '/admin/member/mail/retry', {'id': 7}, cookie)
         assert json.loads(data)['result']
         wait_for("SELECT 1 FROM mail_task WHERE id=7 AND status='success'")
+        assert db.execute(delayed).fetchall() == before
+        _, _, data = smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)
+        assert json.loads(data)['result']
+        wait_for("SELECT 1 FROM mail_task WHERE id=6 AND status='success'")
+        assert db.execute("SELECT taskId FROM mail_log WHERE status='success' ORDER BY id").fetchall() == [
+            (1,), (5,), (7,), (2,), (6,)]
         # A slow test send must let the same admin keep using the site.
         hold.touch()
         probe.touch()

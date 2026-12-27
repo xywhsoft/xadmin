@@ -277,7 +277,7 @@ static bool Mail_SendOne(const xvalue* cfg, const xsmtpclientconfig* config, con
 /* 后台路由和工作线程在 G_RequestLock 下交换运行状态和配置。
  * 停止信号也在投递之间检查，退出不必等完整批次。 */
 static xatomic32 G_MailStop;
-static bool G_MailRunning, G_MailForceRun;
+static bool G_MailRunning, G_MailForceRun, G_MailRetryRequested;
 static int64 G_MailLastSuccess, G_MailLastFail, G_MailLastRun, G_MailLastLimit;
 static xthread* G_MailThread;
 
@@ -452,8 +452,8 @@ static int32 Mail_ThreadProc(ptr param)
 		int64 interval = Mail_ScanInterval(cfg);
 		int64 now = XAdmin_UnixNowUs();
 		bool force = G_MailForceRun;
-		G_MailForceRun = false;
-		bool due = force || !lastRun || now >= lastRun + interval * 1000000;
+		bool due = force || G_MailRetryRequested || !lastRun || now >= lastRun + interval * 1000000;
+		G_MailForceRun = G_MailRetryRequested = false;
 		if (!due || !Mail_Enabled(cfg) || !Mail_GetBool(cfg, "mail_queue_enabled", true)) {
 			if (due) lastRun = now;
 			xrtMutexUnlock(G_RequestLock);
@@ -603,7 +603,8 @@ static bool Mail_RetryTask(int64 taskId, str* outMessage)
 		sqlite3_finalize(stmt);
 		if (ok) {
 			message = "邮件任务已重新加入待发送队列";
-			G_MailForceRun = true;
+			/* 仅唤醒队列。本条的 nextRetryAt 已清零，其他任务仍按原时间重试。 */
+			G_MailRetryRequested = true;
 		} else if (sqlite3_prepare_v2(G_DB, "SELECT status FROM mail_task WHERE id=?", -1, &stmt, NULL) == SQLITE_OK) {
 			sqlite3_bind_int64(stmt, 1, taskId);
 			int rc = sqlite3_step(stmt);
@@ -685,7 +686,7 @@ static bool Mail_Init(void)
 static void Mail_Start(void)
 {
 	xrtAtomic32Init(&G_MailStop, 0);
-	G_MailRunning = G_MailForceRun = false;
+	G_MailRunning = G_MailForceRun = G_MailRetryRequested = false;
 	G_MailLastSuccess = G_MailLastFail = G_MailLastRun = G_MailLastLimit = 0;
 	G_MailThread = xrtThreadCreate(Mail_ThreadProc, NULL, 0);
 }
