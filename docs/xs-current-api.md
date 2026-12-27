@@ -8,7 +8,7 @@ Windows x64 运行时基于 XServer 1.0.0 `108d11c` 和该提交锁定的 XRT 2.
 
 同步 HTTP 响应失败时，请求入口返回 `XS_HTTP_ERROR`，由 xs 关闭连接并停止处理后续流水线请求。异步路由仍以 `XS_TAKEOVER` 交接连接，使用各自的发送截止时间并负责关闭。
 
-插件编译从站点根目录加载 `plugin_sdk` 和 `include`，XS 可执行文件可以单独放置。C 计划任务用 `xrtPathExecutable()` 定位当前 XS，并通过 `dev_inc` 读取站点 SDK。每次运行用独立的日志 ID 命名临时文件，旧版遗留的 `data/sched/cache/value_util.h` 可以保留。
+插件编译从站点根目录加载 `plugin_sdk` 和 `include`，XS 可执行文件可以单独放置。插件的 `XAdminHostContext.exe_path` 和 C 计划任务都用 `xrtPathExecutable()` 定位当前 XS，`app_path` 仍指向站点根目录。C 任务通过 `dev_inc` 读取站点 SDK，每次运行用独立的日志 ID 命名临时文件，旧版遗留的 `data/sched/cache/value_util.h` 可以保留。
 
 C 任务的 `TaskInfo` 包含调度与执行类型、重叠策略、工作目录以及本次运行的源码、配置和参数文件路径。显式设置的 `workDir` 同时用于子进程和 `TaskInfo.work_dir`。留空时 C 任务沿用站点目录，Shell 任务沿用站点下的 `data/sched` 目录。升级时请确认已配置的工作目录存在。
 

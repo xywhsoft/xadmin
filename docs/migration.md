@@ -606,7 +606,7 @@ smoke 40 PASS + write_regression PASS。
 
 **宿主**（modules/plugin_host.h）：
 - PluginInstance 内嵌 hostContext（实例存续期有效，随代际复用）；G_PluginHostContextTemplate 宿主公共段在业务启动时经 PluginHost_ContextInit(host) 填充一次
-- 路径取自 v3 实际布局：web=host->Path（wwwroot）、site/attachment 借 StandalonePage/Attachment 模块现值、db=OptionPath 同源；exe_path 按部署约定 AppPath/xs.exe 派生（xs 无 exe 路径 API）
+- web 取自 host->Path（wwwroot），site/attachment 借用 StandalonePage/Attachment 模块现值，db 与 OptionPath 同源。exe_path 通过 xrtPathExecutable() 获取当前 XS 的绝对路径。
 - Plugin_Start 在标量槽位之外并行注入 &inst->hostContext（旧槽位 1-6 保留不破坏存量插件）
 - settings 保存/回滚两路径同步刷新 hostContext.option_table（防配置换代悬垂指针）
 

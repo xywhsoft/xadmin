@@ -312,7 +312,9 @@ static void HelloSdk_RequestHostCtx(XS_ServerObject s, XS_HostObject h, XS_Reque
 	if (ctx->option_table) score++;
 	if (ctx->db_path && strstr(ctx->db_path, "db")) score++;
 	if (ctx->template_path && strstr(ctx->template_path, "template")) score++;
-	if (ctx->exe_path && strstr(ctx->exe_path, "xs.exe")) score++;
+	char* exe = xrtPathExecutable();
+	if (exe && ctx->exe_path && !strcmp(ctx->exe_path, exe)) score++;
+	xrtFree(exe);
 	if (ctx->web_path && ctx->web_path[0]) score++;
 	xrtValueObjectSetNew(tbl, xrtStrView("result"), xrtValueBool(score >= 10));
 	xrtValueObjectSetNew(tbl, xrtStrView("score"), xrtValueInt(score));

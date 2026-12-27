@@ -694,6 +694,8 @@ def checks(port, target, protected=False, functional_only=False):
     assert json.loads(body)['result'], body
     status, _, body = request(port, 'GET', '/api/plugin/hello-sdk/ping')
     assert status == 200 and json.loads(body)['result'] and json.loads(body)['message'] == 'hello-sdk ok', body
+    status, _, body = request(port, 'GET', '/api/plugin/hello-sdk/hostctx')
+    assert status == 200 and json.loads(body)['result'], body
     status, _, body = request(port, 'GET', '/api/plugin/hello-sdk/temp')
     assert status == 200 and body == b'temp'
     asset = target / 'plugin/hello-sdk/static/large.css'

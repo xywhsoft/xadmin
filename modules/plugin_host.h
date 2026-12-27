@@ -2903,14 +2903,13 @@ static bool PluginHost_Reload(PluginInstance* inst, bool adminRequest)
 
 /* ==================== HostContext 聚合注入 ==================== */
 
-/* 宿主公共段填充：路径取自 v3 实际布局；xs 无 exe 路径 API，按部署约定
- * AppPath/xs.exe 派生。派生串本代持有不释放（与静态路径同生命周期）。 */
+/* XS 可独立于站点部署。宿主持有可执行文件路径，直到所有插件停止。 */
 static void PluginHost_ContextInit(const XS_HostInfo* host)
 {
 	memset(&G_PluginHostContextTemplate, 0, sizeof(G_PluginHostContextTemplate));
 	G_PluginHostContextTemplate.size = (uint32_t)sizeof(XAdminHostContext);
 	G_PluginHostContextTemplate.abi_version = XADMIN_ABI_VERSION;
-	G_PluginHostContextTemplate.exe_path = xrtPathJoin(AppPath, "xs.exe");
+	G_PluginHostContextTemplate.exe_path = xrtPathExecutable();
 	G_PluginHostContextTemplate.app_path = AppPath;
 	G_PluginHostContextTemplate.web_path = host && host->Path ? host->Path : "";
 	G_PluginHostContextTemplate.db_path = DBPath;
