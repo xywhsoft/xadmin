@@ -90,6 +90,10 @@ def main():
         assert call('content/advisor', bad)['status'] == 'error'
         call('content/save', bad, False)
         assert call('content/save', dict(spec=spec, expectedRevision=0))['revision'] == 1
+        listing = call('content/types?limit=1')
+        assert listing['count'] == 1 and listing['items'] == [call('content/type?xid=' + xid)]
+        for page in (2, 21474838, 4294967297, 9223372036854775807):
+            assert call(f'content/types?limit=100&page={page}') == {'count': 1, 'items': []}
         call('content/save', dict(spec=spec, expectedRevision=0), False)
         call('content/generate', dict(xid=xid, expectedRevision=2), False)
         assert not (site / 'plugin' / xid).exists()
@@ -113,6 +117,8 @@ def main():
         assert request(port, 'GET', '/api/plugin/' + xid + '/list')[0] == 200
         current = call('content/revisions?xid=' + xid + '&revision=2')
         assert current['title'] == 'Library'
+        call('content/revisions?xid=' + xid + '&revision=' + '2'.zfill(31) + '9', ok=False)
+        assert call('content/revisions?xid=' + xid + '&revision=%20' + '2'.zfill(64)) == current
         added = dict(spec, fields=spec['fields'] + [dict(name='stars',type='integer')])
         preview = call('content/advisor', added)
         assert preview['engine'] == 'native-core' and preview['columns'][0]['action'] == 'add', preview

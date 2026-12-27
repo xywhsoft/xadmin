@@ -931,27 +931,34 @@ static bool Content_FindModelIdAndRevision(const char* xid, int* pModelId, int* 
 	return found;
 }
 
-static xvalue* Content_ListModels(int page, int limit)
+#define CONTENT_MODEL_SELECT "SELECT id,xid,name,namespace,title,description,icon,table_name,status,field_count," \
+	"current_revision,applied_revision,generated_plugin_xid,spec_json,spec_hash,create_time,update_time FROM content_model "
+
+static xvalue* Content_ListModels(int64 page, int64 limit)
 {
-	sqlite3_stmt* stmt = NULL;
+	sqlite3_stmt* count = NULL;
 	xvalue* data = ValueObject();
 	xvalue* rows = ValueArray();
-	int offset, total = 0;
 	if (page <= 0) page = 1;
 	if (limit <= 0 || limit > 100) limit = 20;
-	offset = (page - 1) * limit;
-	if (sqlite3_prepare_v2(G_DB, "SELECT COUNT(*) FROM content_model WHERE status <> 'deleted'", -1, &stmt, NULL) == SQLITE_OK) {
-		if (sqlite3_step(stmt) == SQLITE_ROW) total = sqlite3_column_int(stmt, 0);
+	/* Keep count positioned so the page reads the same SQLite snapshot. */
+	bool ok = data && rows && sqlite3_prepare_v2(G_DB, "SELECT COUNT(*) FROM content_model WHERE status <> 'deleted'",
+		-1, &count, NULL) == SQLITE_OK && sqlite3_step(count) == SQLITE_ROW;
+	int64 total = ok ? sqlite3_column_int64(count, 0) : 0;
+	if (total && page - 1 <= (total - 1) / limit) {
+		sqlite3_stmt* stmt = NULL;
+		ok = sqlite3_prepare_v2(G_DB, CONTENT_MODEL_SELECT "WHERE status <> 'deleted' ORDER BY update_time DESC,id DESC LIMIT ? OFFSET ?",
+			-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, limit) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 2, (page - 1) * limit) == SQLITE_OK;
+		int rc = SQLITE_ERROR;
+		while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) ok = ValueArrayOwn(rows, Content_RowToModel(stmt));
 		sqlite3_finalize(stmt);
+		ok = ok && rc == SQLITE_DONE;
 	}
-	if (sqlite3_prepare_v2(G_DB, "SELECT id,xid,name,namespace,title,description,icon,table_name,status,field_count,current_revision,applied_revision,generated_plugin_xid,spec_json,spec_hash,create_time,update_time FROM content_model WHERE status <> 'deleted' ORDER BY update_time DESC,id DESC LIMIT ? OFFSET ?", -1, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int(stmt, 1, limit);
-		sqlite3_bind_int(stmt, 2, offset);
-		while (sqlite3_step(stmt) == SQLITE_ROW) ValueArrayOwn(rows, Content_RowToModel(stmt));
-		sqlite3_finalize(stmt);
-	}
-	ValueSetInt(data, "count", total);
-	ValueSetOwn(data, "items", rows);
+	sqlite3_finalize(count);
+	ok = ok && ValueSetInt(data, "count", total) && ValueSetRef(data, "items", rows);
+	xrtValueRelease(rows);
+	if (!ok) { xrtValueRelease(data); return NULL; }
 	return data;
 }
 
@@ -960,7 +967,7 @@ static xvalue* Content_GetModelByXid(const char* xid)
 	sqlite3_stmt* stmt = NULL;
 	xvalue* model = NULL;
 	if (!Content_IsValidXid(xid)) return NULL;
-	if (sqlite3_prepare_v2(G_DB, "SELECT id,xid,name,namespace,title,description,icon,table_name,status,field_count,current_revision,applied_revision,generated_plugin_xid,spec_json,spec_hash,create_time,update_time FROM content_model WHERE xid = ? AND status <> 'deleted' LIMIT 1", -1, &stmt, NULL) != SQLITE_OK)
+	if (sqlite3_prepare_v2(G_DB, CONTENT_MODEL_SELECT "WHERE xid = ? AND status <> 'deleted' LIMIT 1", -1, &stmt, NULL) != SQLITE_OK)
 		return NULL;
 	Content_BindText(stmt, 1, xid);
 	if (sqlite3_step(stmt) == SQLITE_ROW) model = Content_RowToModel(stmt);

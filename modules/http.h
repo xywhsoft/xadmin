@@ -110,14 +110,20 @@ static int xsReqQueryValue(XS_RequestObject req, const char* name, char* out, si
 {
 	return XA_ReadParam(xrtStrViewN(req->query, req->query_size), '&', name, out, capacity, true, NULL);
 }
-static int64 XA_QueryInteger(XS_RequestObject req, const char* name)
+/* Distinguish an omitted or empty selector from an invalid nonempty one. */
+static bool XA_ReadQueryInteger(XS_RequestObject req, const char* name, int64* value)
 {
 	char local[32], *text;
 	int n = XA_ReadParam(xrtStrViewN(req->query, req->query_size), '&', name, local, sizeof(local), true, &text);
-	int64 value;
-	bool ok = n > 0 && xrtIntParse(xrtStrViewN(text, (size_t)n), 10, XNUMBER_PARSE_SPACE, &value);
+	if (n <= 0 || !xrtIntParse(xrtStrViewN(text, (size_t)n), 10, XNUMBER_PARSE_SPACE, value)) *value = 0;
 	if (text != local) xrtFree(text);
-	return ok ? value : 0;
+	return n > 0;
+}
+static int64 XA_QueryInteger(XS_RequestObject req, const char* name)
+{
+	int64 value;
+	XA_ReadQueryInteger(req, name, &value);
+	return value;
 }
 static bool xsReqRouteValue(XS_RequestObject req, const char* name, xstrview* out)
 {

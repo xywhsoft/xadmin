@@ -44,13 +44,10 @@ void Request_View_Content_PackStore(XS_ServerObject objServer, XS_HostObject obj
 
 void Request_Content_Types(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	int page = 1, limit = 20;
-	char buf[32];
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
-	if (xsReqQueryValue(objReq, "page", buf, sizeof(buf)) && buf[0]) page = atoi(buf);
-	if (xsReqQueryValue(objReq, "limit", buf, sizeof(buf)) && buf[0]) limit = atoi(buf);
-	Content_SendData(objResp, true, NULL, Content_ListModels(page, limit));
+	xvalue* data = Content_ListModels(XA_QueryInteger(objReq, "page"), XA_QueryInteger(objReq, "limit"));
+	Content_SendData(objResp, data != NULL, data ? NULL : "读取模型列表失败", data);
 }
 
 void Request_Content_Type(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -148,11 +145,9 @@ void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost,
 		PluginRoute_SendResult(objResp, false, "模型不存在");
 		return;
 	}
-	char version[32] = {0};
-	xsReqQueryValue(objReq, "revision", version, sizeof(version));
-	int64 requested = 0;
-	if (version[0] && !xrtIntParse(xrtStrView(version), 10, XNUMBER_PARSE_SPACE, &requested)) requested = 0;
-	xvalue* result = version[0] ? Content_RevisionSpec(xid, requested, false) : Content_ListRevisions(modelId);
+	int64 requested;
+	xvalue* result = XA_ReadQueryInteger(objReq, "revision", &requested) ?
+		Content_RevisionSpec(xid, requested, false) : Content_ListRevisions(modelId);
 	Content_SendData(objResp, result != NULL, result ? NULL : "找不到指定修订", result);
 }
 
