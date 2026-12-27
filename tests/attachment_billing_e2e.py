@@ -280,9 +280,10 @@ def main():
         assert balances() == paid
         # Read from the authorized file handle, including when the saved size is stale.
         payload = bytes(range(256)) * 8192
-        file = target / 'data/uploads/free.txt'
+        # The previous response can still hold a read handle on free.txt on Windows.
+        file = target / 'data/uploads/free.zip'
         file.write_bytes(payload)
-        sql(main_db, "UPDATE attachment SET filename='free.zip',ext='zip',mime='application/zip' WHERE xid='free'")
+        sql(main_db, "UPDATE attachment SET path='free.zip',filename='free.zip',ext='zip',mime='application/zip' WHERE xid='free'")
         url = '/attachment?xid=free'
         assert request(args.port, 'GET', url)[0] == 401
         status, headers, body = request(args.port, 'GET', url, extra_headers=bearer)
