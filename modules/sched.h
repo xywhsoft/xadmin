@@ -1135,10 +1135,11 @@ static bool Sched_TaskIsValidForSave(SchedTaskSnapshot* task, str* outMessage)
 		if (outMessage) *outMessage = xrtStrDup("任务代码不能为空");
 		return false;
 	}
-	/* 攻击评审 SCH-8：数值字段拒绝负值（超时/并行/重试/时刻/间隔） */
-	if (task->timeoutSec < 0 || task->parallelLimit < 0 || task->retryCount < 0
-		|| task->retryDelaySec < 0 || task->onceAt < 0 || task->intervalValue < 0
-		|| task->startAt < 0) {
+	if (task->timeoutSec < 0 || task->parallelLimit < 0 || task->retryCount < 0 || task->retryDelaySec < 0) {
+		if (outMessage) *outMessage = xrtStrDup("超时、并行上限、重试次数和重试延迟须为 0 到 2147483647 的整数");
+		return false;
+	}
+	if (task->onceAt < 0 || task->intervalValue < 0 || task->startAt < 0) {
 		if (outMessage) *outMessage = xrtStrDup("数值字段不允许为负");
 		return false;
 	}
@@ -1186,6 +1187,15 @@ static void Sched_BorrowSchedule(xvalue* body, SchedTaskSnapshot* task)
 	task->startAt = Sched_ReadTime(body, "startAt", "startAtText");
 }
 
+/* 缺省为 0。先校验再转成 int，避免溢出把并行上限变成无限制。 */
+static int Sched_ReadLimit(xvalue* body, const char* key)
+{
+	xvalue* field = ValueGet(body, key);
+	int64 n;
+	if (!field) return 0;
+	return xrtValueGetInt(field, &n) && n >= 0 && n <= INT_MAX ? (int)n : -1;
+}
+
 static void Sched_BorrowTask(xvalue* body, SchedTaskSnapshot* task)
 {
 	Sched_BorrowSchedule(body, task);
@@ -1195,13 +1205,13 @@ static void Sched_BorrowTask(xvalue* body, SchedTaskSnapshot* task)
 	task->sShellType = Sched_Field(body, "shellType", "cmd");
 	task->sCodeText = Sched_Field(body, "codeText", "");
 	task->sCustomText = Sched_Field(body, "customText", "");
-	task->timeoutSec = (int)ValueInt(body, "timeoutSec");
+	task->timeoutSec = Sched_ReadLimit(body, "timeoutSec");
 	task->sOverlapPolicy = Sched_Field(body, "overlapPolicy", "skip");
 	task->sMisfirePolicy = Sched_Field(body, "misfirePolicy", "skip");
 	task->sWorkDir = Sched_Field(body, "workDir", "");
-	task->parallelLimit = (int)ValueInt(body, "parallelLimit");
-	task->retryCount = (int)ValueInt(body, "retryCount");
-	task->retryDelaySec = (int)ValueInt(body, "retryDelaySec");
+	task->parallelLimit = Sched_ReadLimit(body, "parallelLimit");
+	task->retryCount = Sched_ReadLimit(body, "retryCount");
+	task->retryDelaySec = Sched_ReadLimit(body, "retryDelaySec");
 }
 
 static bool Sched_WriteTask(sqlite3_stmt** statement, const SchedTaskSnapshot* task, int64 id, bool keepEnabled)

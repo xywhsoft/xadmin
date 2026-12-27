@@ -97,6 +97,22 @@ def main():
         assert ret['result'], b
         shell_id = ret['id']
 
+        limits = dict(name='probe-limits', execType='shell', shellType=shell, codeText='echo limits',
+                      scheduleType='interval', intervalValue=60, overlapPolicy='parallel', enabled=False)
+        for field, value in [('parallelLimit', 2**32), ('timeoutSec', 2**32 + 2), ('retryCount', 1 - 2**32),
+                             ('retryDelaySec', 2**32 + 5), ('parallelLimit', 1.5), ('parallelLimit', '1')]:
+            _, _, b = r(PORT, 'POST', '/admin/sched/task/save', dict(limits, **{field: value}), ck)
+            assert not json.loads(b)['result'], (field, value, b)
+        _, _, b = r(PORT, 'PUT', '/admin/sched/task/save', dict(limits, id=shell_id, parallelLimit=2**32), ck)
+        assert not json.loads(b)['result'], b
+        _, _, b = r(PORT, 'POST', '/admin/sched/import', [
+            dict(limits, name='bad-limit', parallelLimit=2**32), dict(limits, parallelLimit=2**31 - 1)], ck)
+        imported = json.loads(b)
+        assert (imported['count'], imported['failed']) == (1, 1), b
+        with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
+            rows = db.execute("SELECT name,parallelLimit FROM sched_task WHERE name IN ('probe-limits','bad-limit')")
+            assert rows.fetchall() == [('probe-limits', 2**31 - 1)]
+
         # 校验失败分支（缺代码）
         s, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
             'name': 'bad', 'execType': 'shell', 'scheduleType': 'once',
