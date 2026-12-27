@@ -200,6 +200,18 @@ static bool Menu_EnsureBuiltins(void)
 	int64 parent = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
 	sqlite3_finalize(stmt);
 	if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
+#if XADMIN_WITH_SMTP
+	/* 邮件任务沿用已有菜单的分组、标题和可见性。 */
+	if (sqlite3_prepare_v2(G_DB, "SELECT 1 FROM menu WHERE isDelete=0 AND href='/admin/view/member/mail' LIMIT 1",
+		-1, &stmt, NULL) != SQLITE_OK) return false;
+	rc = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	if (rc == SQLITE_DONE) {
+		const MenuFields mail = {0, "邮件任务", "layui-icon layui-icon-email", 1, "_iframe",
+			"/admin/view/member/mail", 401700, 1, "前台用户邮件任务与发送记录"};
+		if (!Menu_Save(0, &mail)) return false;
+	} else if (rc != SQLITE_ROW) return false;
+#endif
 	if (parent > 0 && !Menu_EnsureBuiltin(parent, "站内信管理", "/admin/view/member/notify",
 		"layui-icon layui-icon-notice", 401600, "前台用户站内信发送与查看")) return false;
 
