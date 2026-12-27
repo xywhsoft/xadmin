@@ -207,17 +207,21 @@ def run(args):
         assert f'共 {old_count} 条' in run[2] and retained() == [('1',)]
         print('PASS unique managed daily task, protected lifecycle and automatic deletion at configured retention')
 
-        seed_logs(); previous = last_run(task_id)
-        sql("CREATE TRIGGER fail_policy_cleanup BEFORE DELETE ON logs BEGIN SELECT RAISE(ABORT,'cleanup test failure'); END")
-        call('POST', f'/admin/sched/task/run?id={task_id}', cookie=cookie)
-        wait_run(task_id, previous, 'failed')
-        assert len(retained()) == 3
-        assert sql('SELECT lastStatus,retryState FROM sched_task WHERE id=?', (task_id,)) == [('retrying', 1)]
-        sql('DROP TRIGGER fail_policy_cleanup')
-        previous = last_run(task_id)
-        call('POST', f'/admin/sched/task/run?id={task_id}', cookie=cookie)
-        wait_run(task_id, previous)
-        assert retained() == [('1',)]
+        for failure in ("ABORT,'cleanup test failure'", "FAIL,'partial cleanup'", 'IGNORE'):
+            seed_logs(); previous = last_run(task_id)
+            sql("CREATE TRIGGER fail_policy_cleanup BEFORE DELETE ON logs WHEN OLD.uri='/__policy/log' "
+                f"AND OLD.user='10' BEGIN SELECT RAISE({failure}); END")
+            call('POST', '/admin/logs/clear', cookie=cookie, success=False)
+            assert len(retained()) == 3
+            call('POST', f'/admin/sched/task/run?id={task_id}', cookie=cookie)
+            wait_run(task_id, previous, 'failed')
+            assert len(retained()) == 3
+            assert sql('SELECT lastStatus,retryState FROM sched_task WHERE id=?', (task_id,)) == [('retrying', 1)]
+            sql('DROP TRIGGER fail_policy_cleanup')
+            previous = last_run(task_id)
+            call('POST', f'/admin/sched/task/run?id={task_id}', cookie=cookie)
+            wait_run(task_id, previous)
+            assert retained() == [('1',)]
 
         seed_logs(); previous = last_run(task_id)
         stop()

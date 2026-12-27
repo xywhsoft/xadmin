@@ -59,8 +59,7 @@ void Request_Logs_Clear(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		
 		// 清理数据库
 		int days = Global_Int("admin_log_retention_days");
-		sqlite3_bind_int64(stmt_logs_clear, 1, Logs_ExpiryCutoff(days));
-		if (ReplyIfWriteFailed(objResp, DB_Write(stmt_logs_clear, false))) return;
+		if (ReplyIfWriteFailed(objResp, Logs_ClearExpired(G_DB, days, NULL))) return;
 		
 		// 返回结果
 		xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\":true,\"message\":\"%d天前的日志已清理！\",\"retentionDays\":%d}", days, days);
