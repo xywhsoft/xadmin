@@ -141,6 +141,83 @@ int Menu_HasChildren(int iID)
 
 
 
+/* 内置菜单沿用编辑器的写语句。查询也使用相同的前九个参数。 */
+static bool Menu_BindBuiltin(sqlite3_stmt* stmt, int64 parent, const char* title, const char* href,
+	const char* icon, int sort, const char* remark)
+{
+	return sqlite3_bind_int64(stmt, 1, parent) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, title, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, icon, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 4, parent ? 1 : 0) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, parent ? "_component" : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 6, href, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 7, sort) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 8, 1) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 9, remark, -1, SQLITE_STATIC) == SQLITE_OK;
+}
+
+static int64 Menu_EnsureBuiltin(int64 parent, const char* title, const char* href, const char* icon, int sort, const char* remark)
+{
+	/* 旧版内容管理可能只有模型链接。已存在分组时优先保留分组 ID。 */
+#define MENU_MATCH "SELECT id,parent IS ?1 AND title IS ?2 AND icon IS ?3 AND type IS ?4 AND openType IS ?5 " \
+	"AND href IS ?6 AND sort IS ?7 AND visible IS ?8 AND remark IS ?9 FROM menu WHERE isDelete=0 AND "
+	const char* lookup = parent
+		? MENU_MATCH "href=?6 ORDER BY id LIMIT 1"
+		: MENU_MATCH "(href='/admin/view/content' OR title IN ('内容管理','内容模型','Content Model')) "
+			"ORDER BY (title=?2 AND type=0) DESC,id LIMIT 1";
+#undef MENU_MATCH
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB, lookup, -1, &stmt, NULL) != SQLITE_OK) return 0;
+	int rc = Menu_BindBuiltin(stmt, parent, title, href, icon, sort, remark) ? sqlite3_step(stmt) : SQLITE_ERROR;
+	int64 id = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
+	bool current = rc == SQLITE_ROW && sqlite3_column_int(stmt, 1);
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_ROW && rc != SQLITE_DONE) return 0;
+	if (current) return id;
+
+	stmt = id ? stmt_menu_put : stmt_menu_add;
+	int64 now = XAdmin_UnixNowUs();
+	if (!Menu_BindBuiltin(stmt, parent, title, href, icon, sort, remark) ||
+		sqlite3_bind_int64(stmt, 10, now) != SQLITE_OK || sqlite3_bind_int64(stmt, 11, id ? id : now) != SQLITE_OK) {
+		DB_ResetStatement(stmt);
+		return 0;
+	}
+	if (!DB_Write(stmt, true)) return 0;
+	return id ? id : sqlite3_last_insert_rowid(G_DB);
+}
+
+static bool Menu_EnsureBuiltins(void)
+{
+	sqlite3_stmt* stmt = NULL;
+	if (sqlite3_prepare_v2(G_DB, "SELECT parent FROM menu WHERE isDelete=0 AND href='/admin/view/member/user' ORDER BY id LIMIT 1",
+		-1, &stmt, NULL) != SQLITE_OK) return false;
+	int rc = sqlite3_step(stmt);
+	int64 parent = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
+	if (parent > 0 && !Menu_EnsureBuiltin(parent, "站内信管理", "/admin/view/member/notify",
+		"layui-icon layui-icon-notice", 401600, "前台用户站内信发送与查看")) return false;
+
+	int64 menuId = Menu_EnsureBuiltin(0, "内容管理", "", "layui-icon layui-icon-template-1", 540100, "内容管理与能力包系统");
+#define MENU_LEGACY " WHERE isDelete=0 AND type=0 AND title IN ('内容模型','Content Model')"
+	if (!menuId || sqlite3_prepare_v2(G_DB, "SELECT count(*) FROM menu" MENU_LEGACY, -1, &stmt, NULL) != SQLITE_OK) return false;
+	int64 legacy = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : -1;
+	sqlite3_finalize(stmt);
+	if (legacy < 0) return false;
+	if (legacy) {
+		if (sqlite3_prepare_v2(G_DB, "UPDATE menu SET isDelete=1,updateTime=?" MENU_LEGACY, -1, &stmt, NULL) != SQLITE_OK) return false;
+		bool ok = sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs()) == SQLITE_OK &&
+			DB_Write(stmt, true) && sqlite3_changes64(G_DB) == legacy;
+		sqlite3_finalize(stmt);
+		if (!ok) return false;
+	}
+#undef MENU_LEGACY
+	return Menu_EnsureBuiltin(menuId, "独立页面", "/admin/view/content/page", "layui-icon layui-icon-template", 540105, "独立页面管理")
+		&& Menu_EnsureBuiltin(menuId, "模型管理", "/admin/view/content", "layui-icon layui-icon-list", 540110, "内容模型管理")
+		&& Menu_EnsureBuiltin(menuId, "能力包商店", "/admin/view/content/pack-store", "layui-icon layui-icon-cart", 540120, "能力包商店")
+		&& Menu_EnsureBuiltin(menuId, "能力包管理", "/admin/view/content/packs", "layui-icon layui-icon-component", 540130, "本机能力包管理");
+}
+
 // 初始化菜单模块
 static bool Menu_Init(void)
 {

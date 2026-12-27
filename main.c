@@ -191,6 +191,10 @@ static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 	Option_Init(); Form_Init();
 	Form_TemplateRegistryInit(); /* {{#form}} 扩展注册表，晚于全部模板编译点声明 */
 	if (!Content_Init()) return false;
+	if (!DB_BeginWrite() || !DB_EndWrite(Menu_EnsureBuiltins())) {
+		printf("[menu] built-in menu init failed\n");
+		return false;
+	}
 	G_StartupPhase = XA_START_PLUGINS;
 	PluginHost_ContextInit(host);
 	if (!PluginHost_Init()) return false;

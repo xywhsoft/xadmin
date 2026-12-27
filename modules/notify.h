@@ -248,72 +248,11 @@ static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
 #undef NOTIFY_MARKABLE
 #undef NOTIFY_SELECTED
 
-/* ---- 自装：表 / 菜单 ---- */
+/* ---- 自装：表和索引 ---- */
 
 static void Notify_ExecSQLIgnore(const char* sql)
 {
 	sqlite3_exec(G_DB, sql, NULL, NULL, NULL);
-}
-
-static int Notify_FindMenuParentID(void)
-{
-	sqlite3_stmt* stmt = NULL;
-	int parentId = 0;
-
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT parent FROM menu WHERE isDelete = 0 AND href = '/admin/view/member/user' ORDER BY id ASC LIMIT 1",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		if (sqlite3_step(stmt) == SQLITE_ROW) parentId = sqlite3_column_int(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
-	return parentId;
-}
-
-static void Notify_EnsureMenuItem(const char* title, const char* icon, const char* href, int parentId, int sort, const char* remark)
-{
-	sqlite3_stmt* stmt = NULL;
-	xtime now = XAdmin_UnixNowUs();
-	int64 id = 0;
-
-	if (!href || !href[0] || parentId <= 0) return;
-	if (sqlite3_prepare_v3(G_DB, "SELECT id FROM menu WHERE isDelete = 0 AND href = ? ORDER BY id ASC LIMIT 1",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, href, -1, SQLITE_TRANSIENT);
-		if (sqlite3_step(stmt) == SQLITE_ROW) id = sqlite3_column_int64(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
-	if (id > 0) {
-		if (sqlite3_prepare_v3(G_DB,
-			"UPDATE menu SET parent = ?, title = ?, icon = ?, type = 1, openType = '_component', href = ?, sort = ?, visible = 1, remark = ?, updateTime = ? WHERE id = ?",
-			-1, 0, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int(stmt, 1, parentId);
-			sqlite3_bind_text(stmt, 2, title, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 3, icon, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_text(stmt, 4, href, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int(stmt, 5, sort);
-			sqlite3_bind_text(stmt, 6, remark, -1, SQLITE_TRANSIENT);
-			sqlite3_bind_int64(stmt, 7, now);
-			sqlite3_bind_int64(stmt, 8, id);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
-		return;
-	}
-	if (sqlite3_prepare_v3(G_DB,
-		"INSERT INTO menu (parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime, isDelete) "
-		"VALUES (?, ?, ?, 1, '_component', ?, ?, 1, ?, ?, ?, 0)",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int(stmt, 1, parentId);
-		sqlite3_bind_text(stmt, 2, title, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 3, icon, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 4, href, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int(stmt, 5, sort);
-		sqlite3_bind_text(stmt, 6, remark, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 7, now);
-		sqlite3_bind_int64(stmt, 8, now);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	}
 }
 
 static DBPage notifyInbox;
@@ -347,9 +286,4 @@ void Notify_Init(void)
 		"JOIN notify_recipient r ON r.id=page.id JOIN notify_message m ON m.id=r.messageId ORDER BY r.id DESC",
 		-1, SQL_PREPARE_DEFAULT, &notifyInbox.rows, NULL) != SQLITE_OK || !notifyInbox.total)
 		printf("[notify] inbox query: %s\n", sqlite3_errmsg(G_DB));
-
-	{
-		int parent = Notify_FindMenuParentID();
-		Notify_EnsureMenuItem("站内信管理", "layui-icon layui-icon-notice", "/admin/view/member/notify", parent, 401600, "前台用户站内信发送与查看");
-	}
 }

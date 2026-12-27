@@ -30,6 +30,8 @@ def main():
     with server(site, port, ready_status=503):
         assert not sql("SELECT 1 FROM sqlite_master WHERE name='content_model'")
     sql("DROP TRIGGER reject_schema")
+    member_parent = 2**32 + 5
+    sql(f"UPDATE menu SET parent={member_parent} WHERE href='/admin/view/member/user'")
     sql("INSERT INTO menu(type,title) VALUES (0,'Content Model'),(0,'Content Model')")
     old = sql("SELECT id FROM menu WHERE title='Content Model' ORDER BY id")
     sql("CREATE TRIGGER reject_menu BEFORE INSERT ON menu WHEN NEW.href='/admin/view/content/packs' "
@@ -37,11 +39,34 @@ def main():
     with server(site, port, ready_status=503):
         assert sql("SELECT id FROM menu WHERE title='Content Model' AND isDelete=0 ORDER BY id") == old
         assert not sql("SELECT 1 FROM menu WHERE href LIKE '/admin/view/content%'")
+        assert not sql("SELECT 1 FROM menu WHERE href='/admin/view/member/notify'")
     sql("DROP TRIGGER reject_menu")
+    sql("CREATE TRIGGER reject_legacy BEFORE UPDATE ON menu WHEN OLD.title='Content Model' AND NEW.isDelete=1 "
+        "BEGIN SELECT RAISE(IGNORE); END")
+    with server(site, port, ready_status=503):
+        assert sql("SELECT id FROM menu WHERE title='Content Model' AND isDelete=0 ORDER BY id") == old
+        assert not sql("SELECT 1 FROM menu WHERE href='/admin/view/member/notify'")
+    sql("DROP TRIGGER reject_legacy")
+    sql("INSERT INTO menu(parent,href,visible) VALUES (5,'/admin/view/member/notify',0)")
+    sql("CREATE TRIGGER reject_notify BEFORE UPDATE ON menu WHEN NEW.href='/admin/view/member/notify' "
+        "BEGIN SELECT RAISE(IGNORE); END")
+    with server(site, port, ready_status=503):
+        assert sql("SELECT parent,visible FROM menu WHERE href='/admin/view/member/notify'") == [(5, 0)]
+    sql("DROP TRIGGER reject_notify")
     with server(site, port):
+        assert sql("SELECT parent,visible FROM menu WHERE href='/admin/view/member/notify'") == [(member_parent, 1)]
         assert sql("SELECT id FROM menu WHERE title='内容管理' AND isDelete=0") == old[:1]
         assert not sql("SELECT id FROM menu WHERE title='Content Model' AND isDelete=0")
         assert sql(f"SELECT count(*) FROM menu WHERE parent={old[0][0]} AND href LIKE '/admin/view/content%'") == [(4,)]
+    # A restored group can have a higher ID than its model link. Keep both IDs and skip unchanged writes.
+    group = sql("SELECT max(id)+1 FROM menu")[0][0]
+    sql(f"UPDATE menu SET id={group} WHERE id={old[0][0]}")
+    sql(f"UPDATE menu SET parent={group} WHERE parent={old[0][0]}")
+    sql("CREATE TRIGGER unchanged BEFORE UPDATE ON menu WHEN OLD.href='/admin/view/member/notify' "
+        f"OR OLD.id={group} OR OLD.parent={group} BEGIN SELECT RAISE(ABORT,'unexpected menu update'); END")
+    with server(site, port):
+        assert sql(f"SELECT count(*) FROM menu WHERE parent={group} AND href LIKE '/admin/view/content%'") == [(4,)]
+        sql("DROP TRIGGER unchanged")
         _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
         cookie = headers['Set-Cookie'].split(';')[0]
         # Inspect a restored private database before a candidate is discovered or enabled.
