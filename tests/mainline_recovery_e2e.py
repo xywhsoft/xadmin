@@ -91,6 +91,32 @@ def install_recovery(legacy_empty=False):
     print('PASS installation retries, restart and session timer rearming' + (' with an old empty database' if legacy_empty else ''))
 
 
+def check_menu_tree(port, db):
+    _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
+    cookie = headers['Set-Cookie'].split(';')[0]
+    root = 2**32 + 12345
+    with db:
+        db.execute('UPDATE menu SET visible=0')
+        db.executemany('INSERT INTO menu(id,parent,title,sort,visible,openType,href) VALUES(?,?,?,?,?,?,?)', [
+            (root, 0, 'root', 8, 1, None, ''),
+            (root+1, root, 'first', 1, 1, '_iframe', '/first'),
+            (root+2, root, 'second', 1, 1, '', None),
+            (root+3, root+2, 'deep', 0, 1, '', ''),
+            (root+4, 0, 'hidden', 0, 0, '', ''),
+            (root+5, root+4, 'orphan', 0, 1, '', ''),
+            (root+6, root+7, 'cycle', 0, 1, '', ''),
+            (root+7, root+6, 'cycle', 0, 1, '', ''),
+            (12345, None, 'other', 2, 1, '', '')])
+    status, _, raw = request(port, 'GET', '/admin/menu', cookie=cookie)
+    tree = json.loads(raw)
+    assert status == 200 and [row['id'] for row in tree] == ['home', 12345, root], tree
+    assert 'children' not in tree[1] and 'openType' not in tree[2] and 'href' not in tree[2]
+    first, second = tree[2]['children']
+    assert first == dict(id=root+1, title='first', type=1, icon='', openType='_iframe', href='/first')
+    assert second['id'] == root+2 and [c['id'] for c in second['children']] == [root+3]
+    print('PASS 64-bit menu hierarchy, stable sibling order and hidden or disconnected branches')
+
+
 def route_recovery():
     port = spare_port()
     site = fixture(port)
@@ -131,6 +157,7 @@ def route_recovery():
             assert len(current) == 10 and all(row[1:6] == (1, 0, 1, 0, 0) for row in current)
         with server(site, port):
             assert member_routes() == current
+            check_menu_tree(port, db)
     print('PASS route synchronization rollback, legacy rows and restart')
 
 

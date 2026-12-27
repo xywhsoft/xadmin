@@ -52,7 +52,7 @@ static bool Menu_CompileSQL(void)
 		return false;
 	}
 
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href, sort FROM menu WHERE isDelete = 0 AND visible = 1 ORDER BY sort ASC, id ASC", -1, SQL_PREPARE_DEFAULT, &stmt_menu_tree, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href FROM menu WHERE isDelete = 0 AND visible = 1 ORDER BY sort ASC, id ASC", -1, SQL_PREPARE_DEFAULT, &stmt_menu_tree, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_tree] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -62,94 +62,70 @@ static bool Menu_CompileSQL(void)
 
 
 
-// 构建菜单树（递归）
-void Menu_BuildTree_Recursive(xvalue* arrResult, xvalue* arrAll, int iParentID)
+/* Each parent owns one ordered array. Only attach groups reachable from the
+ * root, so hidden parents and disconnected cycles never enter the result. */
+static void Menu_DropGroup(xbytesview key, ptr value, ptr context)
 {
-	uint32 iCount = ValueCount(arrAll);
+	(void)key; (void)context;
+	xrtValueRelease(*(xvalue**)value);
+}
 
-	for ( uint32 i = 0; i < iCount; i++ ) {
-		xvalue* tblItem = xrtValueArrayGet(arrAll, i);
-		int iItemParent = ValueInt(tblItem, "parent");
+static xvalue* Menu_BuildTree(void)
+{
+	xmap* groups = xrtMapCreate(sizeof(xvalue*));
+	xarray pending = {0};
+	xvalue* root = ValueArray();
+	xvalue* home = ValueObject();
+	bool ok = groups && root && home && xrtMapSetDrop(groups, Menu_DropGroup, NULL) &&
+		xrtArrayInit(&pending, sizeof(xvalue*)) && xrtArrayPush(&pending, &root) &&
+		ValueSetText(home, "id", "home") && ValueSetText(home, "title", "主页") &&
+		ValueSetText(home, "icon", "layui-icon layui-icon-home") && ValueSetInt(home, "type", 1) &&
+		ValueSetText(home, "openType", "_iframe") && ValueSetText(home, "href", "/admin/view/home");
+	if (ok) ok = ValueArrayOwn(root, home);
+	else xrtValueRelease(home);
 
-		if ( iItemParent == iParentID ) {
-			xvalue* tblMenu = ValueObject();
-
-			int iID = ValueInt(tblItem, "id");
-			ValueSetInt(tblMenu, "id", iID);
-			ValueSetText(tblMenu, "title", ValueText(tblItem, "title"));
-
-			// 确保 icon 字段始终输出，即使为空
-			str sIcon = ValueText(tblItem, "icon");
-			ValueSetText(tblMenu, "icon", sIcon ? (ptr)sIcon : (str)"");
-
-			ValueSetInt(tblMenu, "type", ValueInt(tblItem, "type"));
-
-			str sOpenType = ValueText(tblItem, "openType");
-			if ( sOpenType && (strlen(sOpenType) > 0) ) {
-				ValueSetText(tblMenu, "openType", sOpenType);
-			}
-
-			str sHref = ValueText(tblItem, "href");
-			if ( sHref && (strlen(sHref) > 0) ) {
-				ValueSetText(tblMenu, "href", sHref);
-			}
-
-			xvalue* arrChildren = ValueArray();
-			Menu_BuildTree_Recursive(arrChildren, arrAll, iID);
-
-			if ( ValueCount(arrChildren) > 0 ) {
-				ValueSetOwn(tblMenu, "children", arrChildren);
-			} else {
-				xrtValueRelease(arrChildren);
-			}
-
-			ValueArrayOwn(arrResult, tblMenu);
+	sqlite3_stmt* stmt = stmt_menu_tree;
+	int rc = SQLITE_DONE;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		int64 parent = sqlite3_column_int64(stmt, 1);
+		xvalue* items = root;
+		if (parent) {
+			bool added = false;
+			xvalue** slot = xrtMapGetOrAdd(groups, KeyViewN((const char*)&parent, sizeof(parent)), &added);
+			if (!slot) break;
+			if (added) *slot = ValueArray();
+			if (!(items = *slot)) break;
+		}
+		xvalue* row = ValueObject();
+		const char* open = (const char*)sqlite3_column_text(stmt, 5);
+		const char* href = (const char*)sqlite3_column_text(stmt, 6);
+		ok = row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
+			ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 2)) &&
+			ValueSetText(row, "icon", (const char*)sqlite3_column_text(stmt, 3)) &&
+			ValueSetInt(row, "type", sqlite3_column_int(stmt, 4)) &&
+			(!open || !*open || ValueSetText(row, "openType", open)) &&
+			(!href || !*href || ValueSetText(row, "href", href));
+		if (ok) ok = ValueArrayOwn(items, row);
+		else xrtValueRelease(row);
+	}
+	sqlite3_reset(stmt);
+	ok = ok && rc == SQLITE_DONE;
+	for (size_t i = 0; ok && i < pending.Count; i++) {
+		xvalue* items = ((xvalue**)pending.Data)[i];
+		for (size_t j = i ? 0 : 1; ok && j < ValueCount(items); j++) {
+			xvalue* row = xrtValueArrayGet(items, j);
+			int64 id = ValueInt(row, "id");
+			xvalue** children = xrtMapGet(groups, KeyViewN((const char*)&id, sizeof(id)));
+			if (children) ok = xrtArrayPush(&pending, children) &&
+				xrtValueObjectSetTake(row, xrtStrView("children"), children);
 		}
 	}
+	xrtArrayUnit(&pending);
+	xrtMapDestroy(groups);
+	if (ok) return root;
+	xrtValueRelease(root);
+	return NULL;
 }
-
-
-
-// 构建菜单树（入口函数，只返回可见且启用的菜单）
-xvalue* Menu_BuildTree()
-{
-	xvalue* arrAll = ValueArray();
-
-	while ( sqlite3_step(stmt_menu_tree) == SQLITE_ROW ) {
-		xvalue* tblRow = ValueObject();
-		ValueSetInt(tblRow, "id", sqlite3_column_int(stmt_menu_tree, 0));
-		ValueSetInt(tblRow, "parent", sqlite3_column_int(stmt_menu_tree, 1));
-		ValueSetText(tblRow, "title", (char*)sqlite3_column_text(stmt_menu_tree, 2));
-
-		str sIcon = (str)sqlite3_column_text(stmt_menu_tree, 3);
-		ValueSetText(tblRow, "icon", sIcon ? sIcon : (str)"");
-
-		ValueSetInt(tblRow, "type", sqlite3_column_int(stmt_menu_tree, 4));
-		ValueSetText(tblRow, "openType", (char*)sqlite3_column_text(stmt_menu_tree, 5));
-		ValueSetText(tblRow, "href", (char*)sqlite3_column_text(stmt_menu_tree, 6));
-		ValueSetInt(tblRow, "sort", sqlite3_column_int(stmt_menu_tree, 7));
-		ValueArrayOwn(arrAll, tblRow);
-	}
-	sqlite3_reset(stmt_menu_tree);
-
-	xvalue* arrResult = ValueArray();
-
-	xvalue* tblHome = ValueObject();
-	ValueSetText(tblHome, "id", "home");
-	ValueSetText(tblHome, "title", "主页");
-	ValueSetText(tblHome, "icon", "layui-icon layui-icon-home");
-	ValueSetInt(tblHome, "type", 1);
-	ValueSetText(tblHome, "openType", "_iframe");
-	ValueSetText(tblHome, "href", "/admin/view/home");
-	ValueArrayOwn(arrResult, tblHome);
-
-	Menu_BuildTree_Recursive(arrResult, arrAll, 0);
-
-	xrtValueRelease(arrAll);
-	return arrResult;
-}
-
-
 
 // 检查菜单是否有子菜单
 int Menu_HasChildren(int iID)
