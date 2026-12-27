@@ -321,6 +321,14 @@ def main():
         update('read', {'ids': ids})
         assert [row[0] for row, old in zip(receipts(), before) if row != old] == chosen
         assert all(row[1:3] == (1, 0) for row in receipts() if row[0] in chosen)
+        # A retry must not overwrite the original read time, even in a mixed batch.
+        marked = receipts()
+        update('read', {'ids': ids})
+        assert receipts() == marked
+        fresh = sql('SELECT id FROM notify_recipient WHERE memberId=? AND isRead=0 AND isDelete=0 LIMIT 1', (mid,))[0][0]
+        update('read', {'ids': [chosen[0], fresh]})
+        assert [row[0] for row, old in zip(receipts(), marked) if row != old] == [fresh]
+        before = receipts()
         update('delete', {'ids': ', '.join(str(i) for i in ids if i > 0)})
         after = receipts()
         assert all(row[1:3] == (1, 1) if row[0] in chosen else row == old for row, old in zip(after, before))

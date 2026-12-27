@@ -148,7 +148,7 @@ void API_Notify_UnreadCount(XS_ServerObject objServer, XS_HostObject objHost, XS
 		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
 		return;
 	}
-	count = Notify_Count(ValueInt(objSession, "id"), NULL);
+	count = Notify_Count(ValueInt(objSession, "id"), NULL, NOTIFY_READ_ALL);
 	if (count < 0) {
 		XA_Reply(objResp, 500, "未读消息查询失败", NULL, NULL);
 		return;

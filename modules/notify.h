@@ -168,14 +168,20 @@ static void Notify_FillRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "createTime", sqlite3_column_int64(stmt, 8));
 }
 
+typedef enum { NOTIFY_READ, NOTIFY_DELETE, NOTIFY_READ_ALL } NotifyAction;
+
 /* 定向更新按主键查找，避免为少量 ID 扫描整个收件箱。IN 自动去重。 */
 #define NOTIFY_SELECTED " WHERE memberId=?1 AND isDelete=0 AND id IN (SELECT value FROM json_each(?2))"
+#define NOTIFY_MARKABLE NOTIFY_SELECTED " AND isRead IS NOT 1"
 #define NOTIFY_UNREAD " WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=1"
 
-static int64 Notify_Count(int64 memberId, const char* ids)
+static int64 Notify_Count(int64 memberId, const char* ids, NotifyAction action)
 {
-	const char* sql = ids ? "SELECT COUNT(*) FROM notify_recipient NOT INDEXED" NOTIFY_SELECTED
-		: "SELECT COUNT(*) FROM notify_recipient" NOTIFY_UNREAD;
+	const char* sql = action == NOTIFY_READ_ALL
+		? "SELECT COUNT(*) FROM notify_recipient" NOTIFY_UNREAD
+		: action == NOTIFY_DELETE
+		? "SELECT COUNT(*) FROM notify_recipient NOT INDEXED" NOTIFY_SELECTED
+		: "SELECT COUNT(*) FROM notify_recipient NOT INDEXED" NOTIFY_MARKABLE;
 	sqlite3_stmt* stmt = NULL;
 	int64 count = -1;
 	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK &&
@@ -207,15 +213,13 @@ static xvalue* Notify_MemberDetail(int64 memberId, int64 recipientId)
 	return row;
 }
 
-typedef enum { NOTIFY_READ, NOTIFY_DELETE, NOTIFY_READ_ALL } NotifyAction;
-
 static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
 {
 	const char* sql = action == NOTIFY_READ_ALL
 		? "UPDATE notify_recipient SET isRead=1,readTime=?3" NOTIFY_UNREAD
 		: action == NOTIFY_DELETE
 		? "UPDATE notify_recipient NOT INDEXED SET isDelete=1,deleteTime=?3" NOTIFY_SELECTED
-		: "UPDATE notify_recipient NOT INDEXED SET isRead=1,readTime=?3" NOTIFY_SELECTED;
+		: "UPDATE notify_recipient NOT INDEXED SET isRead=1,readTime=?3" NOTIFY_MARKABLE;
 	sqlite3_stmt* stmt = NULL;
 	size_t size = 0;
 	char* json = NULL;
@@ -228,9 +232,12 @@ static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
 		(!json || sqlite3_bind_text(stmt, 2, json, (int)size, SQLITE_STATIC) == SQLITE_OK) &&
 		sqlite3_bind_int64(stmt, 3, XAdmin_UnixNowUs()) == SQLITE_OK && DB_BeginWrite()) {
 		/* 只核对当前会员仍可操作的行，允许重试。全部已读则在写后检查未读索引，避免多扫一遍。 */
-		int64 count = json ? Notify_Count(memberId, json) : 0;
-		ok = count >= 0 && DB_Write(stmt, false) &&
-			(json ? sqlite3_changes64(G_DB) == count : Notify_Count(memberId, NULL) == 0);
+		if (json) {
+			int64 count = Notify_Count(memberId, json, action);
+			ok = count == 0 || (count > 0 && DB_Write(stmt, false) && sqlite3_changes64(G_DB) == count);
+		} else {
+			ok = DB_Write(stmt, false) && Notify_Count(memberId, NULL, action) == 0;
+		}
 		ok = DB_EndWrite(ok);
 	}
 	sqlite3_finalize(stmt);
@@ -238,6 +245,7 @@ static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
 	return ok;
 }
 #undef NOTIFY_UNREAD
+#undef NOTIFY_MARKABLE
 #undef NOTIFY_SELECTED
 
 /* ---- 自装：表 / 菜单 ---- */
