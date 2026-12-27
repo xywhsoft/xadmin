@@ -24,7 +24,7 @@ typedef struct SchedTaskSnapshot {
 	str sName;
 	str sScheduleType;   /* once / interval / cron */
 	str sExecType;       /* shell / c */
-	str sShellType;      /* cmd / powershell / sh */
+	str sShellType;      /* cmd / powershell / sh / bash */
 	str sCodeText;
 	str sCustomText;
 	str sCronExpr;
@@ -556,8 +556,8 @@ static bool Sched_RunShellTask(const SchedTaskSnapshot* task, int64 runId,
 {
 	const char* ext;
 	char* scriptPath;
-	char* commandLine;
-	bool ok;
+	char* commandLine = NULL;
+	xprocessconfig cfg;
 
 	if (!G_SchedCachePath) {
 		if (outMessage) *outMessage = xrtStrDup("Scheduler cache path is missing");
@@ -580,12 +580,16 @@ static bool Sched_RunShellTask(const SchedTaskSnapshot* task, int64 runId,
 		commandLine = xrtFormat("powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"%s\"", scriptPath);
 	else
 		commandLine = xrtFormat("sh \"%s\"", scriptPath);
+	bool ready = commandLine && xrtProcessShellConfigInit(&cfg, commandLine);
 #else
-	commandLine = xrtFormat("sh \"%s\"", scriptPath);
+	const char* args[] = {scriptPath};
+	bool ready = xrtProcessConfigInit(&cfg);
+	cfg.Program = Sched_TextEquals(task->sShellType, "bash") ? "bash" : "sh";
+	cfg.Args = args;
+	cfg.ArgCount = 1;
 #endif
-	xprocessconfig cfg;
-	ok = commandLine && xrtProcessShellConfigInit(&cfg, commandLine) &&
-		Sched_RunProcess(&cfg, Sched_GetWorkDir(task, G_SchedPath), Sched_GetTimeoutMs(task), result, outMessage);
+	bool ok = ready && Sched_RunProcess(&cfg, Sched_GetWorkDir(task, G_SchedPath),
+		Sched_GetTimeoutMs(task), result, outMessage);
 	xrtFree(commandLine);
 	xrtFileDelete(scriptPath);
 	xrtFree(scriptPath);

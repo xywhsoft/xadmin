@@ -14,6 +14,8 @@ C 任务的 `TaskInfo` 包含调度与执行类型、重叠策略、工作目录
 
 计划任务通过 `xrtProcessRun` 并发读取标准输出和标准错误。每路日志保留前 16 MiB（当前 XRT 的默认上限），超出部分继续读取并丢弃。进程正常退出时，截断提示写入运行记录的 `message` 字段。任务超时时优先记录超时原因。
 
+Linux 上选择 `bash` 的任务由 Bash 执行，其余 Shell 任务沿用 `sh`。运行服务的用户需要能从 `PATH` 中找到相应解释器。后台创建的 Shell 示例在 Linux 上使用 `sh`，在 Windows 上使用 `cmd`。
+
 XRT 的 `xtime` 和 `xrtNow()` 使用公元 UTC 毫秒。内容主表的基础时间列直接使用该值，宿主主库等已有 Unix 微秒契约在各自边界做换算。JWT、会话过期和验证码的协议字段使用 Unix 秒。
 
 `include/xadmin/time.h` 提供显式转换。`XAdmin_UnixNowUs()` 用于持久记录和已有业务时间计算，`XAdmin_TimeFromUnixUs()` 用于旧记录的日期显示。xrt 日期格式化和本地日期 API 接收原生 `xtime`。腾讯短信签名的 timestamp 用 `xrtTimeUnix()` 转成 Unix 秒。文件元数据同样使用原生 `xtime`。文件列表按业务单位换算，HTTP `Last-Modified` 直接格式化为 GMT。

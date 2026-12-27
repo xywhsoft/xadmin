@@ -3,6 +3,7 @@
 运行日志、导入导出、调度线程自动触发（短间隔任务）。"""
 import json
 import os
+import shutil
 import time
 
 import smoke
@@ -85,6 +86,12 @@ def main():
             'onceAt': time.time_ns() // 1000 + 3600000000, 'timeoutSec': 10,
             'codeText': 'exit /b 17' if os.name == 'nt' else 'exit 17'}, cookie=ck)
         run_task(json.loads(b)['id'], 'failed', 17)
+        if os.name == 'posix' and shutil.which('bash'):
+            _, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
+                'name': 'probe-bash', 'execType': 'shell', 'shellType': 'bash', 'scheduleType': 'once',
+                'onceAt': time.time_ns() // 1000 + 3600000000, 'timeoutSec': 10,
+                'codeText': '[[ -n "$BASH_VERSION" ]] && echo bash-ok'}, cookie=ck)
+            assert 'bash-ok' in run_task(json.loads(b)['id'])['stdout']
 
         # ---- C 任务真跑（生成 runner → 独立 XS 子进程） ----
         cached = target / 'data/sched/cache/value_util.h'
