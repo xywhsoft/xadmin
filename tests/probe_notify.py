@@ -203,13 +203,16 @@ def check_worker():
         configure(3)
         hold.touch()
         db.executemany("INSERT INTO mail_task(id,toEmail,subject,textBody,htmlBody,maxRetryCount) "
-                       "VALUES(?,'test@example.invalid',?,'text','html',1)", enumerate(['wait'] * 6 + ['retry'], 100))
+                       "VALUES(?,'test@example.invalid',?,'text','html',1)", enumerate(['wait'] * 7 + ['retry'], 100))
+        # The same claim statement must work for subsequent tasks after a failed step.
+        db.execute("CREATE TRIGGER reject_claim BEFORE UPDATE ON mail_task WHEN NEW.id=103 "
+                   "AND NEW.status='sending' BEGIN SELECT RAISE(ABORT,'fixture'); END")
         db.commit()
         try:
             assert json.loads(smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)[2])['result']
             wait_for("SELECT 1 FROM mail_task WHERE id=102 AND status='sending'")
             configure(1)
-            assert status()['running'] and status()['pendingCount'] == 4
+            assert status()['running'] and status()['pendingCount'] == 5
             assert db.execute("SELECT id FROM mail_task WHERE status='sending' ORDER BY id").fetchall() == [
                 (100,), (101,), (102,)]
         finally:
@@ -218,7 +221,11 @@ def check_worker():
         result = finished()
         assert (result['concurrency'], result['lastConcurrency'], result['lastSuccess'], result['lastFail']) == (1, 3, 6, 1)
         assert db.execute("SELECT taskId,status FROM mail_log WHERE taskId>=100 ORDER BY taskId").fetchall() == [
-            (i, 'success' if i < 106 else 'fail') for i in range(100, 107)]
+            (i, 'success' if i < 107 else 'fail') for i in range(100, 108) if i != 103]
+        assert db.execute('SELECT status,retryCount FROM mail_task WHERE id=103').fetchone() == ('pending', 0)
+        db.execute('DROP TRIGGER reject_claim')
+        db.execute('DELETE FROM mail_task WHERE id=103')
+        db.commit()
         print('PASS bounded concurrent delivery, ordered claims, configuration snapshot and one result per mail')
         # A slow test send must let the same admin keep using the site.
         hold.touch()

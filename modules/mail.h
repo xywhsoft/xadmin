@@ -335,24 +335,6 @@ static void Mail_UpdateTaskResult(sqlite3* db, int64 taskId, int64 claimedAt, co
 	if (!saved) printf("[mail_queue] result not saved for task %lld\n", (long long)taskId);
 }
 
-/* 领取：pending→sending（原子防双发） */
-static bool Mail_ClaimTask(sqlite3* db, int64 taskId, int64 claimedAt, int64 cutoff, bool force)
-{
-	sqlite3_stmt* stmt = NULL;
-	bool ok = false;
-
-	if (sqlite3_prepare_v3(db,
-		"UPDATE mail_task SET status='sending',updateTime=? WHERE id=? AND status='pending' AND (? OR nextRetryAt<=?)",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return false;
-	sqlite3_bind_int64(stmt, 1, claimedAt);
-	sqlite3_bind_int64(stmt, 2, taskId);
-	sqlite3_bind_int(stmt, 3, force);
-	sqlite3_bind_int64(stmt, 4, cutoff);
-	ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) > 0;
-	sqlite3_finalize(stmt);
-	return ok;
-}
-
 /* 卡死恢复：sending 超过超时×2 视为进程中断，复位为 pending */
 static void Mail_RecoverStale(const xvalue* cfg, sqlite3* db, int64 now)
 {
@@ -379,11 +361,11 @@ static void Mail_RecoverStale(const xvalue* cfg, sqlite3* db, int64 now)
  * 整个结果事务。每个并发槽只持有一封邮件，SMTP 等待期间不占用连接锁。 */
 typedef struct {
 	sqlite3* db;
-	sqlite3_stmt* stmt;
+	sqlite3_stmt* stmt, * claim;
 	const xvalue* cfg;
 	const xsmtpclientconfig* client;
 	const int64* ids;
-	int64 cutoff, retryInterval;
+	int64 retryInterval;
 	int count, next, active, peak, success, fail;
 	bool force;
 } MailBatch;
@@ -392,7 +374,7 @@ static int32 Mail_Deliver(ptr arg)
 {
 	MailBatch* batch = arg;
 	sqlite3* db = batch->db;
-	sqlite3_stmt* stmt = batch->stmt;
+	sqlite3_stmt* stmt = batch->stmt, * claim = batch->claim;
 	sqlite3_mutex* lock = sqlite3_db_mutex(db);
 	sqlite3_mutex_enter(lock);
 	while (batch->next < batch->count && !xrtAtomic32Load(&G_MailStop, XMEMORY_ACQUIRE)) {
@@ -419,7 +401,10 @@ static int32 Mail_Deliver(ptr arg)
 		int64 maxAttempts = sqlite3_column_int64(stmt, 5);
 		sqlite3_reset(stmt);
 		int64 claimedAt = XAdmin_UnixNowUs();
-		bool claimed = n == 4 && Mail_ClaimTask(db, taskId, claimedAt, batch->cutoff, batch->force);
+		bool claimed = n == 4 && sqlite3_bind_int64(claim, 1, claimedAt) == SQLITE_OK &&
+			sqlite3_bind_int64(claim, 2, taskId) == SQLITE_OK && sqlite3_step(claim) == SQLITE_DONE &&
+			sqlite3_changes(db) == 1;
+		sqlite3_reset(claim);
 		char sendError[192] = {0};
 		bool sent = false;
 		if (claimed) {
@@ -476,14 +461,18 @@ static void Mail_RunBatch(MailBatch* batch, int64 limit)
 	if (!count) return;
 	if (sqlite3_prepare_v2(db, "SELECT toEmail,subject,htmlBody,textBody,retryCount,maxRetryCount "
 		"FROM mail_task WHERE id=? AND status='pending'", -1, &stmt, NULL) != SQLITE_OK) goto db_error;
+	/* 领取时仍原子核对状态和到期时间，整批复用不变的两个参数。 */
+	if (sqlite3_prepare_v2(db,
+			"UPDATE mail_task SET status='sending',updateTime=? WHERE id=? AND status='pending' AND (? OR nextRetryAt<=?)",
+			-1, &batch->claim, NULL) != SQLITE_OK ||
+		sqlite3_bind_int(batch->claim, 3, batch->force) != SQLITE_OK ||
+		sqlite3_bind_int64(batch->claim, 4, now) != SQLITE_OK) goto db_error;
 	if (!Mail_RuntimeInit(cfg, &rt)) {
 		printf("[mail_queue] %s\n", rt.error);
-		sqlite3_finalize(stmt);
-		return;
+		goto cleanup;
 	}
 	batch->ids = ids;
 	batch->count = count;
-	batch->cutoff = now;
 	batch->retryInterval = Mail_GetInt(cfg, "mail_retry_interval_sec", 300) * 1000000;
 	batch->stmt = stmt;
 	batch->client = &rt.client;
@@ -500,11 +489,12 @@ static void Mail_RunBatch(MailBatch* batch, int64 limit)
 		xrtThreadWait(helpers[i]);
 		xrtThreadDestroy(helpers[i]);
 	}
-	sqlite3_finalize(stmt);
 	Mail_RuntimeUnit(&rt);
-	return;
+	goto cleanup;
 db_error:
 	printf("[mail_queue] %s\n", sqlite3_errmsg(db));
+cleanup:
+	sqlite3_finalize(batch->claim);
 	sqlite3_finalize(stmt);
 }
 
