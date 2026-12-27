@@ -302,13 +302,6 @@ static int64 Attachment_GetUserUsage(int64 uploaderId, int uploaderType)
 	return usage;
 }
 
-/* ---- 自装：URI 面（会员 API 与静态入口的确定性 isBackend=0） ---- */
-
-static void Attachment_EnsureURI(const char* uri, bool needAuth)
-{
-	Notify_EnsureURIItem(uri, needAuth);
-}
-
 /* 静态入口仅修正侧别，不覆盖运营已配置的 authID/日志开关。 */
 static void Attachment_EnsureAccessURI(void)
 {
@@ -368,10 +361,6 @@ void Attachment_Init(void)
 		"SELECT ext, COUNT(*), COALESCE(SUM(size), 0) FROM attachment WHERE isDelete = 0 GROUP BY ext ORDER BY SUM(size) DESC",
 		-1, 0, &stmt_attachment_stats_by_ext, NULL);
 
-	Attachment_EnsureURI("/api/v1/attachment/upload", true);
-	Attachment_EnsureURI("/api/v1/attachment/purchase", true);
-	Attachment_EnsureURI("/api/v1/attachment/my", true);
-	Attachment_EnsureURI("/api/v1/attachment/purchased", true);
 	/* 静态入口须读 MSID（会员付费下载上下文），v1 种子里的 isBackend=1 修正为 0。 */
 	Attachment_EnsureAccessURI();
 }

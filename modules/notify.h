@@ -240,48 +240,11 @@ static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
 #undef NOTIFY_UNREAD
 #undef NOTIFY_SELECTED
 
-/* ---- 自装：表 / URI / 菜单 ---- */
+/* ---- 自装：表 / 菜单 ---- */
 
 static void Notify_ExecSQLIgnore(const char* sql)
 {
 	sqlite3_exec(G_DB, sql, NULL, NULL, NULL);
-}
-
-static bool Notify_EnsureURIItem(const char* uri, bool needAuth)
-{
-	sqlite3_stmt* stmt = NULL;
-	xtime now = XAdmin_UnixNowUs();
-	int64 id = 0;
-
-	if (!uri || !uri[0]) return false;
-	if (sqlite3_prepare_v3(G_DB, "SELECT id FROM uris WHERE uri = ?", -1, 0, &stmt, NULL) != SQLITE_OK)
-		return false;
-	sqlite3_bind_text(stmt, 1, uri, -1, SQLITE_TRANSIENT);
-	if (sqlite3_step(stmt) == SQLITE_ROW) id = sqlite3_column_int64(stmt, 0);
-	sqlite3_finalize(stmt);
-
-	if (id > 0) {
-		if (sqlite3_prepare_v3(G_DB,
-			"UPDATE uris SET authID = 1, isBackend = 0, needAuth = ?, needLog = 0, keepActive = 0, updateTime = ? WHERE id = ?",
-			-1, 0, &stmt, NULL) != SQLITE_OK) return false;
-		sqlite3_bind_int(stmt, 1, needAuth ? 1 : 0);
-		sqlite3_bind_int64(stmt, 2, now);
-		sqlite3_bind_int64(stmt, 3, id);
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-		return true;
-	}
-	if (sqlite3_prepare_v3(G_DB,
-		"INSERT INTO uris (authID, uri, desc, isBackend, needAuth, needLog, keepActive, sort, createTime, updateTime) "
-		"VALUES (1, ?, '', 0, ?, 0, 0, 0, ?, ?)",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return false;
-	sqlite3_bind_text(stmt, 1, uri, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int(stmt, 2, needAuth ? 1 : 0);
-	sqlite3_bind_int64(stmt, 3, now);
-	sqlite3_bind_int64(stmt, 4, now);
-	sqlite3_step(stmt);
-	sqlite3_finalize(stmt);
-	return true;
 }
 
 static int Notify_FindMenuParentID(void)
@@ -377,12 +340,6 @@ void Notify_Init(void)
 		-1, SQL_PREPARE_DEFAULT, &notifyInbox.rows, NULL) != SQLITE_OK || !notifyInbox.total)
 		printf("[notify] inbox query: %s\n", sqlite3_errmsg(G_DB));
 
-	Notify_EnsureURIItem("/api/v1/notify/list", true);
-	Notify_EnsureURIItem("/api/v1/notify/unread_count", true);
-	Notify_EnsureURIItem("/api/v1/notify/detail", true);
-	Notify_EnsureURIItem("/api/v1/notify/read", true);
-	Notify_EnsureURIItem("/api/v1/notify/read_all", true);
-	Notify_EnsureURIItem("/api/v1/notify/delete", true);
 	{
 		int parent = Notify_FindMenuParentID();
 		Notify_EnsureMenuItem("站内信管理", "layui-icon layui-icon-notice", "/admin/view/member/notify", parent, 401600, "前台用户站内信发送与查看");

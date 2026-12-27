@@ -468,9 +468,42 @@ static bool Auth_UpdateURIS(void)
 	return ok;
 }
 
+/* These built-in APIs use member authentication even on older installations.
+ * Repair them before loading route flags, in the same transaction as auto-discovery. */
+static bool Auth_SyncMemberAPIs(void)
+{
+	static const char* const paths[] = {
+		"/api/v1/notify/list", "/api/v1/notify/unread_count", "/api/v1/notify/detail",
+		"/api/v1/notify/read", "/api/v1/notify/read_all", "/api/v1/notify/delete",
+		"/api/v1/attachment/upload", "/api/v1/attachment/purchase", "/api/v1/attachment/my", "/api/v1/attachment/purchased"
+	};
+	sqlite3_stmt* check = NULL;
+	if (sqlite3_prepare_v2(G_DB, "SELECT authID IS 1 AND isBackend IS 0 AND needAuth IS 1 AND needLog IS 0 AND keepActive IS 0 "
+		"FROM uris WHERE uri=?", -1, &check, NULL) != SQLITE_OK) return false;
+	bool ok = true;
+	for (size_t i = 0; ok && i < sizeof(paths)/sizeof(paths[0]); i++) {
+		if (sqlite3_bind_text(check, 1, paths[i], -1, SQLITE_STATIC) != SQLITE_OK) { ok = false; break; }
+		int rc = sqlite3_step(check);
+		bool current = rc == SQLITE_ROW && sqlite3_column_int(check, 0);
+		sqlite3_reset(check);
+		if (current) continue;
+		if (rc != SQLITE_ROW && rc != SQLITE_DONE) { ok = false; break; }
+		const char* sql = rc == SQLITE_ROW
+			? "UPDATE uris SET authID=1,isBackend=0,needAuth=1,needLog=0,keepActive=0,updateTime=?2 WHERE uri=?1"
+			: "INSERT INTO uris(authID,uri,desc,isBackend,needAuth,needLog,keepActive,sort,createTime,updateTime) VALUES(1,?1,'',0,1,0,0,0,?2,?2)";
+		sqlite3_stmt* stmt = NULL;
+		ok = sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK &&
+			sqlite3_bind_text(stmt, 1, paths[i], -1, SQLITE_STATIC) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 2, XAdmin_UnixNowUs()) == SQLITE_OK && DB_Write(stmt, true);
+		sqlite3_finalize(stmt);
+	}
+	sqlite3_finalize(check);
+	return ok;
+}
+
 static bool Auth_SyncURIS(void)
 {
-	if (!DB_BeginWrite() || !DB_EndWrite(Auth_UpdateURIS())) {
+	if (!DB_BeginWrite() || !DB_EndWrite(Auth_SyncMemberAPIs() && Auth_UpdateURIS())) {
 		printf("[xadmin] route synchronization failed\n");
 		return false;
 	}

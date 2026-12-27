@@ -95,22 +95,42 @@ def route_recovery():
     port = spare_port()
     site = fixture(port)
     with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+        def member_routes():
+            return db.execute("""SELECT uri,authID,isBackend,needAuth,needLog,keepActive,updateTime FROM uris
+                WHERE uri LIKE '/api/v1/notify/%' OR uri LIKE '/api/v1/attachment/%' ORDER BY uri""").fetchall()
+
         db.executescript("""
             INSERT INTO uris(uri,isBackend) VALUES(NULL,0),(NULL,1),('/obsolete-auto',1);
             INSERT INTO uris(uri,authID) VALUES('/admin/tool/reload/host',0);
+            -- Keep these timestamps outside the separate v1 time-unit migration.
+            UPDATE uris SET updateTime=1700000000000000 WHERE uri LIKE '/api/v1/attachment/%';
+            UPDATE uris SET isBackend=1,needAuth=0 WHERE uri='/api/v1/attachment/upload';
             CREATE TRIGGER reject_route BEFORE INSERT ON uris
               WHEN NEW.uri='/admin/tool/reload/template'
               BEGIN SELECT RAISE(IGNORE); END;
         """)
+        before = member_routes()
         with server(site, port, ready_status=503):
             assert db.execute("SELECT count(*) FROM uris WHERE uri='/obsolete-auto'").fetchone() == (1,)
             assert not db.execute("SELECT 1 FROM uris WHERE uri='/admin/tool/reload/server'").fetchone()
+            assert member_routes() == before
         db.execute("DROP TRIGGER reject_route")
+        db.executescript("""
+            CREATE TRIGGER skip_member BEFORE UPDATE ON uris WHEN NEW.uri='/api/v1/attachment/upload'
+              BEGIN SELECT RAISE(IGNORE); END;
+        """)
+        with server(site, port, ready_status=503):
+            assert member_routes() == before
+        db.execute("DROP TRIGGER skip_member")
         with server(site, port):
             assert db.execute("SELECT count(*) FROM uris WHERE uri IS NULL").fetchone() == (2,)
             assert not db.execute("SELECT 1 FROM uris WHERE uri='/obsolete-auto'").fetchone()
             assert db.execute("SELECT authID FROM uris WHERE uri='/admin/tool/reload/server'").fetchone() == (1,)
             assert db.execute("SELECT authID FROM uris WHERE uri='/admin/tool/reload/host'").fetchone() == (0,)
+            current = member_routes()
+            assert len(current) == 10 and all(row[1:6] == (1, 0, 1, 0, 0) for row in current)
+        with server(site, port):
+            assert member_routes() == current
     print('PASS route synchronization rollback, legacy rows and restart')
 
 
