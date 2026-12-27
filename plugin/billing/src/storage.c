@@ -22,6 +22,7 @@ static bool Billing_Schema(void)
         "CREATE UNIQUE INDEX IF NOT EXISTS purchase_active ON reservation(member_id,model) WHERE service='asset.purchase' AND state='settled';"
         "CREATE INDEX IF NOT EXISTS reservation_member ON reservation(member_id,created_at);"
         "CREATE INDEX IF NOT EXISTS reservation_due ON reservation(expires_at) WHERE state IN('reserved','pending');"
+        "CREATE INDEX IF NOT EXISTS reservation_member_due ON reservation(member_id,expires_at) WHERE state IN('reserved','pending');"
         "CREATE TABLE IF NOT EXISTS allocation(request_id TEXT NOT NULL REFERENCES reservation(request_id),credit_id INTEGER NOT NULL,amount INTEGER NOT NULL CHECK(amount>=0),charged INTEGER NOT NULL DEFAULT 0 CHECK(charged BETWEEN 0 AND amount),PRIMARY KEY(request_id,credit_id));"
         "CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY,entry_key TEXT NOT NULL UNIQUE,member_id INTEGER NOT NULL REFERENCES account(member_id),kind TEXT NOT NULL,amount INTEGER NOT NULL,source TEXT NOT NULL,request_id TEXT NOT NULL,reason TEXT NOT NULL,actor TEXT NOT NULL,created_at INTEGER NOT NULL);"
         /* id aliases rowid. The owner index also orders ledger entries by id. */

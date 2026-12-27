@@ -165,12 +165,18 @@ static int Billing_Refund(const char* id,const char* key,const char* reason,cons
 }
 /* Unknown requests are never silently charged. After the bounded recovery
  * window, release them and record the platform's unresolved cost separately. */
-static bool Billing_Maintain(int64_t owner)
+static bool Billing_ReleaseHolds(int64_t owner)
 {
-    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT request_id FROM reservation WHERE state IN('reserved','pending') AND expires_at<=? LIMIT 100");
-    if(s)sqlite3_bind_int64(s,1,(int64_t)time(NULL));xvalue* rows=XP_Rows(s);if(!rows)return false;bool ok=true;uint32 i;
-    for(i=0;ok && i<ValueCount(rows);i++){
+    /* Check one extra row before reporting a member's available balance. */
+    sqlite3_stmt* s=XP_SQL(G_DB,owner?
+        "SELECT request_id FROM reservation WHERE state IN('reserved','pending') AND expires_at<=? AND member_id=? LIMIT 101":
+        "SELECT request_id FROM reservation WHERE state IN('reserved','pending') AND expires_at<=? LIMIT 100");
+    if(s){sqlite3_bind_int64(s,1,(int64_t)time(NULL));if(owner)sqlite3_bind_int64(s,2,owner);}
+    xvalue* rows=XP_Rows(s);if(!rows)return false;bool ok=true;uint32 i,count=ValueCount(rows);
+    for(i=0;ok && i<count && i<100;i++){
         XBillingSettlement settlement={sizeof(settlement),ValueText(xrtValueArrayGet(rows,i),"request_id"),0,"{\"usage_source\":\"unresolved\",\"resolution\":\"platform_absorbed\"}","released"};
         ok=Billing_Finalize(&settlement)==0;
-    }xrtValueRelease(rows);return ok && Billing_Periods(owner);
+    }xrtValueRelease(rows);return ok && i==count;
 }
+static bool Billing_Maintain(int64_t owner)
+{return Billing_ReleaseHolds(owner) && Billing_Periods(owner);}

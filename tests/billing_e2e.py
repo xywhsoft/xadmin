@@ -132,11 +132,27 @@ def main():
         operation('finalize','request.4',outcome='pending')
         operation('reserve','request.5',300000)
         operation('reserve','request.future',200000)
-        sql(db,"UPDATE reservation SET expires_at=? WHERE request_id IN ('request.4','request.5')",(int(time.time())-1,))
+        now=int(time.time())
+        sql(db,"UPDATE reservation SET expires_at=? WHERE request_id IN ('request.4','request.5')",(now-1,))
+        # Older holds from another member fill the entire global recovery batch.
+        sql(db,"""WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<101)
+            INSERT INTO reservation(request_id,member_id,amount,state,expires_at,created_at,service,model)
+            SELECT 'peer.'||i,?,0,'pending',?,?,'fixture','test' FROM ids""",(owner+100,now-2,now-100))
+        operation('reserve','request.available',2030000)
+        operation('finalize','request.available',outcome='released')
         assert account()['cash_reserved_micros']==200000
         assert sql(db,"SELECT state FROM reservation WHERE request_id IN ('request.4','request.5')")==[('released',)]*2
         operation('finalize','request.future',outcome='released')
         assert account()['cash_reserved_micros']==0
+        def pending_holds(member=owner+100):
+            return sql(db,"SELECT count(*) FROM reservation WHERE state='pending' AND member_id=?",(member,))[0][0]
+        assert pending_holds()==101
+        sql(db,"""INSERT INTO reservation(request_id,member_id,amount,state,expires_at,created_at,service,model)
+            SELECT 'own.'||request_id,?,amount,state,expires_at,created_at,service,model
+            FROM reservation WHERE member_id=? AND state='pending'""",(owner,owner+100))
+        call('GET','/api/v1/billing/account',headers=bearer,status=503)
+        assert pending_holds(owner)==1
+        assert account()['cash_reserved_micros']==0 and pending_holds(owner)==0 and pending_holds()==101
         plan={'id':'member','title':'Test membership','duration_days':30,'period_days':30,'credit_micros':500000,'discount_bps':8000,'concurrency_limit':2,'model_ids':'*','enabled':True}
         with ignored('INSERT ON plan'):
             mutate('/admin/billing/plan',plan,status=503)
@@ -162,7 +178,7 @@ def main():
             return sql(db,"SELECT count(*) FROM subscription WHERE member_id>=? AND next_grant_at<expires_at",(owner+1000,))[0][0]
         assert pending_peers()==101
         call('GET','/admin/billing/state',cookie=admin)
-        assert pending_peers()==1
+        assert pending_peers()==1 and pending_holds()==1
         mutate('/admin/billing/subscribe',dict(sub,operation_id='subscribe.2'))
         assert account()['credit_micros']==500000, 'early renewal granted current period twice'
         try:sql(db,'UPDATE ledger SET amount=0')
@@ -179,8 +195,10 @@ def main():
         process.terminate();process.wait(timeout=10)
         sql(db,'CREATE INDEX IF NOT EXISTS ledger_member ON ledger(member_id,created_at)')
         sql(db,'DROP INDEX IF EXISTS ledger_owner')
+        sql(db,'DROP INDEX reservation_member_due')
         process=launch();ready();admin=login()
-        assert pending_peers()==0
+        assert pending_peers()==0 and pending_holds()==0
+        assert 'reservation_member_due' in {r[1] for r in sql(db,'PRAGMA index_list(reservation)')}
         assert sql(db,'SELECT SUM(balance) FROM credit WHERE member_id>=?',(owner+1000,))==[(101,)]
         assert call('GET',history+'2',headers=bearer)[0]==rows
         indexes={r[1] for r in sql(db,'PRAGMA index_list(ledger)')}
