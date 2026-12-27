@@ -55,9 +55,9 @@ void Request_View_Auth_User_Edit(XS_ServerObject objServer, XS_HostObject objHos
 		sqlite3_bind_int64(stmt_user_get, 1, id);
 		while ( sqlite3_step(stmt_user_get) == SQLITE_ROW ) {
 			ValueSetInt(tblInfo, "id", id);
-			ValueSetInt(tblInfo, "role", sqlite3_column_int64(stmt_user_get, 4));
-			ValueSetInt(tblInfo, "authLevel", sqlite3_column_int64(stmt_user_get, 5));
-			ValueSetText(tblInfo, "user", (str)sqlite3_column_text(stmt_user_get, 1));
+			ValueSetInt(tblInfo, "role", sqlite3_column_int64(stmt_user_get, 1));
+			ValueSetInt(tblInfo, "authLevel", sqlite3_column_int64(stmt_user_get, 2));
+			ValueSetText(tblInfo, "user", (str)sqlite3_column_text(stmt_user_get, 0));
 			bRow = true;
 		}
 		sqlite3_reset(stmt_user_get);

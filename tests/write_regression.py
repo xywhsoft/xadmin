@@ -135,6 +135,16 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
         call('PUT', path, update)
         call('PUT', path, {**update, 'id': 2147483647}, success=False)
         sessions = [login(fields['username'], table == 'member') for _ in range(2)] if table in ('user', 'member') else []
+        if sessions:
+            parent, link = ('role', 'role') if table == 'user' else ('memberGroup', 'groupId')
+            gone = execute(f"INSERT INTO {parent}(name,isDelete) VALUES('deleted_parent',1)")
+            before = snapshot(table)
+            for invalid in (gone, 2147483647):
+                call('PUT', path, {**update, link: invalid}, success=False)
+            username = 'stale_' + table
+            secret = password if table == 'member' else client_hash(username, password)
+            call('POST', path, {'username': username, 'password': secret, link: gone}, success=False)
+            assert snapshot(table) == before
         for session in sessions:
             assert access(session, table == 'member') == 200
         # Password reset is a separate management write endpoint.
@@ -173,10 +183,14 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 assert access(session, table == 'member') == 200, 'failed deletion revoked a session'
         call('DELETE', path + '?id=' + str(row_id))
         assert query(f'SELECT isDelete FROM "{table}" WHERE id=?', (row_id,)) == [(1,)]
-        if table in ('role', 'memberGroup'):
+        if table in ('role', 'memberGroup', 'user', 'member'):
             deleted = snapshot(table)
+            view = path.replace('/admin/', '/admin/view/') + f'/edit?id={row_id}'
+            assert request(port, 'GET', view, cookie=cookie)[0] == 404
             call('PUT', path, dict(update, name='stale_edit'), success=False)
             call('DELETE', f'{path}?id={row_id}', success=False)
+            if sessions:
+                call('POST', path + '/repwd', reset, success=False)
             assert snapshot(table) == deleted
         if table == 'member':
             reserved = {'username': fields['username'].upper(), 'password': password}

@@ -123,7 +123,7 @@ static bool Auth_CompileSQL(void)
 	}
 	
 	// 棰勭紪璇?SQL 璇彞 - role 琛?
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id,name,desc,authList,authLevel,createTime,updateTime,isDelete FROM role WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_role_get, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id,name,desc,authList,authLevel,createTime,updateTime,isDelete FROM role WHERE id=? AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_role_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_role_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -153,22 +153,24 @@ static bool Auth_CompileSQL(void)
 	}
 	
 	// 棰勭紪璇?SQL 璇彞 - user 琛?
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT u.*, role.name AS roleName FROM user u LEFT JOIN role ON u.role = role.id WHERE u.id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_user_get, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT user,role,authLevel FROM user WHERE id=? AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_user_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_user_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO user (user, salt, pwd, role, authLevel, createTime, updateTime, isDelete) VALUES (?, ?, ?, ?, ?, ?, ?, 0);", -1, SQL_PREPARE_DEFAULT, &stmt_user_add, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO user (user,salt,pwd,role,authLevel,createTime,updateTime,isDelete) "
+		"SELECT ?,?,?,?,?,?,?,0 FROM role WHERE id=?4 AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_user_add, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_user_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE user SET role = ?, authLevel = ?, updateTime = ? WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_user_put, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "UPDATE user SET role=?,authLevel=?,updateTime=? WHERE id=? AND isDelete=0 "
+		"AND EXISTS(SELECT 1 FROM role WHERE id=?1 AND isDelete=0)", -1, SQL_PREPARE_DEFAULT, &stmt_user_put, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_user_put] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE user SET isDelete = 1 WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_user_del, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "UPDATE user SET isDelete=1 WHERE id=? AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_user_del, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_user_del] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;

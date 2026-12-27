@@ -52,20 +52,21 @@ void Member_Init()
 		"FROM member WHERE id = ? AND isDelete = 0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_get, NULL);
 	
-	// member 表 - 添加前台用户记录
+	/* 密码处理期间会释放请求锁，写入时再核对分组仍然有效。 */
 	sqlite3_prepare_v3(db,
 		"INSERT INTO member (username, salt, pwd, groupId, authLevel, balance, nickname, email, phone, avatar, status, createTime, updateTime, isDelete) "
-		"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+		"SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0 FROM memberGroup WHERE id=?4 AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_add, NULL);
 	
 	// member 表 - 修改前台用户记录
 	sqlite3_prepare_v3(db,
-		"UPDATE member SET groupId = ?, authLevel = ?, nickname = ?, avatar = ?, status = ?, updateTime = ? WHERE id = ? AND isDelete = 0",
+		"UPDATE member SET groupId = ?, authLevel = ?, nickname = ?, avatar = ?, status = ?, updateTime = ? WHERE id = ? AND isDelete = 0 "
+		"AND EXISTS(SELECT 1 FROM memberGroup WHERE id=?1 AND isDelete=0)",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_put, NULL);
 	
 	// member 表 - 删除前台用户记录（软删除）
 	sqlite3_prepare_v3(db,
-		"UPDATE member SET isDelete = 1, updateTime = ? WHERE id = ?",
+		"UPDATE member SET isDelete = 1, updateTime = ? WHERE id = ? AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_del, NULL);
 	
 	/* 显式匹配 member_account_key 的部分索引条件。软删除的账号仍然占名。 */
@@ -75,7 +76,7 @@ void Member_Init()
 	
 	// member 表 - 修改用户密码
 	sqlite3_prepare_v3(db,
-		"UPDATE member SET salt = ?, pwd = ?, updateTime = ? WHERE id = ?",
+		"UPDATE member SET salt = ?, pwd = ?, updateTime = ? WHERE id = ? AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_pwd, NULL);
 	
 	// member 表 - 修改用户余额
