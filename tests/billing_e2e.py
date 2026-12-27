@@ -217,6 +217,7 @@ def main():
         sql(db,'CREATE INDEX IF NOT EXISTS ledger_member ON ledger(member_id,created_at)')
         sql(db,'DROP INDEX IF EXISTS ledger_owner')
         sql(db,'DROP INDEX reservation_member_due')
+        sql(target/'data/db/main.db',"INSERT INTO member(id,username,balance) VALUES(?,'late1',7),(?,'late2',13)",(owner+1,owner+2))
         process=launch();ready();admin=login()
         assert pending_peers()==0 and pending_holds()==0
         call('GET','/api/v1/billing/account',headers=bearer,status=503)
@@ -225,6 +226,10 @@ def main():
         sql(db,"UPDATE allocation SET amount=50000 WHERE request_id='request.broken'")
         assert account()['credit_reserved_micros']==0
         assert sql(db,"SELECT state FROM reservation WHERE request_id='request.broken'")==[('released',)]
+        manage('reload','billing')
+        assert sql(db,"""SELECT a.member_id,a.cash,l.amount FROM account a JOIN ledger l ON l.member_id=a.member_id
+            WHERE a.member_id IN (?,?) AND l.kind='migration' ORDER BY a.member_id""",(owner+1,owner+2))==[
+                (owner+1,70000,70000),(owner+2,130000,130000)]
         assert 'reservation_member_due' in {r[1] for r in sql(db,'PRAGMA index_list(reservation)')}
         assert sql(db,'SELECT SUM(balance) FROM credit WHERE member_id>=?',(owner+1000,))==[(101,)]
         assert call('GET',history+'2',headers=bearer)[0]==rows
