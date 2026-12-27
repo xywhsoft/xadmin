@@ -1,7 +1,7 @@
 static xvalue* Billing_AccountValue(int64_t owner)
 {
     XBillingAccount account={sizeof(account)};XBillingEntitlement e={sizeof(e)};
-    if(!Billing_Maintain() || !Billing_Periods() || Billing_ReadAccount(owner,&account) || Billing_Entitlement(owner,&e))return NULL;
+    if(Billing_ReadAccount(owner,&account) || Billing_Entitlement(owner,&e))return NULL;
     xvalue* data=ValueObject();ValueSetInt(data,"member_id",owner);ValueSetText(data,"currency","CNY");ValueSetInt(data,"amount_scale",1000000);
     ValueSetInt(data,"cash_micros",account.cash);ValueSetInt(data,"cash_reserved_micros",account.cash_reserved);
     ValueSetInt(data,"credit_micros",account.credit);ValueSetInt(data,"credit_reserved_micros",account.credit_reserved);
@@ -12,7 +12,7 @@ static void Billing_Public(XS_ServerObject server,XS_HostObject host,XS_RequestO
 {
     (void)server;(void)host;if(!XP_Member(req,resp,session,XHTTP_METHOD_GET))return;
     int64_t owner=ValueInt(session,"id");const char* path=XAdmin_ReqPath(req);xvalue* data=NULL;sqlite3_stmt* s;
-    if(!strcmp(path,"/api/v1/billing/account"))data=Billing_AccountValue(owner);
+    if(!strcmp(path,"/api/v1/billing/account")){if(Billing_Maintain(owner))data=Billing_AccountValue(owner);}
     else{
         const char* sql=!strcmp(path,"/api/v1/billing/transactions")?
             "SELECT id,kind,amount AS amount_micros,source,request_id,reason,created_at FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT 100":
@@ -34,7 +34,7 @@ static void Billing_AdminAPI(XS_ServerObject server,XS_HostObject host,XS_Reques
         xvalue* data=ValueObject();const char* csrf=XAdmin_AdminCSRFToken(session);if(!csrf){xrtValueRelease(data);XP_Reply(resp,503,"CSRF unavailable",NULL);return;}
         ValueSetText(data,"csrf_token",csrf);sqlite3_stmt* s=NULL;char owner_text[32];int64_t owner=0;
         if(xsReqQueryValue(req,"member_id",owner_text,sizeof(owner_text))>0 && !XP_Positive(owner_text,&owner)){xrtValueRelease(data);XP_Reply(resp,400,"Invalid member",NULL);return;}
-        if(!Billing_Maintain() || !Billing_Periods()){xrtValueRelease(data);XP_Reply(resp,503,"Billing maintenance failed",NULL);return;}
+        if(!Billing_Maintain(owner)){xrtValueRelease(data);XP_Reply(resp,503,"Billing maintenance failed",NULL);return;}
         if(owner){xvalue* account=Billing_AccountValue(owner);if(!account){xrtValueRelease(data);XP_Reply(resp,404,"Member unavailable",NULL);return;}ValueSetOwn(data,"account",account);}
         ValueSetOwn(data,"plans",XP_Rows(XP_SQL(G_DB,"SELECT *,credit_amount AS credit_micros FROM plan ORDER BY id")));
         s=XP_SQL(G_DB,owner?"SELECT * FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT 100":"SELECT * FROM ledger ORDER BY id DESC LIMIT 100");if(s&&owner)sqlite3_bind_int64(s,1,owner);ValueSetOwn(data,"transactions",XP_Rows(s));

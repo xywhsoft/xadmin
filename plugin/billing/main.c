@@ -6,8 +6,8 @@ static XAdminPluginHandle G_Handle;
 static XAdminHostContext* G_Host;
 static sqlite3* G_DB;
 static int G_PendingSeconds=3600;
-static bool Billing_Maintain(void);
-static bool Billing_Periods(void);
+static bool Billing_Maintain(int64_t owner);
+static bool Billing_Periods(int64_t owner);
 XADMIN_EXPORT void XAdmin_PluginSetGlobalData(int index,void* value)
 {if(index==XADMIN_GLOBAL_HOST_CONTEXT)G_Host=value;}
 #include "src/storage.c"
@@ -16,14 +16,14 @@ XADMIN_EXPORT void XAdmin_PluginSetGlobalData(int index,void* value)
 #include "src/subscriptions.c"
 #include "src/routes.c"
 static int Billing_ServiceAccount(int64_t owner,XBillingAccount* out)
-{return Billing_Maintain() && Billing_Periods()?Billing_ReadAccount(owner,out):XBILL_UNAVAILABLE;}
+{return owner>0 && Billing_Maintain(owner)?Billing_ReadAccount(owner,out):XBILL_UNAVAILABLE;}
 static xvalue* Billing_Transactions(int64_t owner,int64_t offset,int limit)
 {
     if(owner<1 || offset<0 || limit<1 || limit>100)return NULL;
     sqlite3_stmt* s=XP_SQL(G_DB,"SELECT id,kind,amount AS amount_micros,amount/10000 AS amount,source,request_id,reason AS remark,actor AS operator,created_at AS createTime FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT ? OFFSET ?");
     if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int(s,2,limit);sqlite3_bind_int64(s,3,offset);}return XP_Rows(s);
 }
-static int Billing_ServiceMaintain(void){return Billing_Maintain() && Billing_Periods()?0:XBILL_UNAVAILABLE;}
+static int Billing_ServiceMaintain(void){return Billing_Maintain(0)?0:XBILL_UNAVAILABLE;}
 static xvalue* Billing_Changes(const char* service,int64_t after,int limit)
 {
     if(!XP_Id(service,64) || after<0 || limit<1 || limit>100)return NULL;
@@ -39,7 +39,7 @@ static int Billing_Start(XAdminPluginHandle handle)
 {
     G_Handle=handle;if(!G_Host || !G_Host->main_db || !G_Host->plugin_private_db_path)return -1;
     if(sqlite3_open(G_Host->plugin_private_db_path,&G_DB)!=SQLITE_OK)return -1;sqlite3_busy_timeout(G_DB,1000);
-    if(!Billing_Schema() || !Billing_Migrate() || !Billing_Maintain() || !Billing_Periods())return -1;
+    if(!Billing_Schema() || !Billing_Migrate() || !Billing_Maintain(0))return -1;
     XAdminServiceDecl service={XADMIN_BILLING_SERVICE,1,0,"billing",0,sizeof(G_Service),""};
     if(XAdmin_RegisterService(handle,&service,&G_Service))return -1;
     XAdminServiceDecl cash={XADMIN_BILLING_CASH_SERVICE,1,0,"billing",0,sizeof(G_CashService),""};

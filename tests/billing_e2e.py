@@ -1,6 +1,6 @@
 """Transactional billing, membership and legacy cutover; disposable database."""
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -45,14 +45,16 @@ def main():
     def manage(action,name):
         _,_,r=call('POST','/admin/plugin/'+action,{'name':name},admin);assert r['result'],r
     def sql(path,query,params=()):
-        with sqlite3.connect(path) as db:rows=db.execute(query,params).fetchall();db.commit();return rows
+        with closing(sqlite3.connect(path)) as conn, conn:
+            return conn.execute(query,params).fetchall()
     def mutate(path,body,status=200):return call('POST',path,body,admin,admin_headers,status)
     def account():return call('GET','/api/v1/billing/account',headers=bearer)[0]
     def operation(action,id,amount=0,outcome='settled',status=200):
         call('POST','/__test/billing',{'action':action,'request_id':id,'amount':amount,'outcome':outcome},headers=bearer,status=status)
     def snapshot():
         tables=('account','credit','reservation','allocation','ledger','receipt_change','subscription','plan')
-        return {t:sql(db,f'SELECT * FROM {t} ORDER BY rowid') for t in tables}
+        with closing(sqlite3.connect(db)) as conn:
+            return {t:conn.execute(f'SELECT * FROM {t} ORDER BY rowid').fetchall() for t in tables}
     def reject_refund(body):
         before=snapshot()
         mutate('/admin/billing/refund',body,status=503)
@@ -139,9 +141,28 @@ def main():
         with ignored('INSERT ON plan'):
             mutate('/admin/billing/plan',plan,status=503)
         mutate('/admin/billing/plan',plan)
+        # Earlier expirations fill the global maintenance batch before this member.
+        now=int(time.time())
+        with closing(sqlite3.connect(db)) as seed, seed:
+            seed.executemany('INSERT INTO account(member_id) VALUES(?)',[(owner+1000+i,) for i in range(101)])
+            seed.execute("""INSERT INTO subscription(member_id,plan_id,title,starts_at,expires_at,discount_bps,
+                concurrency_limit,model_ids,operation_id,period_seconds,credit_amount,next_grant_at,actor)
+                SELECT member_id,'member','Other',?,?,8000,2,'*','other.'||member_id,86400,1,?,'test'
+                FROM account WHERE member_id>=?""",(now-1,now+3600,now-1,owner+1000))
         sub={'member_id':owner,'plan_id':'member','operation_id':'subscribe.1'}
         mutate('/admin/billing/subscribe',sub);mutate('/admin/billing/subscribe',sub)
+        operation('reserve','request.6',300000)
+        allocation=sql(db,"SELECT credit_id>0,amount FROM allocation WHERE request_id='request.6'")
+        assert allocation==[(1,300000)], allocation
+        operation('finalize','request.6',outcome='released')
         assert account()['credit_micros']==500000 and account()['discount_bps']==8000
+        call('GET','/api/v1/balance',headers=bearer)
+        call('GET',f'/admin/billing/state?member_id={owner}',cookie=admin)
+        def pending_peers():
+            return sql(db,"SELECT count(*) FROM subscription WHERE member_id>=? AND next_grant_at<expires_at",(owner+1000,))[0][0]
+        assert pending_peers()==101
+        call('GET','/admin/billing/state',cookie=admin)
+        assert pending_peers()==1
         mutate('/admin/billing/subscribe',dict(sub,operation_id='subscribe.2'))
         assert account()['credit_micros']==500000, 'early renewal granted current period twice'
         try:sql(db,'UPDATE ledger SET amount=0')
@@ -159,6 +180,7 @@ def main():
         sql(db,'CREATE INDEX IF NOT EXISTS ledger_member ON ledger(member_id,created_at)')
         sql(db,'DROP INDEX IF EXISTS ledger_owner')
         process=launch();ready();admin=login()
+        assert pending_peers()==0
         assert call('GET',history+'2',headers=bearer)[0]==rows
         indexes={r[1] for r in sql(db,'PRAGMA index_list(ledger)')}
         assert 'ledger_owner' in indexes and 'ledger_member' not in indexes

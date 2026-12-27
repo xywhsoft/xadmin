@@ -54,13 +54,16 @@ static int Billing_Subscribe(int64_t owner,const char* plan,const char* key,cons
     XP_Bind(s,4,key);XP_Bind(s,6,actor);XP_Bind(s,7,plan);ok=ok && Billing_WriteOne(s);
     return Billing_End(ok)?0:XBILL_CONFLICT;
 }
-static bool Billing_Periods(void)
+static bool Billing_Periods(int64_t member)
 {
     int64_t now=(int64_t)time(NULL);
-    /* next_grant_at <= now < expires_at implies the partial index predicate. */
-    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT id,member_id,plan_id,starts_at,expires_at,period_seconds,credit_amount FROM subscription "
-        "WHERE next_grant_at<=? AND expires_at>? AND cancelled_at IS NULL AND next_grant_at<expires_at LIMIT 100");
-    if(s){sqlite3_bind_int64(s,1,now);sqlite3_bind_int64(s,2,now);}xvalue* rows=XP_Rows(s);if(!rows)return false;bool ok=true;uint32 i;
+    /* A member's grant must precede cash allocation even when the global batch is full. */
+#define BILLING_DUE_PERIODS "SELECT id,member_id,plan_id,starts_at,expires_at,period_seconds,credit_amount FROM subscription " \
+    "WHERE next_grant_at<=?1 AND expires_at>?1 AND cancelled_at IS NULL AND next_grant_at<expires_at"
+    sqlite3_stmt* s=XP_SQL(G_DB,member?BILLING_DUE_PERIODS " AND member_id=?2":BILLING_DUE_PERIODS " LIMIT 100");
+#undef BILLING_DUE_PERIODS
+    if(s){sqlite3_bind_int64(s,1,now);if(member)sqlite3_bind_int64(s,2,member);}
+    xvalue* rows=XP_Rows(s);if(!rows)return false;bool ok=true;uint32 i;
     for(i=0;ok && i<ValueCount(rows);i++){
         xvalue* row=xrtValueArrayGet(rows,i);int64_t id=ValueInt(row,"id"),owner=ValueInt(row,"member_id"),starts=ValueInt(row,"starts_at"),period=ValueInt(row,"period_seconds"),amount=ValueInt(row,"credit_amount");
         int64_t number=(now-starts)/period,end=starts+(number+1)*period,expires=ValueInt(row,"expires_at");if(end>expires)end=expires;

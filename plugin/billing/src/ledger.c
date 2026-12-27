@@ -67,7 +67,7 @@ static int Billing_Reserve(const XBillingReservation* r)
     if(!r || r->size!=sizeof(*r) || !XP_Id(r->request_id,96) || !XP_Id(r->service,64) || !strcmp(r->service,"asset.purchase") ||
         !r->model || strlen(r->model)>128 || r->amount<0 || r->amount>XBILL_MAX_AMOUNT ||
         r->expires_at<now+600 || r->expires_at>now+86400)return XBILL_INVALID;
-    if(!Billing_Maintain() || !Billing_Periods() || !Billing_Ensure(r->member_id) || !Billing_Begin())return XBILL_UNAVAILABLE;
+    if(!Billing_Ensure(r->member_id) || !Billing_Maintain(r->member_id) || !Billing_Begin())return XBILL_UNAVAILABLE;
     sqlite3_stmt* s=XP_SQL(G_DB,"SELECT member_id,amount,service,model,state FROM reservation WHERE request_id=?");XP_Bind(s,1,r->request_id);
     int rc=s?sqlite3_step(s):SQLITE_ERROR;
     if(rc==SQLITE_ROW){bool same=sqlite3_column_int64(s,0)==r->member_id && sqlite3_column_int64(s,1)==r->amount &&
@@ -163,12 +163,12 @@ static int Billing_Refund(const char* id,const char* key,const char* reason,cons
 }
 /* Unknown requests are never silently charged. After the bounded recovery
  * window, release them and record the platform's unresolved cost separately. */
-static bool Billing_Maintain(void)
+static bool Billing_Maintain(int64_t owner)
 {
     sqlite3_stmt* s=XP_SQL(G_DB,"SELECT request_id FROM reservation WHERE state IN('reserved','pending') AND expires_at<=? LIMIT 100");
     if(s)sqlite3_bind_int64(s,1,(int64_t)time(NULL));xvalue* rows=XP_Rows(s);if(!rows)return false;bool ok=true;uint32 i;
     for(i=0;ok && i<ValueCount(rows);i++){
         XBillingSettlement settlement={sizeof(settlement),ValueText(xrtValueArrayGet(rows,i),"request_id"),0,"{\"usage_source\":\"unresolved\",\"resolution\":\"platform_absorbed\"}","released"};
         ok=Billing_Finalize(&settlement)==0;
-    }xrtValueRelease(rows);return ok;
+    }xrtValueRelease(rows);return ok && Billing_Periods(owner);
 }
