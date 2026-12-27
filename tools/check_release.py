@@ -36,6 +36,7 @@ RELEASE_TESTS = {
     'content_model_e2e.py': (),
     'content_activation_e2e.py': (),
     'plugin_resource_e2e.py': (),
+    'plugin_capability_e2e.py': (),
     'plugin_dynamic_group_e2e.py': (),
     'plugin_host_generation_e2e.py': (),
     'perfmon_lifecycle_e2e.py': (),
@@ -129,10 +130,6 @@ def check(args, temp, commit):
         if test in {'smoke.py', 'install_wizard_e2e.py', 'identity_e2e.py', 'identity_application_e2e.py',
                     'billing_e2e.py', 'attachment_billing_e2e.py'}:
             extra += ('--port', str(spare_port_pair()))
-        if test == 'plugin_resource_e2e.py':
-            # This pre-existing test uses a fixed port; fail closed if occupied.
-            with socket.socket() as sock:
-                sock.bind(('127.0.0.1', 18236))
         print(f'Running {test}', flush=True)
         subprocess.run([sys.executable, '-B', '-s', '-u', '-X', 'utf8', str(site / 'tests' / test), *extra],
                        cwd=site, env=env, check=True)

@@ -1,16 +1,12 @@
 # -*- coding: utf-8 -*-
 """插件能力面第二批 e2e：脚手架生成 / 动态路由 ABI / 新 auth 自动授予 /
 编译错误聚合落库 / settings GET+schema+回滚 / manifest 轻量校验。"""
-import sys, time, subprocess, json, sqlite3, shutil
-sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
-from pathlib import Path
-import importlib.util
-spec = importlib.util.spec_from_file_location('smoke', Path(__file__).parent / 'smoke.py')
-smoke = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(smoke)
+import sys, time, json, sqlite3
+from contextlib import closing
+import smoke
+from mainline_recovery_e2e import server, spare_port
 
-ROOT = smoke.ROOT
-PORT = 18245
+PORT = spare_port()
 target = smoke.fixture(PORT)
 
 # 夹具期预置：坏 C 插件（编译错误聚合）+ xid 不匹配插件（manifest 校验）
@@ -33,9 +29,6 @@ wrong.mkdir(parents=True, exist_ok=True)
     'compat': {'minHostVersion': '4.0.0', 'maxHostVersion': '5.0.0', 'abiVersion': 4},
 }), encoding='utf-8')
 
-proc = subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
-                        stdout=open(target / 'server.log', 'ab'), stderr=subprocess.STDOUT,
-                        creationflags=subprocess.CREATE_NO_WINDOW)
 ok = fail = 0
 def check(name, cond, detail=''):
     global ok, fail
@@ -48,14 +41,7 @@ def plugin_names(cookie):
     items = data if isinstance(data, list) else data.get('list', [])
     return {it.get('name') for it in items if isinstance(it, dict)}
 
-try:
-    for _ in range(80):
-        if proc.poll() is not None:
-            raise RuntimeError((target / 'server.log').read_text(encoding='utf-8', errors='replace')[-1500:])
-        try:
-            if smoke.request(PORT, 'GET', '/admin/login')[0] in (200, 404): break
-        except OSError: pass
-        time.sleep(0.3)
+with server(target, PORT) as log_path:
     st, hd, _ = smoke.request(PORT, 'POST', '/admin/login',
                               {'username': smoke.USER, 'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
     cookie = hd['Set-Cookie'].split(';')[0]
@@ -72,7 +58,7 @@ try:
     st, _, body = smoke.request(PORT, 'GET', '/api/plugin/hello-sdk/admin-echo', cookie=cookie)
     check('fresh auth auto-granted to role 1 (was 403)', st == 200 and json.loads(body).get('result') is True,
           'status=%d body=%s' % (st, body[:120]))
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         aid = db.execute("SELECT id FROM auth WHERE plugin_xid='hello-sdk' AND isDelete=0").fetchone()[0]
         r1 = json.loads(db.execute("SELECT authList FROM role WHERE id=1").fetchone()[0])
         check('role1 authList contains new auth', aid in r1, 'auth=%d list=%s' % (aid, r1))
@@ -129,7 +115,7 @@ try:
     # ---- 编译错误聚合落库 ----
     st, _, body = smoke.request(PORT, 'POST', '/admin/plugin/enable', {'name': 'badc'}, cookie=cookie)
     check('badc enable fails', json.loads(body).get('result') is False, body[:150])
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         row = db.execute("SELECT state, error_message FROM plugin_generation WHERE xid='badc' ORDER BY id DESC LIMIT 1").fetchone()
     check('failed generation row recorded', row and row[0] == 'failed', str(row))
     check('error message aggregated (multi-line diagnostics)', row and row[1] and ('error' in row[1].lower()) and len(row[1]) > 10,
@@ -158,13 +144,8 @@ try:
     st, _, body = smoke.request(PORT, 'POST', '/admin/plugin/settings',
                                 {'name': 'hello-sdk', 'config': {'welcomeMessage': 'saved-by-cap-e2e', 'showTime': True}}, cookie=cookie)
     check('valid config saves', json.loads(body).get('result') is True, body[:150])
-finally:
-    proc.terminate()
-    try: proc.wait(5)
-    except Exception: proc.kill()
-    time.sleep(0.5)
 
-log = (target / 'server.log').read_text(encoding='utf-8', errors='replace')
+log = log_path.read_text(encoding='utf-8', errors='replace')
 warn = [l for l in log.splitlines() if 'warning' in l.lower() or ('error' in l.lower() and 'badc' not in l and '[tcc]' not in l)]
 print('=' * 60)
 print('unexpected warnings/errors:', warn if warn else 'NONE')

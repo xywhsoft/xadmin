@@ -6,56 +6,36 @@ OptionLoad/Save（数据目录覆盖落盘）、PluginResourcePath、inc/src 约
 负例：未知插件、路径穿越（%2e 编码与 .. 明文）、sourcemap 门控、白名单外扩展名、
 禁用后 404。回归：reload 后静态服务仍可用。
 """
-import sys, time, subprocess, json, sqlite3
-sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
+import sys, time, os, json, sqlite3, shutil
+from contextlib import closing
 from pathlib import Path
-import importlib.util
-spec = importlib.util.spec_from_file_location('smoke', Path(__file__).parent / 'smoke.py')
-smoke = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(smoke)
+import smoke
+from mainline_recovery_e2e import server, spare_port
 
-ROOT = smoke.ROOT
-PORT = 18236
+PORT = spare_port()
 target = smoke.fixture(PORT)
 # libraries 实链预置：manifest 注入 define + libraries/libraryDirs，System32 的
 # iphlpapi.dll 拷入 lib/ 约定目录（同时覆盖 tcc_add_library_path 约定目录与显式
 # libraryDirs 两条路径 + tcc_add_library 按名解析 DLL）
-import os
-_dlldir = target / 'plugin/hello-sdk/lib'
-_dlldir.mkdir(parents=True, exist_ok=True)
-try:
-    import shutil as _shutil
-    _shutil.copy(os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'System32', 'iphlpapi.dll'), _dlldir / 'iphlpapi.dll')
-    _have_dll = True
-except OSError:
-    _have_dll = False
-_mpath = target / 'plugin/hello-sdk/plugin.json'
-_m = json.loads(_mpath.read_text(encoding='utf-8'))
-_m['build']['defines'].append('HELLO_SDK_LINK_IPHLPAPI=1')
-_m['build']['libraries'].append('iphlpapi')
-_m['build']['libraryDirs'].append('lib')
-_mpath.write_text(json.dumps(_m, ensure_ascii=False, indent=2), encoding='utf-8')
+if os.name == 'nt':
+    lib = target / 'plugin/hello-sdk/lib'
+    lib.mkdir(exist_ok=True)
+    shutil.copy(Path(os.environ.get('WINDIR', r'C:\Windows')) / 'System32/iphlpapi.dll', lib)
+    manifest = target / 'plugin/hello-sdk/plugin.json'
+    config = json.loads(manifest.read_text(encoding='utf-8'))
+    config['build']['defines'].append('HELLO_SDK_LINK_IPHLPAPI=1')
+    config['build']['libraries'].append('iphlpapi')
+    config['build']['libraryDirs'].append('lib')
+    manifest.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding='utf-8')
 _stamp = 1767225600  # 2026-01-01 00:00:00 UTC
 os.utime(target / 'plugin/hello-sdk/static/hello.css', (_stamp, _stamp))
-proc = subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
-                        stdout=open(target / 'server.log', 'ab'), stderr=subprocess.STDOUT,
-                        creationflags=subprocess.CREATE_NO_WINDOW)
 ok = fail = 0
 def check(name, cond, detail=''):
     global ok, fail
     if cond: ok += 1; print('PASS', name)
     else: fail += 1; print('FAIL', name, '|', detail)
 
-try:
-    for _ in range(80):
-        if proc.poll() is not None:
-            raise RuntimeError('server exited early')
-        try:
-            if smoke.request(PORT, 'GET', '/admin/login')[0] in (200, 404):
-                break
-        except OSError:
-            pass
-        time.sleep(0.3)
+with server(target, PORT) as log_path:
     st, hd, _ = smoke.request(PORT, 'POST', '/admin/login',
                               {'username': smoke.USER, 'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
     cookie = hd['Set-Cookie'].split(';')[0]
@@ -109,7 +89,7 @@ try:
     st, _, body = smoke.request(PORT, 'GET', '/api/plugin/hello-sdk/unregister')
     check('route token unregisters', st == 200 and json.loads(body)['result'])
     check('unregistered route returns 404', smoke.request(PORT, 'GET', temp)[0] == 404)
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         ledger = db.execute("SELECT status FROM plugin_resource WHERE xid='hello-sdk' AND resource_ref=?", (temp,)).fetchall()
     check('unregistered route ledger is closed', ledger == [('removed',)], ledger)
 
@@ -146,13 +126,13 @@ try:
     check('PluginResourcePath ok', r.get('result') is True and r.get('endsWithHelloCss') is True, body[:150])
 
     # ---- libraries 实链（iphlpapi.dll 经 lib/ 约定目录 + tcc_add_library 解析） ----
-    if _have_dll:
+    if os.name == 'nt':
         st, _, body = smoke.request(PORT, 'GET', '/api/plugin/hello-sdk/link-probe')
         r = json.loads(body)
         check('iphlpapi real link + call', r.get('result') is True and r.get('interfaces', 0) >= 1,
               'status=%d body=%s' % (st, body[:200]))
     else:
-        print('SKIP iphlpapi real link (System32 dll not available)')
+        print('SKIP iphlpapi real link (Windows only)')
 
     # ---- reload 后静态与资源仍可用 ----
     st, _, body = smoke.request(PORT, 'POST', '/admin/plugin/reload', {'name': 'hello-sdk'}, cookie=cookie)
@@ -169,13 +149,8 @@ try:
     time.sleep(0.3)
     st, _, _ = smoke.request(PORT, 'GET', '/plugin-static/hello-sdk/hello.css')
     check('static 404 after disable', st == 404, 'status=%d' % st)
-finally:
-    proc.terminate()
-    try: proc.wait(5)
-    except Exception: proc.kill()
-    time.sleep(0.5)
 
-log = (target / 'server.log').read_text(encoding='utf-8', errors='replace')
+log = log_path.read_text(encoding='utf-8', errors='replace')
 warn = [l for l in log.splitlines() if 'warning' in l.lower() or 'error' in l.lower()]
 print('=' * 60)
 print('compile warnings/errors:', warn if warn else 'NONE')

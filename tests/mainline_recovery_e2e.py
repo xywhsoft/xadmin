@@ -42,7 +42,7 @@ def server(site, port, ready_path='/admin/login', ready_status=200):
             raise RuntimeError(f'xs did not become ready. Log: {log}')
         if process.poll() is not None:
             raise RuntimeError(f'xs exited. Log: {log}')
-        yield
+        yield log
     finally:
         if process.poll() is None:
             process.terminate()
