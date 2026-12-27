@@ -178,7 +178,17 @@ def main():
         asset('insufficient')
         buy('insufficient', 402)
         assert account()['cash_micros'] == cash and account()['credit_micros'] == 50000000
-        call('POST', '/__test/billing', {'action': 'finalize', 'request_id': 'hold.cash', 'amount': 0, 'outcome': 'released'}, headers=bearer)
+        sql(wallet_db, "UPDATE reservation SET expires_at=1 WHERE request_id='hold.cash'")
+        before = balances()
+        with fail(wallet_db, 'reservation', 'UPDATE', ignore=True):
+            buy('insufficient', 503)
+        assert balances() == before
+        buy('insufficient')
+        buy('insufficient')
+        assert sql(wallet_db, "SELECT state FROM reservation WHERE request_id='hold.cash'") == [('released',)]
+        wallet = account()
+        assert wallet['cash_micros'] == cash - 1000000 and wallet['credit_micros'] == 50000000
+        assert wallet['cash_reserved_micros'] == wallet['credit_reserved_micros'] == 0
         asset('too-expensive', 100000)
         buy('too-expensive', 402)
         assert legacy() == old_legacy

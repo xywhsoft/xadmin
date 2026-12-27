@@ -1,14 +1,16 @@
 """Cash-backed reading permissions, including refund and retry on an isolated site."""
 from contextlib import closing
 import json
+import shutil
 import sqlite3
 from mainline_recovery_e2e import server, spare_port
-from smoke import PASSWORD, USER, client_hash, fixture, request
+from smoke import PASSWORD, ROOT, USER, client_hash, fixture, request
 
 
 def main():
     port = spare_port()
     site = fixture(port)
+    shutil.copytree(ROOT / 'tests/plugins/billing-sdk', site / 'plugin/billing-sdk')
     origin = f'http://127.0.0.1:{port}'
     (site / 'data/db/identity.json').write_text(json.dumps({'public_origin': origin}))
     xid = 'qa.paid'
@@ -52,6 +54,7 @@ def main():
         check(False)
         call(path, order, None, bearer, 503)
         call('/admin/plugin/enable', {'name': 'billing'})
+        call('/admin/plugin/enable', {'name': 'billing-sdk'})
         call(path, dict(order, price=1), None, bearer, 409)
         call(path, order, None, bearer, 402)
         csrf = {'X-CSRF-Token': call('/admin/billing/state')['data']['csrf_token'], 'Origin': origin}
@@ -79,6 +82,10 @@ def main():
             reject_insert(table, order)
             assert call('/api/v1/billing/account', None, None, bearer)['data']['cash_micros'] == 1000000
         assert call(history, None, None, bearer)['data'] == []
+        call('/__test/billing', {'action': 'reserve', 'request_id': 'read.hold', 'amount': 1000000}, None, bearer)
+        call(path, order, None, bearer, 402)
+        with closing(sqlite3.connect(site / 'data/db/plugin/billing/plugin.db')) as db, db:
+            db.execute("UPDATE reservation SET expires_at=1 WHERE request_id='read.hold'")
         receipt = call(path, order, None, bearer)
         assert receipt['chargedMicros'] == 750000
         assert call(path, order, None, bearer) == receipt

@@ -9,24 +9,30 @@ static int Billing_CashLookup(const char* key,XBillingCashPayment* out)
         out->amount=sqlite3_column_int64(s,2);out->seller_income=sqlite3_column_int64(s,3);}
     sqlite3_finalize(s);return rc==SQLITE_ROW?0:rc==SQLITE_DONE?404:XBILL_UNAVAILABLE;
 }
+/* Both purchase paths debit only available cash inside the receipt transaction. */
+static int Billing_DebitCash(int64_t buyer,int64_t amount)
+{
+    if(!Billing_Ensure(buyer))return XBILL_UNAVAILABLE;
+    sqlite3_stmt* s=XP_SQL(G_DB,"UPDATE account SET cash=cash-?1 WHERE member_id=?2 AND cash-reserved>=?1");
+    if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,buyer);}
+    if(!XP_Done(s))return XBILL_UNAVAILABLE;
+    return sqlite3_changes(G_DB)==1?0:XBILL_INSUFFICIENT;
+}
 static int Billing_CashPay(const char* key,const XBillingCashPayment* payment)
 {
     if(!XP_Id(key,96) || !payment || payment->size!=sizeof(*payment) || payment->buyer_id<=0 ||
         payment->seller_id<0 || payment->seller_id==payment->buyer_id || payment->amount<0 ||
         payment->amount>XBILL_MAX_AMOUNT || payment->seller_income<0 || payment->seller_income>payment->amount ||
         (!payment->seller_id && payment->seller_income))return XBILL_INVALID;
-    if(!Billing_Begin())return XBILL_UNAVAILABLE;
+    if((payment->amount && !Billing_ReleaseHolds(payment->buyer_id)) || !Billing_Begin())return XBILL_UNAVAILABLE;
     XBillingCashPayment prior={sizeof(prior)};int found=Billing_CashLookup(key,&prior);
     if(found==0){bool same=prior.buyer_id==payment->buyer_id && prior.seller_id==payment->seller_id &&
         prior.amount==payment->amount && prior.seller_income==payment->seller_income;
         return Billing_End(true)?(same?0:XBILL_CONFLICT):XBILL_UNAVAILABLE;}
-    if(found!=404 || !Billing_Ensure(payment->buyer_id) ||
-        (payment->seller_id && !Billing_Ensure(payment->seller_id))){Billing_End(false);return XBILL_UNAVAILABLE;}
-    sqlite3_stmt* s=XP_SQL(G_DB,"UPDATE account SET cash=cash-? WHERE member_id=? AND cash-reserved>=?");
-    if(s){sqlite3_bind_int64(s,1,payment->amount);sqlite3_bind_int64(s,2,payment->buyer_id);sqlite3_bind_int64(s,3,payment->amount);}
-    bool ok=XP_Done(s);
-    if(!ok){Billing_End(false);return XBILL_UNAVAILABLE;}
-    if(sqlite3_changes(G_DB)!=1){Billing_End(false);return XBILL_INSUFFICIENT;}
+    if(found!=404 || (payment->seller_id && !Billing_Ensure(payment->seller_id))){Billing_End(false);return XBILL_UNAVAILABLE;}
+    int status=Billing_DebitCash(payment->buyer_id,payment->amount);
+    if(status){Billing_End(false);return status;}
+    sqlite3_stmt* s;bool ok=true;
     if(payment->seller_income){
         s=XP_SQL(G_DB,"UPDATE account SET cash=cash+? WHERE member_id=? AND cash<=1000000000000000-?");
         if(s){sqlite3_bind_int64(s,1,payment->seller_income);sqlite3_bind_int64(s,2,payment->seller_id);sqlite3_bind_int64(s,3,payment->seller_income);}
@@ -64,8 +70,8 @@ static int Billing_Owned(int64_t member,const char* asset,XBillingPurchase* out)
 
 static int Billing_Buy(int64_t member,const char* asset,const char* operation,int64_t amount,XBillingPurchase* out)
 {
-    if(!XP_Id(operation,96) || amount<=0 || amount>XBILL_MAX_AMOUNT)return XBILL_INVALID;
-    if(!Billing_Begin())return XBILL_UNAVAILABLE;
+    if(member<=0 || !XP_Id(operation,96) || amount<=0 || amount>XBILL_MAX_AMOUNT)return XBILL_INVALID;
+    if(!Billing_ReleaseHolds(member) || !Billing_Begin())return XBILL_UNAVAILABLE;
     int found=Billing_Owned(member,asset,out);
     if(found!=0 && found!=404){Billing_End(false);return found;}
     XBillingResult old={sizeof(old)};
@@ -97,11 +103,8 @@ static int Billing_Buy(int64_t member,const char* asset,const char* operation,in
         if(s)sqlite3_bind_int64(s,3,amount);
         return Billing_End(Billing_WriteOne(s))?0:XBILL_UNAVAILABLE;
     }
-    if(!Billing_Ensure(member)){Billing_End(false);return XBILL_UNAVAILABLE;}
-    s=XP_SQL(G_DB,"UPDATE account SET cash=cash-? WHERE member_id=? AND cash-reserved>=?");
-    if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,member);sqlite3_bind_int64(s,3,amount);}
-    if(!XP_Done(s)){Billing_End(false);return XBILL_UNAVAILABLE;}
-    if(sqlite3_changes(G_DB)!=1){Billing_End(false);return XBILL_INSUFFICIENT;}
+    int status=Billing_DebitCash(member,amount);
+    if(status){Billing_End(false);return status;}
     s=XP_SQL(G_DB,"INSERT INTO reservation(request_id,member_id,model,amount,charged,service,state,expires_at,created_at,finished_at)"
         " VALUES(?1,?2,?3,?4,?4,'asset.purchase','settled',0,?5,?5)");
     XP_Bind(s,1,operation);XP_Bind(s,3,asset);
