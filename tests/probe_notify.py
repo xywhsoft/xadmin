@@ -11,13 +11,15 @@ from mainline_recovery_e2e import server, spare_port
 import smoke
 
 
-def enable_mail(target):
+def enable_mail(target, concurrency=None):
     config = target / 'data/options/global.json'
     settings = json.loads(config.read_bytes())
     for group in settings['classList']:
         for option in group.get('options', []):
             if option.get('name') == 'mail_enabled':
                 option['value'] = True
+            if concurrency and option.get('name') == 'mail_queue_concurrency':
+                option['value'] = concurrency
     config.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
 
 
@@ -103,7 +105,7 @@ def check_worker():
     if 'xrtSmtpClientOpen(' in source or 'xrtNetEngineCreate(' in source:
         raise RuntimeError('Mail transport was not isolated')
     mail.write_text(source, encoding='utf-8')
-    enable_mail(target)
+    enable_mail(target, concurrency=1)  # These first delivery and retry checks require serial order.
     with closing(sqlite3.connect(target / 'data/db/main.db')) as db, db:
         db.executemany("INSERT INTO mail_task(id,toEmail,subject,textBody,htmlBody,maxRetryCount) "
                        "VALUES(?,'test@example.invalid',?,'text','html',3)",
@@ -130,6 +132,14 @@ def check_worker():
                 time.sleep(.02)
             raise AssertionError(query)
 
+        def finished():
+            for _ in range(100):
+                result = status()
+                if not result['running']:
+                    return result
+                time.sleep(.02)
+            raise AssertionError(result)
+
         wait_for("SELECT 1 FROM mail_task WHERE id=1 AND status='sending'")
         assert status()['running']
         _, _, data = smoke.request(port, 'POST', '/admin/form', {'source': 'option', 'file': 'global.json',
@@ -147,12 +157,8 @@ def check_worker():
             (1, 'success', 0), (2, 'pending', 1), (4, 'success', 0), (5, 'success', 0), (6, 'pending', 0)]
         assert db.execute('SELECT taskId,status FROM mail_log ORDER BY id').fetchall() == [
             (1, 'success'), (2, 'pending'), (5, 'success')]
-        for _ in range(100):
-            result = status()
-            if not result['running']:
-                break
-            time.sleep(.02)
-        assert not result['running'] and result['pendingCount'] == 0
+        result = finished()
+        assert result['pendingCount'] == 0
         assert abs(time.time() - result['lastRunTime']) < 30
         assert (result['lastLimit'], result['lastConcurrency'], result['lastSuccess'], result['lastFail']) == (60, 1, 3, 1)
         # Retrying a single task must not bypass backoff for earlier queue entries.
@@ -185,6 +191,32 @@ def check_worker():
             assert db.execute('SELECT status,retryCount FROM mail_task WHERE memberId=901 ORDER BY id').fetchall() == [
                 ('fail', 1), (expected, attempt)]
         print('PASS configured zero and one retry, including the initial delivery and per-task limits')
+        # Hold three deliveries. A later settings change must only affect the next batch.
+        def configure(workers):
+            form = {'source': 'option', 'file': 'global.json',
+                    'data': {'mail_queue_concurrency': workers, 'mail_rate_limit_per_minute': 60}}
+            assert json.loads(smoke.request(port, 'POST', '/admin/form', form, cookie)[2])['result']
+
+        configure(3)
+        hold.touch()
+        db.executemany("INSERT INTO mail_task(id,toEmail,subject,textBody,htmlBody,maxRetryCount) "
+                       "VALUES(?,'test@example.invalid',?,'text','html',1)", enumerate(['wait'] * 6 + ['retry'], 100))
+        db.commit()
+        try:
+            assert json.loads(smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)[2])['result']
+            wait_for("SELECT 1 FROM mail_task WHERE id=102 AND status='sending'")
+            configure(1)
+            assert status()['running'] and status()['pendingCount'] == 4
+            assert db.execute("SELECT id FROM mail_task WHERE status='sending' ORDER BY id").fetchall() == [
+                (100,), (101,), (102,)]
+        finally:
+            hold.unlink()
+        wait_for("SELECT 1 WHERE (SELECT COUNT(*) FROM mail_log WHERE taskId>=100)=7")
+        result = finished()
+        assert (result['concurrency'], result['lastConcurrency'], result['lastSuccess'], result['lastFail']) == (1, 3, 6, 1)
+        assert db.execute("SELECT taskId,status FROM mail_log WHERE taskId>=100 ORDER BY taskId").fetchall() == [
+            (i, 'success' if i < 106 else 'fail') for i in range(100, 107)]
+        print('PASS bounded concurrent delivery, ordered claims, configuration snapshot and one result per mail')
         # A slow test send must let the same admin keep using the site.
         hold.touch()
         probe.touch()

@@ -1,5 +1,4 @@
-/* 邮件模板、任务、日志与独立队列线程。xsmtp 同步顺序发送，
- * 按扫描间隔和速率限制批量大小。XADMIN_WITH_SMTP 同时控制路由和模块。 */
+/* 邮件队列按扫描间隔和速率限制批量大小，按并发上限投递。 */
 
 #ifndef XADMIN_WITH_SMTP
 #define XADMIN_WITH_SMTP 1
@@ -51,6 +50,13 @@ static int64 Mail_ScanInterval(const xvalue* cfg)
 }
 
 #define MAIL_BATCH_MAX 1000
+#define MAIL_CONCURRENCY_MAX 32
+static int Mail_Concurrency(const xvalue* cfg)
+{
+	int64 n = Mail_GetInt(cfg, "mail_queue_concurrency", 5);
+	return n < 1 ? 1 : n > MAIL_CONCURRENCY_MAX ? MAIL_CONCURRENCY_MAX : (int)n;
+}
+
 static int64 Mail_BatchLimit(const xvalue* cfg, int64 intervalSec)
 {
 	int64 rate = Mail_GetInt(cfg, "mail_rate_limit_per_minute", 60);
@@ -284,6 +290,7 @@ static bool Mail_SendOne(const xvalue* cfg, const xsmtpclientconfig* config, con
 static xatomic32 G_MailStop;
 static bool G_MailRunning, G_MailForceRun, G_MailRetryRequested;
 static int64 G_MailLastSuccess, G_MailLastFail, G_MailLastRun, G_MailLastLimit;
+static int G_MailLastConcurrency;
 static xthread* G_MailThread;
 
 /* ---- 任务记录 ---- */
@@ -368,51 +375,36 @@ static void Mail_RecoverStale(const xvalue* cfg, sqlite3* db, int64 now)
 	sqlite3_finalize(stmt);
 }
 
-/* ---- 队列执行（独立线程内调用，独立 DB 连接） ---- */
+/* 一批共用独立 FULLMUTEX 连接、配置和网络引擎。连接锁保护游标、领取和
+ * 整个结果事务。每个并发槽只持有一封邮件，SMTP 等待期间不占用连接锁。 */
+typedef struct {
+	sqlite3* db;
+	sqlite3_stmt* stmt;
+	const xvalue* cfg;
+	const xsmtpclientconfig* client;
+	const int64* ids;
+	int64 cutoff, retryInterval;
+	int count, next, active, peak, success, fail;
+	bool force;
+} MailBatch;
 
-static void Mail_RunBatch(const xvalue* cfg, sqlite3* db, int64 limit, bool ignoreRetryAt,
-	int64* success, int64* fail)
+static int32 Mail_Deliver(ptr arg)
 {
-	sqlite3_stmt* stmt = NULL;
-	MailRuntime rt;
-	int64 retryInterval = Mail_GetInt(cfg, "mail_retry_interval_sec", 300);
-	xtime now = XAdmin_UnixNowUs();
-	Mail_RecoverStale(cfg, db, now);
-
-	/* 只按 ID 排序，避免把正文装入排序表。先结束列表快照，再逐封读取。 */
-	int64 ids[MAIL_BATCH_MAX];
-	int count = 0, rc;
-	if (limit < 1 || limit > MAIL_BATCH_MAX) return;
-	/* 新任务的 nextRetryAt=0，沿到期索引按行号取满即停。与两侧的重试记录按 ID 归并。 */
-	if (sqlite3_prepare_v2(db, ignoreRetryAt
-			? "SELECT id FROM mail_task WHERE status='pending' ORDER BY id LIMIT ?1"
-			: "SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt=0 AND ?2>=0 "
-			  "UNION ALL SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt>0 AND nextRetryAt<=?2 "
-			  "UNION ALL SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt<0 AND nextRetryAt<=?2 "
-			  "ORDER BY id LIMIT ?1",
-		-1, &stmt, NULL) != SQLITE_OK) goto db_error;
-	sqlite3_bind_int64(stmt, 1, limit);
-	if (!ignoreRetryAt) sqlite3_bind_int64(stmt, 2, now);
-	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) ids[count++] = sqlite3_column_int64(stmt, 0);
-	if (rc != SQLITE_DONE) goto db_error;
-	sqlite3_finalize(stmt);
-	if (!count) return;
-	if (sqlite3_prepare_v2(db, "SELECT toEmail,subject,htmlBody,textBody,retryCount,maxRetryCount "
-		"FROM mail_task WHERE id=? AND status='pending'", -1, &stmt, NULL) != SQLITE_OK) goto db_error;
-	if (!Mail_RuntimeInit(cfg, &rt)) {
-		printf("[mail_queue] %s\n", rt.error);
-		sqlite3_finalize(stmt);
-		return;
-	}
-	for (int i = 0; i < count && !xrtAtomic32Load(&G_MailStop, XMEMORY_ACQUIRE); ++i) {
-		int64 taskId = ids[i];
-		sqlite3_bind_int64(stmt, 1, taskId);
-		rc = sqlite3_step(stmt);
+	MailBatch* batch = arg;
+	sqlite3* db = batch->db;
+	sqlite3_stmt* stmt = batch->stmt;
+	sqlite3_mutex* lock = sqlite3_db_mutex(db);
+	sqlite3_mutex_enter(lock);
+	while (batch->next < batch->count && !xrtAtomic32Load(&G_MailStop, XMEMORY_ACQUIRE)) {
+		int64 taskId = batch->ids[batch->next++];
+		int rc = sqlite3_bind_int64(stmt, 1, taskId);
+		if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
 		if (rc != SQLITE_ROW) {
 			sqlite3_reset(stmt);
 			if (rc == SQLITE_DONE) continue;
-			Mail_RuntimeUnit(&rt);
-			goto db_error;
+			printf("[mail_queue] %s\n", sqlite3_errmsg(db));
+			batch->next = batch->count;
+			break;
 		}
 		/* 仅保留当前邮件。网络等待期间不能持有 SQLite 读游标，否则阻塞其他连接提交。 */
 		char* fields[4] = {0};
@@ -427,23 +419,86 @@ static void Mail_RunBatch(const xvalue* cfg, sqlite3* db, int64 limit, bool igno
 		int64 maxAttempts = sqlite3_column_int64(stmt, 5);
 		sqlite3_reset(stmt);
 		int64 claimedAt = XAdmin_UnixNowUs();
-		bool claimed = n == 4 && Mail_ClaimTask(db, taskId, claimedAt, now, ignoreRetryAt);
+		bool claimed = n == 4 && Mail_ClaimTask(db, taskId, claimedAt, batch->cutoff, batch->force);
 		char sendError[192] = {0};
-		bool sent = claimed && Mail_SendOne(cfg, &rt.client, fields[0], fields[1], fields[2], fields[3], sendError, sizeof(sendError));
+		bool sent = false;
+		if (claimed) {
+			if (++batch->active > batch->peak) batch->peak = batch->active;
+			sqlite3_mutex_leave(lock);
+			sent = Mail_SendOne(batch->cfg, batch->client, fields[0], fields[1], fields[2], fields[3], sendError, sizeof(sendError));
+			sqlite3_mutex_enter(lock);
+			--batch->active;
+		}
 		for (int j = 0; j < n; ++j) xrtFree(fields[j]);
 		if (!claimed) continue;
 		if (sent) {
 			Mail_UpdateTaskResult(db, taskId, claimedAt, "success", retryCount, 0, XAdmin_UnixNowUs(), "");
-			(*success)++;
+			batch->success++;
 		} else {
 			if (retryCount < INT64_MAX) ++retryCount;
 			bool willRetry = retryCount < (maxAttempts > 0 ? maxAttempts : 3);
-			int64 nextRetryAt = willRetry ? (XAdmin_UnixNowUs() + retryInterval * 1000000) : 0;
+			int64 nextRetryAt = willRetry ? XAdmin_UnixNowUs() + batch->retryInterval : 0;
 			Mail_UpdateTaskResult(db, taskId, claimedAt, willRetry ? "pending" : "fail",
 				retryCount, nextRetryAt, 0, sendError);
-			if (!*fail) printf("[mail_queue] first error: %s\n", sendError);
-			(*fail)++;
+			if (++batch->fail == 1) printf("[mail_queue] first error: %s\n", sendError);
 		}
+	}
+	sqlite3_mutex_leave(lock);
+	return 0;
+}
+
+static void Mail_RunBatch(MailBatch* batch, int64 limit)
+{
+	sqlite3* db = batch->db;
+	const xvalue* cfg = batch->cfg;
+	sqlite3_stmt* stmt = NULL;
+	MailRuntime rt;
+	xtime now = XAdmin_UnixNowUs();
+	Mail_RecoverStale(cfg, db, now);
+
+	/* 只按 ID 排序，避免把正文装入排序表。先结束列表快照，再逐封读取。 */
+	int64 ids[MAIL_BATCH_MAX];
+	int count = 0, rc;
+	if (limit < 1 || limit > MAIL_BATCH_MAX) return;
+	/* 新任务的 nextRetryAt=0，沿到期索引按行号取满即停。与两侧的重试记录按 ID 归并。 */
+	if (sqlite3_prepare_v2(db, batch->force
+			? "SELECT id FROM mail_task WHERE status='pending' ORDER BY id LIMIT ?1"
+			: "SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt=0 AND ?2>=0 "
+			  "UNION ALL SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt>0 AND nextRetryAt<=?2 "
+			  "UNION ALL SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt<0 AND nextRetryAt<=?2 "
+			  "ORDER BY id LIMIT ?1",
+		-1, &stmt, NULL) != SQLITE_OK) goto db_error;
+	sqlite3_bind_int64(stmt, 1, limit);
+	if (!batch->force) sqlite3_bind_int64(stmt, 2, now);
+	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) ids[count++] = sqlite3_column_int64(stmt, 0);
+	if (rc != SQLITE_DONE) goto db_error;
+	sqlite3_finalize(stmt);
+	if (!count) return;
+	if (sqlite3_prepare_v2(db, "SELECT toEmail,subject,htmlBody,textBody,retryCount,maxRetryCount "
+		"FROM mail_task WHERE id=? AND status='pending'", -1, &stmt, NULL) != SQLITE_OK) goto db_error;
+	if (!Mail_RuntimeInit(cfg, &rt)) {
+		printf("[mail_queue] %s\n", rt.error);
+		sqlite3_finalize(stmt);
+		return;
+	}
+	batch->ids = ids;
+	batch->count = count;
+	batch->cutoff = now;
+	batch->retryInterval = Mail_GetInt(cfg, "mail_retry_interval_sec", 300) * 1000000;
+	batch->stmt = stmt;
+	batch->client = &rt.client;
+	/* 队列线程也参与投递。线程不足时由已启动的线程完成本批。 */
+	xthread* helpers[MAIL_CONCURRENCY_MAX - 1];
+	int workers = sqlite3_db_mutex(db) ? Mail_Concurrency(cfg) : 1, started = 0;
+	while (started + 1 < workers && started + 1 < count) {
+		helpers[started] = xrtThreadCreate(Mail_Deliver, batch, 0);
+		if (!helpers[started]) break;
+		++started;
+	}
+	Mail_Deliver(batch);
+	for (int i = 0; i < started; i++) {
+		xrtThreadWait(helpers[i]);
+		xrtThreadDestroy(helpers[i]);
 	}
 	sqlite3_finalize(stmt);
 	Mail_RuntimeUnit(&rt);
@@ -481,21 +536,23 @@ static int32 Mail_ThreadProc(ptr param)
 		G_MailRunning = true;
 		xrtMutexUnlock(G_RequestLock);
 
-		int64 success = 0, fail = 0, limit = Mail_BatchLimit(cfg, interval);
-		Mail_RunBatch(cfg, db, limit, force, &success, &fail);
+		int64 limit = Mail_BatchLimit(cfg, interval);
+		MailBatch batch = {.db = db, .cfg = cfg, .force = force};
+		Mail_RunBatch(&batch, limit);
 		lastRun = XAdmin_UnixNowUs();
 		xrtMutexLock(G_RequestLock);
 		xrtValueRelease(cfg);
 		G_MailRunning = false;
-		if (success || fail) {
-			G_MailLastSuccess = success;
-			G_MailLastFail = fail;
+		if (batch.success || batch.fail) {
+			G_MailLastSuccess = batch.success;
+			G_MailLastFail = batch.fail;
+			G_MailLastConcurrency = batch.peak;
 			G_MailLastLimit = limit;
 			G_MailLastRun = lastRun / 1000000;
 		}
 		xrtMutexUnlock(G_RequestLock);
-		if (success || fail)
-			printf("[mail_queue] success=%lld fail=%lld\n", (long long)success, (long long)fail);
+		if (batch.success || batch.fail)
+			printf("[mail_queue] success=%d fail=%d\n", batch.success, batch.fail);
 	}
 	sqlite3_close(db);
 	return 0;
@@ -508,9 +565,6 @@ static xvalue* Mail_QueueStatus(void)
 	const xvalue* cfg = Mail_GlobalOption();
 	sqlite3_stmt* stmt = NULL;
 	int64 interval = Mail_ScanInterval(cfg), pending = -1;
-	int64 concurrency = Mail_GetInt(cfg, "mail_queue_concurrency", 5);
-	if (concurrency < 1) concurrency = 1;
-	if (concurrency > 32) concurrency = 32;
 	if (sqlite3_prepare_v2(G_DB, "SELECT COUNT(*) FROM mail_task WHERE status='pending' AND nextRetryAt<=?",
 		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs()) == SQLITE_OK &&
 		sqlite3_step(stmt) == SQLITE_ROW) pending = sqlite3_column_int64(stmt, 0);
@@ -522,14 +576,14 @@ static xvalue* Mail_QueueStatus(void)
 		ValueSetInt(status, "scanIntervalSec", interval) &&
 		ValueSetInt(status, "ratePerMinute", Mail_GetInt(cfg, "mail_rate_limit_per_minute", 60)) &&
 		ValueSetInt(status, "batchLimit", Mail_BatchLimit(cfg, interval)) &&
-		ValueSetInt(status, "concurrency", concurrency) &&
+		ValueSetInt(status, "concurrency", Mail_Concurrency(cfg)) &&
 		ValueSetInt(status, "pendingCount", pending) &&
 		ValueSetBool(status, "running", G_MailRunning) &&
 		ValueSetInt(status, "lastSuccess", G_MailLastSuccess) &&
 		ValueSetInt(status, "lastFail", G_MailLastFail) &&
 		ValueSetInt(status, "lastRunTime", G_MailLastRun) &&
 		ValueSetInt(status, "lastLimit", G_MailLastLimit) &&
-		ValueSetInt(status, "lastConcurrency", G_MailLastRun ? 1 : 0)) return status;
+		ValueSetInt(status, "lastConcurrency", G_MailLastConcurrency)) return status;
 	xrtValueRelease(status);
 	return NULL;
 }
@@ -705,6 +759,7 @@ static void Mail_Start(void)
 	xrtAtomic32Init(&G_MailStop, 0);
 	G_MailRunning = G_MailForceRun = G_MailRetryRequested = false;
 	G_MailLastSuccess = G_MailLastFail = G_MailLastRun = G_MailLastLimit = 0;
+	G_MailLastConcurrency = 0;
 	G_MailThread = xrtThreadCreate(Mail_ThreadProc, NULL, 0);
 }
 
