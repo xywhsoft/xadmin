@@ -24,6 +24,8 @@ static bool Billing_AddCredit(int64_t owner,int64_t amount,int64_t expires,const
         !strcmp((const char*)sqlite3_column_text(s,3),source);sqlite3_finalize(s);return same;}
     sqlite3_finalize(s);if(rc!=SQLITE_DONE)return false;
     if(expires<0 || (expires && expires<=(int64_t)time(NULL)))return false;
+    /* Capacity includes outstanding holds, but not unspent expired credit. */
+    if(!Billing_Expire(owner))return false;
     s=XP_SQL(G_DB,"SELECT COALESCE(SUM(balance),0) FROM credit WHERE member_id=?");
     if(s)sqlite3_bind_int64(s,1,owner);
     bool capacity=s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int64(s,0)<=XBILL_MAX_AMOUNT-amount;

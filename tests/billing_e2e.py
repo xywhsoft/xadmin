@@ -190,6 +190,12 @@ def main():
         state,_,_=call('GET','/admin/billing/state',cookie=admin);admin_headers={'X-CSRF-Token':state['csrf_token'],'Origin':origin}
         mutate('/admin/billing/cancel',{'member_id':owner,'subscription_id':current});mutate('/admin/billing/cancel',{'member_id':owner,'subscription_id':current})
         assert account()['discount_bps']==10000 and account()['credit_micros']==500000
+        # An expiring bucket fills the wallet. Only its held part survives a new grant.
+        cap=10**15
+        mutate('/admin/billing/grant',dict(grant,operation_id='grant.cap',amount_micros=cap-500000))
+        mutate('/admin/billing/grant',dict(grant,operation_id='grant.over',amount_micros=1),status=409)
+        operation('reserve','request.7',200000)
+        sql(db,"UPDATE credit SET expires_at=? WHERE operation_id='grant.cap'",(int(time.time())-1,))
         # Simulate the renewal coming due. Cancelled rows cannot grant credit.
         now=int(time.time())
         sql(db,'UPDATE subscription SET next_grant_at=? WHERE id=?',(now-1,current))
@@ -197,6 +203,10 @@ def main():
             (now-1,now-1,now+3600))
         with ignored('UPDATE OF next_grant_at ON subscription'):
             call('GET','/api/v1/billing/account',headers=bearer,status=503)
+        renewed=account()
+        assert (renewed['credit_micros'],renewed['credit_reserved_micros'])==(1200000,200000)
+        assert sql(db,"SELECT balance,reserved FROM credit WHERE operation_id='grant.cap'")==[(200000,200000)]
+        operation('finalize','request.7',outcome='released')
         for _ in range(2):
             assert account()['credit_micros']==1000000, 'renewal must grant exactly once'
         assert sql(db,'SELECT next_grant_at FROM subscription WHERE id=?',(current,))==[(now-1,)]
