@@ -342,16 +342,22 @@ static bool Mail_ClaimTask(sqlite3* db, int64 taskId, int64 claimedAt, int64 cut
 }
 
 /* 卡死恢复：sending 超过超时×2 视为进程中断，复位为 pending */
-static void Mail_RecoverStale(const xvalue* cfg, sqlite3* db)
+static void Mail_RecoverStale(const xvalue* cfg, sqlite3* db, int64 now)
 {
 	sqlite3_stmt* stmt = NULL;
-	int64 staleAfter = Mail_GetInt(cfg, "smtp_timeout_sec", 15) * 2;
-	int64 cutoff = XAdmin_UnixNowUs() - staleAfter * 1000000;
+	int64 cutoff = now - Mail_GetInt(cfg, "smtp_timeout_sec", 15) * 2000000;
 
+	/* 空队列只读到期索引。释放读游标后再申请写锁，更新时重新核对条件。 */
+	bool stale = sqlite3_prepare_v2(db,
+		"SELECT 1 FROM mail_task WHERE status='sending' AND updateTime<? LIMIT 1",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, cutoff) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW;
+	sqlite3_finalize(stmt);
+	if (!stale) return;
 	if (sqlite3_prepare_v3(db,
 		"UPDATE mail_task SET status = 'pending', updateTime = ? WHERE status = 'sending' AND updateTime < ?",
 		-1, 0, &stmt, NULL) != SQLITE_OK) return;
-	sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
+	sqlite3_bind_int64(stmt, 1, now);
 	sqlite3_bind_int64(stmt, 2, cutoff);
 	sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
@@ -366,7 +372,7 @@ static void Mail_RunBatch(const xvalue* cfg, sqlite3* db, int64 limit, bool igno
 	MailRuntime rt;
 	int64 retryInterval = Mail_GetInt(cfg, "mail_retry_interval_sec", 300);
 	xtime now = XAdmin_UnixNowUs();
-	Mail_RecoverStale(cfg, db);
+	Mail_RecoverStale(cfg, db, now);
 
 	/* 只按 ID 排序，避免把正文装入排序表。先结束列表快照，再逐封读取。 */
 	int64 ids[MAIL_BATCH_MAX];

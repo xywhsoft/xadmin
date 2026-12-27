@@ -51,6 +51,8 @@ def check_worker():
                        enumerate(('wait', 'retry', 'skip', 'no-log', 'success'), 1))
         # Mix both sides of the zero-time range. Delivery still follows task ID.
         db.executemany('UPDATE mail_task SET nextRetryAt=? WHERE id=?', [(1, 2), (-1, 5)])
+        db.execute("UPDATE mail_task SET status='sending',updateTime=1 WHERE id=5")
+        db.execute("INSERT INTO mail_task(id,status,updateTime) VALUES(8,'sending',9223372036854775000)")
         db.execute("CREATE TRIGGER reject_log BEFORE INSERT ON mail_log WHEN NEW.taskId=4 "
                    "BEGIN SELECT RAISE(ROLLBACK,'fixture'); END")
         db.execute("INSERT INTO mail_task(id,nextRetryAt) VALUES(6,9223372036854775000)")
@@ -79,6 +81,9 @@ def check_worker():
         assert db.execute('SELECT status FROM mail_task WHERE id=1').fetchone() == ('sending',)
         hold.unlink()
         wait_for("SELECT 1 FROM mail_task WHERE id=5 AND status='success'")
+        assert db.execute('SELECT status FROM mail_task WHERE id=8').fetchone() == ('sending',)
+        db.execute('DELETE FROM mail_task WHERE id=8')
+        db.commit()
         assert db.execute('SELECT id,status,retryCount FROM mail_task ORDER BY id').fetchall() == [
             (1, 'success', 0), (2, 'pending', 1), (4, 'success', 0), (5, 'success', 0), (6, 'pending', 0)]
         assert db.execute('SELECT taskId,status FROM mail_log ORDER BY id').fetchall() == [
