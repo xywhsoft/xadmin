@@ -59,6 +59,7 @@ def main():
             call('POST', '/admin/plugin/reload', {'name': xid})
 
             preserved = call('GET', audit + f'/detail?id={legacy_row["id"]}')['data']
+            call('GET', audit + f'/detail?id={legacy_row["id"]:031d}9', success=False)
             assert preserved['targetId'] == old and preserved['detail']['score'] == 2
             page = f'/admin/view/plugin/{xid}/pack/content_audit_log'
             status, _, view = request(port, 'GET', page, cookie=cookie)

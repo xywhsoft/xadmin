@@ -4,6 +4,27 @@
 #include "xs_plugin.h"
 #include <sqlite3.h>
 
+/* xsReqQueryValue returns bytes copied. Reserve a byte past the 31-byte
+ * input range so a truncated prefix can never select a different row. */
+static inline int64 Content_QueryInteger(XS_RequestObject req, const char* key, int64 fallback, unsigned flags)
+{
+	char text[33];
+	int n = xsReqQueryValue(req, key, text, sizeof(text));
+	int64 value;
+	return n > 0 && n < (int)sizeof(text) - 1 &&
+		xrtIntParse(xrtStrViewN(text, (size_t)n), 10, flags, &value) ? value : fallback;
+}
+
+static inline int64 Core_QueryInteger(XS_RequestObject req, const char* key, int64 fallback)
+{
+	return Content_QueryInteger(req, key, fallback, 0);
+}
+
+static inline int64 Pack_Query(XS_RequestObject req, const char* key, int64 fallback)
+{
+	return Content_QueryInteger(req, key, fallback, XNUMBER_PARSE_SPACE);
+}
+
 typedef enum ContentMutationKind {
 	CONTENT_SAVE_ITEM,
 	CONTENT_REMOVE_ITEM

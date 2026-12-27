@@ -133,14 +133,6 @@ bool Category_Method(XS_RequestObject req, XS_ResponseObject resp, int method)
 	return false;
 }
 
-int64 Category_QueryInt(XS_RequestObject req, const char* key)
-{
-	int64 value = 0;
-	char text[32] = {0};
-	if (xsReqQueryValue(req, key, text, sizeof(text)) > 0) xrtIntParse(xrtStrView(text), 10, 0, &value);
-	return value;
-}
-
 xvalue* Category_Body(XS_RequestObject req, XS_ResponseObject resp)
 {
 	if (!Category_Method(req, resp, XHTTP_METHOD_POST)) return NULL;
@@ -333,7 +325,7 @@ void Category_PublicList(XS_ServerObject server, XS_HostObject host, XS_RequestO
 static void Category_Detail(XS_RequestObject req, XS_ResponseObject resp, bool publicOnly)
 {
 	if (!Category_Method(req, resp, XHTTP_METHOD_GET)) return;
-	int64 id = Category_QueryInt(req, "id");
+	int64 id = Core_QueryInteger(req, "id", 0);
 	char slug[256] = {0};
 	if (publicOnly && id <= 0) xsReqQueryValue(req, "slug", slug, sizeof(slug));
 	if (id <= 0 && !*slug) { Category_Reply(resp, 200, publicOnly ? "id or slug is required" : "id is required", NULL); return; }
@@ -361,10 +353,10 @@ void Category_Contents(XS_ServerObject server, XS_HostObject host, XS_RequestObj
 {
 	(void)server; (void)host;
 	if (!Category_Method(req, resp, XHTTP_METHOD_GET)) return;
-	int64 id = Category_QueryInt(req, "categoryId");
-	if (id <= 0) id = Category_QueryInt(req, "id");
+	int64 id = Core_QueryInteger(req, "categoryId", 0);
+	if (id <= 0) id = Core_QueryInteger(req, "id", 0);
 	if (id <= 0) { Category_Reply(resp, 200, "categoryId is required", NULL); return; }
-	int64 limit = CategoryBound(Category_QueryInt(req, "limit"), Category.maxPublicContents, Category.maxPublicContents);
+	int64 limit = CategoryBound(Core_QueryInteger(req, "limit", 0), Category.maxPublicContents, Category.maxPublicContents);
 	xvalue* rows = Content_ReadPublicCategory(id, limit, req, session);
 	xvalue* result = ValueObject();
 	bool ok = rows && result && ValueSetInt(result, "count", ValueCount(rows)) && ValueSetInt(result, "limit", limit) &&

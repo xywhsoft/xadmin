@@ -49,7 +49,6 @@ bool Comment_Int(sqlite3_stmt* stmt, int index, int64 value);
 bool Comment_Text(sqlite3_stmt* stmt, int index, const char* value);
 void Comment_Reset(sqlite3_stmt* stmt);
 bool Comment_Done(sqlite3_stmt* stmt, bool bound);
-int64 Comment_Query(XS_RequestObject req, const char* key, int64 fallback);
 int Comment_Limit(XS_RequestObject req, int max);
 bool Comment_Method(XS_RequestObject req, XS_ResponseObject resp, int method);
 xvalue* Comment_Body(XS_RequestObject req, XS_ResponseObject resp);

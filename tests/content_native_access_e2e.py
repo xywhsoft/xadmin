@@ -102,6 +102,8 @@ def main():
             assert after['count'] == 3 and after['data'][0]['id'] == open2
             category_page = listing(f'&categoryId={child}&cursor=start&count=1')[0]
             assert category_page['count'] == 1 and not category_page['hasMore']
+            call('GET', public + f'/access/check?contentId={open1:031d}9&id={open1}', who=None, success=False)
+            call('GET', public + f'/category/detail?id={child:031d}9', who=None, success=False)
             cat = call('GET', public + f'/category/detail?id={child}', who=None)[0]['data']
             assert cat['contentCount'] == 0 and cat['contentCountHiddenByAccess']
             cat_rows = call('GET', public + f'/category/contents?id={child}', who=None)[0]['data']

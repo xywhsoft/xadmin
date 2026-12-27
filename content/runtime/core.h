@@ -146,13 +146,6 @@ static bool Core_HasValue(const xvalue* value)
 	return *text != '\0';
 }
 
-static int64 Core_QueryInteger(XS_RequestObject req, const char* key, int64 fallback)
-{
-	char text[32] = {0};
-	int64 value;
-	return xsReqQueryValue(req, key, text, sizeof(text)) > 0 && Core_ParseInteger(text, &value) ? value : fallback;
-}
-
 static bool Core_BindFilter(sqlite3_stmt* stmt, int index, XS_RequestObject req, const char* key, bool boolean)
 {
 	char text[160] = {0};

@@ -25,7 +25,7 @@ void Comment_Benchmark(XS_ServerObject server, XS_HostObject host, XS_RequestObj
 {
 	(void)server; (void)host; (void)session;
 	const int count = 500;
-	int sample = (int)Comment_Query(req, "sample", 0);
+	int sample = (int)Pack_Query(req, "sample", 0);
 	const char* sql = "SELECT id,content_id,parent_id,author_name,body,status,create_time FROM comment_item INDEXED BY idx_comment_public_order "
 		"WHERE content_id=?1 AND status=1 AND delete_time=0 ORDER BY create_time,id LIMIT ?2";
 	sqlite3_stmt* manual = XP_SQL(CommentDb, sql), *native = CommentStmt[COMMENT_READ_LIST];

@@ -132,14 +132,6 @@ static bool Access_Method(XS_RequestObject req, XS_ResponseObject resp, int meth
 	return false;
 }
 
-static int64 Access_QueryInt(XS_RequestObject req, const char* key, int64 fallback)
-{
-	char value[32] = {0};
-	int64 parsed;
-	return xsReqQueryValue(req, key, value, sizeof(value)) > 0 &&
-		xrtIntParse(xrtStrView(value), 10, XNUMBER_PARSE_SPACE, &parsed) ? parsed : fallback;
-}
-
 static bool Access_Int(sqlite3_stmt* stmt, int index, int64 value)
 {
 	return sqlite3_bind_int64(stmt, index, value) == SQLITE_OK;
@@ -188,8 +180,8 @@ void Access_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject re
 	char type[32] = {0}, mode[32] = {0};
 	xsReqQueryValue(req, "targetType", type, sizeof(type));
 	xsReqQueryValue(req, "accessMode", mode, sizeof(mode));
-	int64 target = Access_QueryInt(req, "targetId", 0), status = Access_QueryInt(req, "status", INT64_MIN);
-	int64 limit = Access_Bound(Access_QueryInt(req, "limit", 0), Access.maxRows, Access.maxRows);
+	int64 target = Pack_Query(req, "targetId", 0), status = Pack_Query(req, "status", INT64_MIN);
+	int64 limit = Access_Bound(Pack_Query(req, "limit", 0), Access.maxRows, Access.maxRows);
 	xvalue* rows = ValueArray(), *result = ValueObject();
 	sqlite3_stmt* stmt = RuleStatements[RULE_LIST];
 	bool ok = rows && result && Access_Text(stmt, 1, type) && Access_Int(stmt, 2, target) && Access_Text(stmt, 3, mode) &&
@@ -493,10 +485,10 @@ void Access_Orders(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	if (!Access_Method(req, resp, XHTTP_METHOD_GET)) return;
 	int64 member = ValueInt(session, "id");
 	if (member <= 0) return Access_Reply(resp, 401, NULL, "member login required");
-	char input[20] = {0}, prefix[48];
+	char input[21], prefix[48];
 	int64_t page = 1;
 	int n = xsReqQueryValue(req, "page", input, sizeof(input));
-	if (n > 0 && (n >= sizeof(input) || !XP_Positive(input, &page) || page > 1000000))
+	if (n > 0 && (n >= (int)sizeof(input) - 1 || !XP_Positive(input, &page) || page > 1000000))
 		return Access_Reply(resp, 400, NULL, "invalid page");
 	XAdminServiceLease lease = NULL;
 	const void* table = NULL;

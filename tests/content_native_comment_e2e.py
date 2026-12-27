@@ -123,6 +123,7 @@ def main():
             assert 'too quickly' in post(article, 'Fast response', startedAt=time.time_ns() // 1_000_000, ok=False)['message']
             post(draft, 'Draft moderation', ok=False)
             read(draft, ok=False)
+            read(f'{article:031d}9', ok=False)
 
             created = post(article, 'New guest comment')
             cid, token = created['id'], created['hideToken']

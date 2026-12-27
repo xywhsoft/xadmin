@@ -48,7 +48,6 @@ static inline bool Category_Exec(const char* sql)
 }
 
 bool Category_Method(XS_RequestObject req, XS_ResponseObject resp, int method);
-int64 Category_QueryInt(XS_RequestObject req, const char* key);
 xvalue* Category_Body(XS_RequestObject req, XS_ResponseObject resp);
 void Category_Reply(XS_ResponseObject resp, int status, const char* error, xvalue* result);
 xvalue* Category_GetAdminRow(int64 id);

@@ -136,7 +136,7 @@ void Comment_Queue(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	xsReqQueryValue(req, "authorName", author, sizeof(author));
 	xsReqQueryValue(req, "body", body, sizeof(body));
 	xsReqQueryValue(req, "ip", ip, sizeof(ip));
-	int64 content = Comment_Query(req, "contentId", 0), now = xrtNow();
+	int64 content = Pack_Query(req, "contentId", 0), now = xrtNow();
 	int limit = Comment_Limit(req, CommentConfig.maxAdmin);
 	sqlite3_stmt* stmt = CommentStmt[COMMENT_QUEUE_ROWS];
 	xvalue* rows = ValueArray(), *result = ValueObject();
@@ -193,7 +193,7 @@ static void Comment_History(XS_RequestObject req, XS_ResponseObject resp, bool n
 	static const char* const auditKeys[] = {"id", "commentId", "action", "operatorId", "note", "createTime"};
 	static const char* const notifyKeys[] = {"id", "commentId", "contentId", "event", "targetType", "targetId", "title", "body", "status", "createTime", "readTime"};
 	if (!Comment_Method(req, resp, XHTTP_METHOD_GET)) return;
-	int64 id = Comment_Query(req, "commentId", 0), content = Comment_Query(req, "contentId", 0), status = Comment_Query(req, "status", 999);
+	int64 id = Pack_Query(req, "commentId", 0), content = Pack_Query(req, "contentId", 0), status = Pack_Query(req, "status", 999);
 	char filter[64] = {0};
 	xsReqQueryValue(req, notifications ? "event" : "action", filter, sizeof(filter));
 	int limit = Comment_Limit(req, CommentConfig.maxAdmin);

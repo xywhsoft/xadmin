@@ -12,12 +12,7 @@ void Access_InitReader(AccessReader* reader, XS_RequestObject request, xvalue* s
 	reader->member = ValueInt(session, "memberID") > 0 || ValueInt(session, "memberId") > 0 || ValueInt(session, "id") > 0;
 	int64 level = ValueInt(session, "authLevel");
 	if (level <= 0) level = ValueInt(session, "__authLevel__");
-	if (request && Access.allowQueryLevel) {
-		char input[32] = {0};
-		int64 parsed;
-		if (xsReqQueryValue(request, "readLevel", input, sizeof(input)) > 0 &&
-			xrtIntParse(xrtStrView(input), 10, XNUMBER_PARSE_SPACE, &parsed)) level = parsed;
-	}
+	if (request && Access.allowQueryLevel) level = Pack_Query(request, "readLevel", level);
 	reader->level = level < 0 ? 0 : level > Access.maxLevel ? Access.maxLevel : level;
 	reader->groupId = ValueInt(session, "memberGroupId");
 	if (reader->groupId <= 0) reader->groupId = ValueInt(session, "groupId");
@@ -145,10 +140,12 @@ void Access_Check(XS_ServerObject server, XS_HostObject host, XS_RequestObject r
 		Access_Reply(resp, 405, NULL, "method not allowed");
 		return;
 	}
-	char value[32] = {0};
-	if (xsReqQueryValue(req, "contentId", value, sizeof(value)) <= 0) xsReqQueryValue(req, "id", value, sizeof(value));
+	char value[33];
+	int n = xsReqQueryValue(req, "contentId", value, sizeof(value));
+	if (n <= 0) n = xsReqQueryValue(req, "id", value, sizeof(value));
 	int64 id;
-	if (!xrtIntParse(xrtStrView(value), 10, XNUMBER_PARSE_SPACE, &id) || id <= 0) {
+	if (n <= 0 || n >= (int)sizeof(value) - 1 ||
+		!xrtIntParse(xrtStrViewN(value, (size_t)n), 10, XNUMBER_PARSE_SPACE, &id) || id <= 0) {
 		Access_Reply(resp, 200, NULL, "contentId is required");
 		return;
 	}

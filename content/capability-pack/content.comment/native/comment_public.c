@@ -80,7 +80,7 @@ static xvalue* Comment_Tree(const xvalue* rows)
 static int64 Comment_ReadTarget(XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	if (!Comment_Method(req, resp, XHTTP_METHOD_GET)) return 0;
-	int64 id = Comment_Query(req, "contentId", 0);
+	int64 id = Pack_Query(req, "contentId", 0);
 	if (id > 0 && Content_CanReadPublic(id, req, session)) return id;
 	Comment_Reply(resp, 200, NULL, id <= 0 ? "missing contentId" : "content item not found", false);
 	return 0;

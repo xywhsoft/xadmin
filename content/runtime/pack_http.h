@@ -4,13 +4,6 @@
 #include "content_pack.h"
 #include "plugin_support.h"
 
-static int64 Pack_Query(XS_RequestObject req, const char* key, int64 fallback)
-{
-	char text[32];
-	int64 number;
-	return xsReqQueryValue(req, key, text, sizeof(text)) > 0 && xrtIntParse(xrtStrView(text), 10, XNUMBER_PARSE_SPACE, &number) ? number : fallback;
-}
-
 static int Pack_Limit(int64 input, int fallback, int maximum)
 {
 	return input <= 0 ? fallback : input > maximum ? maximum : (int)input;

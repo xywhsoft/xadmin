@@ -292,13 +292,6 @@ static bool AuditAllow(XS_RequestObject req, XS_ResponseObject resp, int method)
 	return false;
 }
 
-static int64 AuditQueryInteger(XS_RequestObject req, const char* name, int64 fallback)
-{
-	char text[32] = {0};
-	int64 value;
-	return xsReqQueryValue(req, name, text, sizeof(text)) > 0 && xrtIntParse(xrtStrView(text), 10, 0, &value) ? value : fallback;
-}
-
 static bool AuditTimeText(xvalue* row, const char* key, int64 time)
 {
 	int64 unixMs;
@@ -333,7 +326,7 @@ void AuditLog_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	char target[64] = {0}, action[96] = {0};
 	xsReqQueryValue(req, "targetType", target, sizeof(target));
 	xsReqQueryValue(req, "action", action, sizeof(action));
-	int64 id = AuditQueryInteger(req, "targetId", 0), limit = AuditBound(AuditQueryInteger(req, "limit", 0), Audit.listRows, Audit.listRows);
+	int64 id = Core_QueryInteger(req, "targetId", 0), limit = AuditBound(Core_QueryInteger(req, "limit", 0), Audit.listRows, Audit.listRows);
 	xvalue* rows = ValueArray(), *result = ValueObject();
 	sqlite3_stmt* stmt = Audit.statements[AUDIT_LIST];
 	bool ok = rows && result && AuditText(stmt, 1, target) && AuditText(stmt, 2, action) &&
@@ -355,7 +348,7 @@ void AuditLog_Detail(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 {
 	(void)server; (void)host; (void)session;
 	if (!AuditAllow(req, resp, XHTTP_METHOD_GET)) return;
-	int64 id = AuditQueryInteger(req, "id", 0);
+	int64 id = Core_QueryInteger(req, "id", 0);
 	if (id <= 0) { AuditReply(resp, 200, "id is required", NULL); return; }
 	sqlite3_stmt* stmt = Audit.statements[AUDIT_DETAIL];
 	xvalue* row = sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW ? AuditRow(stmt) : NULL;

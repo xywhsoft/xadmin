@@ -71,6 +71,11 @@ def main():
             assert request(port, 'GET', page + f'?id={first}')[2] == b'<p>text &lt;em&gt;/4</p>'
             assert request(port, 'GET', page + f'?id={draft}')[0] == 404
             assert request(port, 'GET', page + '?id=99999')[0] == 404
+            padded = str(first).zfill(31)
+            assert call('GET', api + '/detail?id=' + padded)['data']['id'] == first
+            call('GET', api + '/detail?id=' + padded + '9', success=False)
+            call('POST', admin_api + '/delete?id=' + padded + '%39', {}, success=False)
+            assert call('GET', api + f'/detail?id={first}')['data']['id'] == first
             call('GET', api + f'/detail?id={draft}', success=False)
             rows = call('GET', api + '/list?sortBy=id&sortDir=asc&limit=1&page=2')
             assert rows['count'] == 2 and [row['id'] for row in rows['data']] == [second]

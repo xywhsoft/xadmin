@@ -155,17 +155,9 @@ bool Comment_Done(sqlite3_stmt* stmt, bool bound)
 	return ok;
 }
 
-int64 Comment_Query(XS_RequestObject req, const char* key, int64 fallback)
-{
-	char input[32] = {0};
-	int64 value;
-	return xsReqQueryValue(req, key, input, sizeof(input)) > 0 &&
-		xrtIntParse(xrtStrView(input), 10, XNUMBER_PARSE_SPACE, &value) ? value : fallback;
-}
-
 int Comment_Limit(XS_RequestObject req, int max)
 {
-	int64 limit = Comment_Query(req, "limit", max);
+	int64 limit = Pack_Query(req, "limit", max);
 	return limit > 0 && limit < max ? (int)limit : max;
 }
 
