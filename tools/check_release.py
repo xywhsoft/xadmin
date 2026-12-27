@@ -24,6 +24,7 @@ RELEASE_TESTS = {
     'install_wizard_e2e.py': (),
     'mainline_recovery_e2e.py': (),
     'probe_sched.py': (),
+    'global_config_e2e.py': (),
     'identity_e2e.py': (),
     'identity_application_e2e.py': (),
     'billing_e2e.py': (),
@@ -127,7 +128,7 @@ def check(args, temp, commit):
         extra = RELEASE_TESTS[test]
         if test == 'audit_sdk.py':
             extra += ('--xrt-decl', str(sdk_decl))
-        if test in {'smoke.py', 'install_wizard_e2e.py', 'identity_e2e.py', 'identity_application_e2e.py',
+        if test in {'smoke.py', 'install_wizard_e2e.py', 'global_config_e2e.py', 'identity_e2e.py', 'identity_application_e2e.py',
                     'billing_e2e.py', 'attachment_billing_e2e.py'}:
             extra += ('--port', str(spare_port_pair()))
         print(f'Running {test}', flush=True)

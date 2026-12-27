@@ -1,5 +1,6 @@
 """Global policies and managed daily log cleanup against a disposable database."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -41,7 +42,7 @@ def run(args):
     process = None
 
     def sql(statement, parameters=()):
-        with sqlite3.connect(database) as db:
+        with closing(sqlite3.connect(database)) as db:
             cursor = db.execute(statement, parameters)
             rows = cursor.fetchall()
             db.commit()
@@ -53,7 +54,7 @@ def run(args):
             try: process.wait(timeout=10)
             except subprocess.TimeoutExpired: process.kill(); process.wait(timeout=10)
 
-    def launch():
+    def launch(expected=200):
         nonlocal process
         with log.open('ab') as output:
             process = subprocess.Popen([str(args.exe.resolve()), str(target / 'xs.json')], cwd=ROOT,
@@ -63,7 +64,7 @@ def run(args):
             if process.poll() is not None:
                 raise RuntimeError('xs exited: ' + log.read_text(encoding='utf-8', errors='replace')[-4000:])
             try:
-                if request(args.port, 'GET', login_path)[0] == 200: return
+                if request(args.port, 'GET', login_path)[0] == expected: return
             except OSError: pass
             time.sleep(.2)
         raise RuntimeError('readiness timeout')
@@ -173,9 +174,12 @@ def run(args):
         save(values)
         row = sql('SELECT enabled,cronExpr,misfirePolicy,overlapPolicy,nextRunAt FROM sched_task WHERE id=?', (task_id,))[0]
         assert row[:4] == (1, '0 0 0 * * * *', 'run_once', 'skip') and row[4] > time.time_ns() // 1000
+        state = """SELECT id,nextRunAt,updateTime,configRevision,(SELECT seq FROM sqlite_sequence WHERE name='sched_task')
+                   FROM sched_task WHERE systemKey=?"""
+        unchanged = sql(state, (KEY,))
+        assert unchanged[0][:2] == (task_id, row[4])
         save(values)
-        assert sql('SELECT id FROM sched_task WHERE systemKey=?', (KEY,)) == [(task_id,)]
-        assert sql('SELECT nextRunAt FROM sched_task WHERE id=?', (task_id,)) == [(row[4],)]
+        assert sql(state, (KEY,)) == unchanged
 
         seed_logs(); previous = last_run(task_id)
         old_count = sql('SELECT count(*) FROM logs WHERE createTime < ?', (time.time_ns() // 1000 - 3 * 86400 * 1000000,))[0][0]
@@ -214,11 +218,25 @@ def run(args):
         assert cleared['retentionDays'] == 3 and retained() == [('1',)]
         print('PASS cleanup failure rollback/retry, restart catch-up, disable and manual cleanup linkage')
 
-        sql("CREATE TRIGGER fail_policy_sync BEFORE UPDATE ON sched_task WHEN OLD.systemKey='xadmin.admin.logs.cleanup' BEGIN SELECT RAISE(ABORT,'sync test failure'); END")
-        assert '同步失败' in save(values, success=False)['message']
-        sql('DROP TRIGGER fail_policy_sync'); save(values)
+        for failure in ("ABORT,'sync test failure'", 'IGNORE'):
+            before = sql(state, (KEY,))
+            sql(f"CREATE TRIGGER fail_policy_sync BEFORE UPDATE ON sched_task WHEN OLD.systemKey='{KEY}' "
+                f"BEGIN SELECT RAISE({failure}); END")
+            save(values)  # A matching schedule needs no write, even with a failing trigger.
+            values['admin_log_cleanup_hour'] += 1
+            assert '同步失败' in save(values, success=False)['message']
+            assert sql(state, (KEY,)) == before
+            if failure == 'IGNORE':
+                stop(); launch(503); stop()
+                sql('DROP TRIGGER fail_policy_sync')
+                launch()
+            else:
+                sql('DROP TRIGGER fail_policy_sync')
+                save(values)
+            assert sql('SELECT cronExpr,configRevision FROM sched_task WHERE id=?', (task_id,)) == [
+                (f"0 0 {values['admin_log_cleanup_hour']} * * * *", before[0][3] + 1)]
         assert hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest() == original
-        print('PASS task synchronization failure is reported; root database unchanged')
+        print('PASS unchanged policies skip writes, failed synchronization blocks readiness and retries on restart')
     finally:
         stop()
         print('Fixture:', target)

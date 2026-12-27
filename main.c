@@ -183,7 +183,8 @@ static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 	G_StartupPhase = XA_START_LOGS;
 	if (!Logs_Init()) return false;
 	G_StartupPhase = XA_START_FORM;
-	Option_Init(); Form_Init();
+	if (!Option_RebuildCache(NULL)) return false;
+	Form_Init();
 	Form_TemplateRegistryInit(); /* {{#form}} 扩展注册表，晚于全部模板编译点声明 */
 	if (!Content_Init()) return false;
 	if (!DB_BeginWrite()) return false;

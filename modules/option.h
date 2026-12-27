@@ -850,27 +850,25 @@ xvalue* Option_LoadFile(str sFileName)
 
 
 
-void Option_RebuildCache()
+static bool Option_RebuildCache(str* error)
 {
 	int previousTimeout = Session_AdminTimeoutSeconds();
 	int previousLimit = Global_Int("admin_session_limit");
-	printf("[option] Option_RebuildCache begin\n");
-	fflush(stdout);
-	if ( G_Option != NULL ) {
-		xrtValueRelease(G_Option);
+	xvalue* updated = Option_CreateSharedTableValue();
+	if (!updated) {
+		if (error) *error = xrtStrDup("配置文件已变更，但重建配置缓存失败");
+		return false;
 	}
-	G_Option = Option_CreateSharedTableValue();
-	if ( G_Option == NULL ) {
-		return;
-	}
+	xrtValueRelease(G_Option);
+	G_Option = updated;
 	DirScan(OptionPath, false, ScanOptionFileProc, NULL);
 	XAdminValuePublishShared(G_Option);
 	Option_RefreshAdminEntryConfig();
 	if (previousTimeout != Session_AdminTimeoutSeconds()) Session_RefreshAdminTimeout();
 	if (previousLimit != Global_Int("admin_session_limit")) Session_RefreshAdminLimit();
-	Logs_SyncCleanupConfig();
-	printf("[option] Option_RebuildCache done\n");
-	fflush(stdout);
+	if (Logs_SyncCleanupConfig()) return true;
+	if (error) *error = xrtStrDup("配置文件已变更，但日志清理计划任务同步失败，请检查数据库后重新保存");
+	return false;
 }
 
 
@@ -938,13 +936,7 @@ bool Option_SaveFile(str sFileName, xvalue* tblFormData, str* psError)
 	bRet = JsonWriteFile(sFilePath, tblConfig, true);
 	xrtValueRelease(tblConfig);
 	xrtFree(sFilePath);
-	if (bRet) Option_RebuildCache();
-	if (bRet && !G_LogsCleanupSyncOK) {
-		if (psError) *psError = xrtStrDup("配置已保存，但日志清理计划任务同步失败，请检查数据库后重新保存");
-		return false;
-	}
-
-	return bRet;
+	return bRet && Option_RebuildCache(psError);
 }
 
 
@@ -997,8 +989,7 @@ bool Option_SaveDefinition(str sFileName, xvalue* tblConfig, bool bCreate, str* 
 		return false;
 	}
 
-	Option_RebuildCache();
-	return true;
+	return Option_RebuildCache(psError);
 }
 
 
@@ -1053,7 +1044,7 @@ bool Option_DeleteFile(str sFileName, str* psError)
 		ok = DB_EndWrite(moved);
 		if (ok) {
 			ok = xrtFileDelete(staged);
-			Option_RebuildCache();
+			if (!Option_RebuildCache(ok ? psError : NULL)) ok = false;
 		} else if (moved && !xrtPathRename(staged, path, false)) {
 			printf("[option] cannot restore %s\n", staged);
 		}
@@ -1061,20 +1052,9 @@ bool Option_DeleteFile(str sFileName, str* psError)
 	xrtFree(staged);
 	xrtFree(path);
 	xrtFree(href);
-	if (!ok && psError) *psError = xrtStrDup("删除配置文件或关联菜单失败");
+	if (!ok && psError && !*psError) *psError = xrtStrDup("删除配置文件或关联菜单失败");
 	return ok;
 }
-
-
-
-// 初始化配置模块
-void Option_Init()
-{
-	printf("        Option_Init \n");
-	Option_RebuildCache();
-}
-
-
 
 // 卸载配置模块
 void Option_Unit()

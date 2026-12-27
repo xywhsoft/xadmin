@@ -1082,22 +1082,35 @@ static bool Sched_RejectManagedChange(int64 id, str* message)
 static bool Sched_EnsureLogCleanupTask(bool enabled, int hour)
 {
 	char cron[48]; snprintf(cron, sizeof(cron), "0 0 %d * * * *", hour);
-	SchedTaskSnapshot task = {0}; task.sScheduleType = "cron"; task.sCronExpr = cron;
+	/* 配置缓存可能频繁重建。已同步时保留到期时间、重试状态和自增序列。 */
+	sqlite3_stmt* stmt = XA_SQL("SELECT enabled=?1 AND cronExpr=?2 AND isDelete=0 AND scheduleType='cron' "
+		"AND execType='builtin' AND codeText=systemKey AND overlapPolicy='skip' AND misfirePolicy='run_once' "
+		"AND timeoutSec=30 AND retryCount=2 AND retryDelaySec=60 "
+		"AND ((enabled=0 AND nextRunAt=0) OR (enabled=1 AND nextRunAt>0)) "
+		"FROM sched_task WHERE systemKey='" SCHED_LOG_CLEANUP_KEY "'");
+	if (!stmt) return false;
+	int rc = sqlite3_bind_int(stmt, 1, enabled) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, cron, -1, SQLITE_STATIC) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	bool current = rc == SQLITE_ROW && sqlite3_column_int(stmt, 0);
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
+	if (current) { Sched_NotifyChanged(); return true; }
+
 	int64 now = XAdmin_UnixNowUs();
-	int64 next = enabled ? Sched_CalcNextTime(&task, now) : 0;
-	sqlite3_stmt* stmt = NULL;
-	const char* sql = "INSERT INTO sched_task(systemKey,name,enabled,scheduleType,execType,codeText,cronExpr,nextRunAt,timeoutSec,overlapPolicy,misfirePolicy,retryCount,retryDelaySec,createTime,updateTime) "
-		"VALUES(?,'后台操作日志自动清理',?,'cron','builtin',?,?,?,30,'skip','run_once',2,60,?,?) "
-		"ON CONFLICT(systemKey) WHERE systemKey IS NOT NULL DO UPDATE SET "
-		"nextRunAt=CASE WHEN excluded.enabled=0 THEN 0 WHEN sched_task.enabled<>excluded.enabled OR sched_task.cronExpr<>excluded.cronExpr OR sched_task.isDelete=1 OR sched_task.nextRunAt<=0 THEN excluded.nextRunAt ELSE sched_task.nextRunAt END,"
-		"enabled=excluded.enabled,cronExpr=excluded.cronExpr,isDelete=0,scheduleType='cron',execType='builtin',codeText=excluded.codeText,overlapPolicy='skip',misfirePolicy='run_once',retryCount=2,retryDelaySec=60,updateTime=excluded.updateTime";
-	if (sqlite3_prepare_v3(G_DB, sql, -1, 0, &stmt, NULL) != SQLITE_OK) return false;
-	sqlite3_bind_text(stmt, 1, SCHED_LOG_CLEANUP_KEY, -1, SQLITE_STATIC);
-	sqlite3_bind_int(stmt, 2, enabled);
-	sqlite3_bind_text(stmt, 3, SCHED_LOG_CLEANUP_KEY, -1, SQLITE_STATIC);
-	sqlite3_bind_text(stmt, 4, cron, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt, 5, next); sqlite3_bind_int64(stmt, 6, now); sqlite3_bind_int64(stmt, 7, now);
-	bool ok = sqlite3_step(stmt) == SQLITE_DONE;
+	int64 next = enabled ? Sched_CalcCronNextTime(cron, now) : 0;
+	if (enabled && next <= 0) return false;
+	stmt = XA_SQL(rc == SQLITE_ROW ?
+		"UPDATE sched_task SET nextRunAt=CASE WHEN enabled=1 AND ?1 AND cronExpr=?2 AND isDelete=0 AND nextRunAt>0 "
+		"THEN nextRunAt ELSE ?3 END,enabled=?1,cronExpr=?2,isDelete=0,scheduleType='cron',execType='builtin',"
+		"codeText=systemKey,timeoutSec=30,overlapPolicy='skip',misfirePolicy='run_once',retryCount=2,retryDelaySec=60,"
+		"retryState=0,configRevision=configRevision+1,updateTime=?4 WHERE systemKey=?5" :
+		"INSERT INTO sched_task(systemKey,name,enabled,scheduleType,execType,codeText,cronExpr,nextRunAt,timeoutSec,"
+		"overlapPolicy,misfirePolicy,retryCount,retryDelaySec,createTime,updateTime) "
+		"VALUES(?5,'后台操作日志自动清理',?1,'cron','builtin',?5,?2,?3,30,'skip','run_once',2,60,?4,?4)");
+	bool ok = stmt && sqlite3_bind_int(stmt, 1, enabled) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, cron, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 3, next) == SQLITE_OK && sqlite3_bind_int64(stmt, 4, now) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, SCHED_LOG_CLEANUP_KEY, -1, SQLITE_STATIC) == SQLITE_OK && DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
 	if (ok) Sched_NotifyChanged();
 	return ok;

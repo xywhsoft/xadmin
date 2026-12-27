@@ -4,20 +4,20 @@ sqlite3_stmt* stmt_logs_clear = NULL;
 static xmutex* G_LogsConfigLock;
 static bool G_LogsCleanupEnabled;
 static int G_LogsRetentionDays = 7;
-static bool G_LogsCleanupSyncOK;
 static int64 Logs_ExpiryCutoff(int days)
 {
 	return XAdmin_UnixNowUs() - (int64)days * 86400 * 1000000;
 }
-static void Logs_SyncCleanupConfig(void)
+static bool Logs_SyncCleanupConfig(void)
 {
 	bool enabled = Global_Int("admin_log_auto_cleanup") != 0;
 	xrtMutexLock(G_LogsConfigLock);
 	G_LogsCleanupEnabled = enabled;
 	G_LogsRetentionDays = Global_Int("admin_log_retention_days");
 	xrtMutexUnlock(G_LogsConfigLock);
-	G_LogsCleanupSyncOK = Sched_EnsureLogCleanupTask(enabled, Global_Int("admin_log_cleanup_hour"));
-	if (!G_LogsCleanupSyncOK) printf("[logs][error] failed to synchronize cleanup task: %s\n", sqlite3_errmsg(G_DB));
+	if (Sched_EnsureLogCleanupTask(enabled, Global_Int("admin_log_cleanup_hour"))) return true;
+	printf("[logs][error] failed to synchronize cleanup task: %s\n", sqlite3_errmsg(G_DB));
+	return false;
 }
 /* Worker 只用独立连接和日志配置锁，不访问请求锁或配置缓存。
  * Sched_Unit 在 Logs_Unit 前等待 worker，保证重载时的锁与回调寿命。 */
