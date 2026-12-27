@@ -515,6 +515,16 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     assert len(rows) == 1 and rows[0]['amount'] == rows[0]['balance'] == 100
     assert rows[0]['remark'] == payload['remark'] and rows[0]['createTime'] > 0
     assert api('GET', history + '9223372036854775807', auth=balance_cookie)['data'] == []
+    maximum = 100_000_000_000  # XBILL_MAX_AMOUNT converted from micro-units to cents
+    call('POST', balance_path, dict(payload, amount=maximum - 100))
+    assert api('GET', history + '1', auth=balance_cookie)['data'][0]['balance'] == maximum
+    before_member, before_logs = snapshot('member'), snapshot('memberBalanceLog')
+    for amount in (1, 2**63 - 1, -(2**63), -maximum - 1):
+        call('POST', balance_path, dict(payload, amount=amount), success=False)
+    assert snapshot('member') == before_member and snapshot('memberBalanceLog') == before_logs
+    call('POST', balance_path, dict(payload, amount=-maximum))
+    assert api('GET', history + '1', auth=balance_cookie)['data'][0]['balance'] == 0
+    print('PASS legacy balance range, signed endpoints and ledger consistency')
 
     # F1: a failed disable must not revoke sessions; a successful one must.
     username = 'write_disable'

@@ -1,15 +1,3 @@
-
-
-
-// 前台用户模块 - SQL 预编译和基础操作
-/* Optional generic account service. 0 means never activated, 1 managed;
- * -1 means activated but unavailable and MUST NOT fall back to legacy cash. */
-static int Member_BalanceAuthority(char name[65]);
-static int Member_ServiceAdjust(int64 owner,int64 cents,const char* reason,const char* actor);
-static bool Member_SetBalance(xvalue* data,int64 owner,int64 legacy_cents);
-
-
-
 // ==================== SQL 预编译初始化 ====================
 
 // 初始化前台用户模块
@@ -83,7 +71,8 @@ void Member_Init()
 	
 	// member 表 - 修改用户余额
 	sqlite3_prepare_v3(db,
-		"UPDATE member SET balance = ?, updateTime = ? WHERE id = ?",
+		"UPDATE member SET balance=CAST(ifnull(balance,0) AS INTEGER)+?1,updateTime=?2 "
+		"WHERE id=?3 AND isDelete=0 AND CAST(ifnull(balance,0) AS INTEGER)+?1 BETWEEN 0 AND ?4",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_balance, NULL);
 
 	// memberGroup 表 - 根据 ID 获取前台用户组记录
@@ -169,7 +158,8 @@ void Member_Init()
 	
 	// memberBalanceLog 表 - 添加余额变动日志
 	sqlite3_prepare_v3(db,
-		"INSERT INTO memberBalanceLog (memberId, type, amount, balance, remark, operator, createTime) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		"INSERT INTO memberBalanceLog(memberId,type,amount,balance,remark,operator,createTime) "
+		"SELECT id,?2,?3,balance,?4,?5,?6 FROM member WHERE id=?1 AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mbalance_add, NULL);
 	
 	// 缓存用 SQL - 获取所有前台权限分组数据
@@ -247,52 +237,4 @@ void Member_Unit()
 	if (stmt_cache_magroup) sqlite3_finalize(stmt_cache_magroup);
 	if (stmt_cache_mgroup) sqlite3_finalize(stmt_cache_mgroup);
 }
-
-
-
-// ==================== 余额操作函数 ====================
-
-// 修改用户余额并记录日志
-// type: 0=系统调整, 1=充值, 2=消费, 3=退款, 4=提现
-// amount: 变动金额（正数增加，负数减少，单位：分）
-// 返回: true=成功, false=失败
-bool Member_ChangeBalance(int64 memberId, int type, int64 amount, str remark, str operator)
-{
-	int managed=Member_ServiceAdjust(memberId,amount,remark,operator);
-	if(managed)return managed>0;
-	if (!DB_BeginWrite()) return false;
-	// 获取当前余额
-	sqlite3_bind_int64(stmt_member_get, 1, memberId);
-	if (sqlite3_step(stmt_member_get) != SQLITE_ROW) {
-		sqlite3_reset(stmt_member_get);
-		return DB_EndWrite(false);
-	}
-	int64 currentBalance = sqlite3_column_int64(stmt_member_get, 4); // balance 字段
-	sqlite3_reset(stmt_member_get);
-	
-	// 计算新余额
-	int64 newBalance = currentBalance + amount;
-	if (newBalance < 0) {
-		return DB_EndWrite(false); // 余额不足
-	}
-	
-	int64 now = XAdmin_UnixNowUs();
-	
-	// 更新余额
-	sqlite3_bind_int64(stmt_member_balance, 1, newBalance);
-	sqlite3_bind_int64(stmt_member_balance, 2, now);
-	sqlite3_bind_int64(stmt_member_balance, 3, memberId);
-	if (!DB_Write(stmt_member_balance, true)) return DB_EndWrite(false);
-	
-	// 添加余额变动日志
-	sqlite3_bind_int64(stmt_mbalance_add, 1, memberId);
-	sqlite3_bind_int(stmt_mbalance_add, 2, type);
-	sqlite3_bind_int64(stmt_mbalance_add, 3, amount);
-	sqlite3_bind_int64(stmt_mbalance_add, 4, newBalance);
-	sqlite3_bind_text(stmt_mbalance_add, 5, remark ? remark : (str)"", -1, NULL);
-	sqlite3_bind_text(stmt_mbalance_add, 6, operator ? operator : (str)"", -1, NULL);
-	sqlite3_bind_int64(stmt_mbalance_add, 7, now);
-	return DB_EndWrite(DB_Write(stmt_mbalance_add, true));
-}
-
 

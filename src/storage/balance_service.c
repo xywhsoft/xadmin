@@ -66,6 +66,33 @@ static int Member_ServiceAdjust(int64 owner,int64 cents,const char* reason,const
         service->adjust_cash(owner,cents*10000,operation,reason?reason:"Balance adjustment",actor?actor:"administrator")==0;
     if(lease)XAdmin_ReleaseService(lease);return ok?1:-1;
 }
+
+/* Legacy amounts are signed cents. Check the readable range in the UPDATE,
+ * then record the stored balance in the same transaction. */
+static bool Member_ChangeBalance(int64 memberId, int type, int64 amount, str remark, str actor)
+{
+    int managed = Member_ServiceAdjust(memberId, amount, remark, actor);
+    if (managed) return managed > 0;
+    sqlite3_stmt* update = stmt_member_balance;
+    sqlite3_stmt* log = stmt_mbalance_add;
+    if (!update || !log || !DB_BeginWrite()) return false;
+    int64 now = XAdmin_UnixNowUs();
+    bool ok = sqlite3_bind_int64(update, 1, amount) == SQLITE_OK &&
+        sqlite3_bind_int64(update, 2, now) == SQLITE_OK &&
+        sqlite3_bind_int64(update, 3, memberId) == SQLITE_OK &&
+        sqlite3_bind_int64(update, 4, XBILL_MAX_AMOUNT / 10000) == SQLITE_OK &&
+        DB_Write(update, true) &&
+        sqlite3_bind_int64(log, 1, memberId) == SQLITE_OK &&
+        sqlite3_bind_int(log, 2, type) == SQLITE_OK &&
+        sqlite3_bind_int64(log, 3, amount) == SQLITE_OK &&
+        sqlite3_bind_text(log, 4, remark ? remark : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_bind_text(log, 5, actor ? actor : "", -1, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_bind_int64(log, 6, now) == SQLITE_OK &&
+        DB_Write(log, true);
+    if (!ok) { DB_ResetStatement(update); DB_ResetStatement(log); }
+    return DB_EndWrite(ok);
+}
+
 static xvalue* Member_LegacyTransactions(int64 owner,int64 offset,int limit)
 {
     sqlite3_stmt* stmt=stmt_mbalance_all;
