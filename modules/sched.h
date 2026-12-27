@@ -1421,11 +1421,16 @@ static bool Sched_CreateExampleTask(const char* kind, str* outMessage, int64* ou
 	} else {
 		ValueSetText(body, "name", "示例：Shell 任务（回显）");
 		ValueSetText(body, "execType", "shell");
+#if defined(_WIN32) || defined(_WIN64)
 		ValueSetText(body, "shellType", "cmd");
+		ValueSetText(body, "codeText", "@echo sched example task ran\n");
+#else
+		ValueSetText(body, "shellType", "sh");
+		ValueSetText(body, "codeText", "echo sched example task ran\n");
+#endif
 		ValueSetText(body, "scheduleType", "interval");
 		ValueSetInt(body, "intervalValue", 60);
 		ValueSetText(body, "intervalUnit", "second");
-		ValueSetText(body, "codeText", "@echo sched example task ran\n");
 	}
 	ok = Sched_SaveTaskRequest(body, false, outMessage, outTaskId);
 	xrtValueRelease(body);

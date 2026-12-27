@@ -119,6 +119,11 @@ def main():
         copy_id = json.loads(b)['id']
         s, _, b = r(PORT, 'POST', '/admin/sched/task/example?kind=c', cookie=ck)
         assert json.loads(b)['result'], b
+        _, _, b = r(PORT, 'POST', '/admin/sched/task/example?kind=shell', cookie=ck)
+        example = json.loads(b)['id']
+        assert 'sched example task ran' in run_task(example)['stdout']
+        _, _, b = r(PORT, 'GET', f'/admin/sched/task?id={example}', cookie=ck)
+        assert json.loads(b)['data']['shellType'] == shell
         s, _, b = r(PORT, 'POST', '/admin/sched/task/batch_enable', {'ids': [shell_id, c_id], 'op': 'enable'}, cookie=ck)
         assert json.loads(b)['result'], b
         s, _, b = r(PORT, 'POST', '/admin/sched/task/batch_delete', {'ids': [copy_id], 'op': 'delete'}, cookie=ck)
