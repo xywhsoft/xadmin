@@ -4,15 +4,42 @@
 import json
 import os
 import shutil
+import sqlite3
 import time
+from contextlib import closing
 
 import smoke
 from mainline_recovery_e2e import server, spare_port
 
 
+def check_recovery(site, port):
+    with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+        db.executescript("""
+            INSERT INTO sched_task(name,scheduleType,execType,enabled,runningCount,isRunning,lastStatus)
+                VALUES('restart','once','shell',0,1,1,'running');
+            INSERT INTO sched_run_log(taskId,taskName,status) SELECT id,name,'running' FROM sched_task WHERE name='restart';
+            CREATE TABLE idx_sched_task_system(x);
+        """)
+        state = """SELECT runningCount,lastStatus,status FROM sched_task t JOIN sched_run_log l
+                   ON t.id=l.taskId WHERE t.name='restart'"""
+        for failure in ('index', 'task', 'run_log'):
+            if failure != 'index':
+                db.execute(f"CREATE TRIGGER skip BEFORE UPDATE ON sched_{failure} BEGIN SELECT RAISE(IGNORE); END")
+            with server(site, port, ready_status=503):
+                assert db.execute(state).fetchall() == [(1, 'running', 'running')]
+                assert not db.execute("SELECT name FROM pragma_table_info('sched_task') "
+                                      "WHERE name IN ('configRevision','systemKey')").fetchall()
+                assert not db.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_sched_%'").fetchall()
+            db.execute('DROP TABLE idx_sched_task_system' if failure == 'index' else 'DROP TRIGGER skip')
+        with server(site, port):
+            assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
+        print('PASS scheduler schema and interrupted run recovery roll back together')
+
+
 def main():
     PORT = spare_port()
     target = smoke.fixture(PORT)
+    check_recovery(target, PORT)
     shell = 'cmd' if os.name == 'nt' else 'sh'
     r = smoke.request
     with server(target, PORT):

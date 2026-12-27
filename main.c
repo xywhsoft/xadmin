@@ -174,8 +174,9 @@ static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 	/* SQL 与业务缓存复用 v1。这里不执行历史数据修复/重新安装。 */
 	G_StartupPhase = XA_START_AUTH;
 	if (!Auth_CompileSQL()) return false;
-	Member_Init(); Attachment_Init(); Sched_Init();
+	Member_Init(); Attachment_Init();
 	G_StartupPhase = XA_START_STANDALONE;
+	if (!Sched_Init()) { printf("[sched][error] initialization or recovery failed\n"); return false; }
 	if (!StandalonePage_Init()) return false;
 	G_StartupPhase = XA_START_MENU;
 	if (!Menu_Init()) return false;
@@ -199,11 +200,11 @@ static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 	if (!Auth_SyncURIS()) return false;
 	Auth_ReloadAll();
 	if (!Plugin_StartPeriodic()) return false;
+	if (!Sched_Start()) { printf("[sched][error] could not start scheduler\n"); return false; }
 	G_Ready = true;
 #if XADMIN_WITH_SMTP
 	Mail_Start();
 #endif
-	Sched_Start(); /* 全局配置与内建任务完成同步后再启动调度线程。 */
 	Session_StartTimer(host);
 	printf("[xadmin] ready; database=%s/main.db\n", DBPath);
 	return true;

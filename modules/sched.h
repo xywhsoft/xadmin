@@ -1011,12 +1011,9 @@ static bool Sched_ApplyMisfirePolicies(sqlite3* db, int64 cutoff)
 
 static int32 Sched_ThreadProc(ptr param)
 {
-	sqlite3* db = Sched_OpenStandaloneDB();
+	sqlite3* db = param;
 	sqlite3_stmt* due = NULL;
 	int64 retryAt = 0, skipped = 0;
-	(void)param;
-
-	if (!db) return 1;
 	int64 cutoff = XAdmin_UnixNowUs();
 	while (true) {
 		int64 now, nextWake, waitMicro;
@@ -1471,56 +1468,63 @@ static bool Sched_RunNowBatch(xvalue* ids, str* outMessage)
 
 /* ---- 初始化 / 卸载 ---- */
 
-void Sched_Init(void)
+static bool Sched_EnsureStorage(void)
 {
-	printf("        Sched_Init \n");
-	G_SchedPath = AppDataPath("sched");
-	G_SchedCachePath = xrtPathJoin(G_SchedPath, "cache");
-	G_SchedXSPath = xrtPathExecutable();
-	xrtDirCreateAll(G_SchedCachePath);
+	if (sqlite3_exec(G_DB,
+		"CREATE TABLE IF NOT EXISTS sched_task (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, enabled INTEGER DEFAULT 1, scheduleType TEXT NOT NULL, execType TEXT NOT NULL, shellType TEXT DEFAULT '', codeText TEXT DEFAULT '', customText TEXT DEFAULT '', cronExpr TEXT DEFAULT '', onceAt INTEGER DEFAULT 0, intervalValue INTEGER DEFAULT 0, intervalUnit TEXT DEFAULT '', startAt INTEGER DEFAULT 0, nextRunAt INTEGER DEFAULT 0, lastRunAt INTEGER DEFAULT 0, lastFinishAt INTEGER DEFAULT 0, timeoutSec INTEGER DEFAULT 300, overlapPolicy TEXT DEFAULT 'skip', misfirePolicy TEXT DEFAULT 'skip', workDir TEXT DEFAULT '', isRunning INTEGER DEFAULT 0, runningCount INTEGER DEFAULT 0, pendingRun INTEGER DEFAULT 0, parallelLimit INTEGER DEFAULT 0, retryCount INTEGER DEFAULT 0, retryDelaySec INTEGER DEFAULT 60, retryState INTEGER DEFAULT 0, lastStatus TEXT DEFAULT '', lastMessage TEXT DEFAULT '', lastExitCode INTEGER DEFAULT 0, createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0, isDelete INTEGER DEFAULT 0);"
+		"CREATE TABLE IF NOT EXISTS sched_run_log (id INTEGER PRIMARY KEY AUTOINCREMENT, taskId INTEGER DEFAULT 0, taskName TEXT DEFAULT '', triggerSource TEXT DEFAULT '', startTime INTEGER DEFAULT 0, finishTime INTEGER DEFAULT 0, durationMs INTEGER DEFAULT 0, status TEXT DEFAULT '', exitCode INTEGER DEFAULT 0, stdoutText TEXT DEFAULT '', stderrText TEXT DEFAULT '', message TEXT DEFAULT '');"
+		"CREATE INDEX IF NOT EXISTS idx_sched_task_name ON sched_task(name,isDelete);"
+		"CREATE INDEX IF NOT EXISTS idx_sched_task_due ON sched_task(enabled, isDelete, nextRunAt);"
+		"CREATE INDEX IF NOT EXISTS idx_sched_task_pending ON sched_task(pendingRun, enabled, isDelete, nextRunAt) WHERE pendingRun=1;"
+		"CREATE INDEX IF NOT EXISTS idx_sched_run_log_task ON sched_run_log(taskId, id);"
+		"CREATE INDEX IF NOT EXISTS idx_sched_run_log_time ON sched_run_log(startTime, status);", NULL, NULL, NULL) != SQLITE_OK) return false;
+	if (sqlite3_table_column_metadata(G_DB, NULL, "sched_task", "configRevision", NULL, NULL, NULL, NULL, NULL) != SQLITE_OK &&
+		sqlite3_exec(G_DB, "ALTER TABLE sched_task ADD COLUMN configRevision INTEGER NOT NULL DEFAULT 0", NULL, NULL, NULL) != SQLITE_OK) return false;
+	if (sqlite3_table_column_metadata(G_DB, NULL, "sched_task", "systemKey", NULL, NULL, NULL, NULL, NULL) != SQLITE_OK &&
+		sqlite3_exec(G_DB, "ALTER TABLE sched_task ADD COLUMN systemKey TEXT DEFAULT NULL", NULL, NULL, NULL) != SQLITE_OK) return false;
+	if (sqlite3_exec(G_DB, "CREATE UNIQUE INDEX IF NOT EXISTS idx_sched_task_system ON sched_task(systemKey) WHERE systemKey IS NOT NULL",
+		NULL, NULL, NULL) != SQLITE_OK) return false;
 
-	sqlite3_exec(G_DB, "CREATE TABLE IF NOT EXISTS sched_task (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, enabled INTEGER DEFAULT 1, scheduleType TEXT NOT NULL, execType TEXT NOT NULL, shellType TEXT DEFAULT '', codeText TEXT DEFAULT '', customText TEXT DEFAULT '', cronExpr TEXT DEFAULT '', onceAt INTEGER DEFAULT 0, intervalValue INTEGER DEFAULT 0, intervalUnit TEXT DEFAULT '', startAt INTEGER DEFAULT 0, nextRunAt INTEGER DEFAULT 0, lastRunAt INTEGER DEFAULT 0, lastFinishAt INTEGER DEFAULT 0, timeoutSec INTEGER DEFAULT 300, overlapPolicy TEXT DEFAULT 'skip', misfirePolicy TEXT DEFAULT 'skip', workDir TEXT DEFAULT '', isRunning INTEGER DEFAULT 0, runningCount INTEGER DEFAULT 0, pendingRun INTEGER DEFAULT 0, parallelLimit INTEGER DEFAULT 0, retryCount INTEGER DEFAULT 0, retryDelaySec INTEGER DEFAULT 60, retryState INTEGER DEFAULT 0, lastStatus TEXT DEFAULT '', lastMessage TEXT DEFAULT '', lastExitCode INTEGER DEFAULT 0, createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0, isDelete INTEGER DEFAULT 0)", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "CREATE TABLE IF NOT EXISTS sched_run_log (id INTEGER PRIMARY KEY AUTOINCREMENT, taskId INTEGER DEFAULT 0, taskName TEXT DEFAULT '', triggerSource TEXT DEFAULT '', startTime INTEGER DEFAULT 0, finishTime INTEGER DEFAULT 0, durationMs INTEGER DEFAULT 0, status TEXT DEFAULT '', exitCode INTEGER DEFAULT 0, stdoutText TEXT DEFAULT '', stderrText TEXT DEFAULT '', message TEXT DEFAULT '')", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_name ON sched_task(name,isDelete)", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_due ON sched_task(enabled, isDelete, nextRunAt)", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_task_pending ON sched_task(pendingRun, enabled, isDelete, nextRunAt) WHERE pendingRun=1", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_run_log_task ON sched_run_log(taskId, id)", NULL, NULL, NULL);
-	sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_sched_run_log_time ON sched_run_log(startTime, status)", NULL, NULL, NULL);
-	{
-		sqlite3_stmt* columns = NULL; bool found = false, revision = false;
-		if (sqlite3_prepare_v3(G_DB, "PRAGMA table_info(sched_task)", -1, 0, &columns, NULL) == SQLITE_OK)
-			while (sqlite3_step(columns) == SQLITE_ROW) {
-				const char* name = Sched_SQLiteTextOrEmpty(columns, 1);
-				if (!strcmp(name, "systemKey")) found = true;
-				if (!strcmp(name, "configRevision")) revision = true;
-			}
-		sqlite3_finalize(columns);
-		if (!revision) sqlite3_exec(G_DB, "ALTER TABLE sched_task ADD COLUMN configRevision INTEGER NOT NULL DEFAULT 0", NULL, NULL, NULL);
-		if (!found) sqlite3_exec(G_DB, "ALTER TABLE sched_task ADD COLUMN systemKey TEXT DEFAULT NULL", NULL, NULL, NULL);
-		sqlite3_exec(G_DB, "CREATE UNIQUE INDEX IF NOT EXISTS idx_sched_task_system ON sched_task(systemKey) WHERE systemKey IS NOT NULL", NULL, NULL, NULL);
+	/* 正常关机后只读检查。发生中断时再检查一次，避免触发器跳过更新却提交部分恢复。 */
+#define SCHED_UNFINISHED "isRunning<>0 OR runningCount<>0 OR pendingRun<>0"
+	sqlite3_stmt* check = XA_SQL("SELECT 1 FROM sched_run_log WHERE status='running' "
+		"UNION ALL SELECT 1 FROM sched_task WHERE " SCHED_UNFINISHED " LIMIT 1");
+	if (!check) return false;
+	int rc = sqlite3_step(check);
+	if (rc == SQLITE_ROW) {
+		sqlite3_reset(check);
 		if (sqlite3_exec(G_DB,
-			"BEGIN IMMEDIATE;"
-			/* Find unfinished runs in the covering index before touching their output. */
 			"UPDATE sched_run_log SET status='interrupted',message='Service stopped before task completion' "
 			"WHERE id IN (SELECT id FROM sched_run_log WHERE status='running');"
 			"UPDATE sched_task SET isRunning=0,runningCount=0,pendingRun=0,lastStatus='interrupted',"
 			"nextRunAt=CASE WHEN enabled=1 AND nextRunAt<=0 AND misfirePolicy='run_once' THEN 1 ELSE nextRunAt END,"
 			"enabled=CASE WHEN scheduleType='once' AND nextRunAt<=0 AND misfirePolicy<>'run_once' THEN 0 ELSE enabled END "
-			"WHERE isRunning<>0 OR runningCount<>0 OR pendingRun<>0;"
-			"COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
-			sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
-			printf("[sched][error] could not recover interrupted tasks\n");
-		}
+			"WHERE " SCHED_UNFINISHED, NULL, NULL, NULL) == SQLITE_OK) rc = sqlite3_step(check);
 	}
+#undef SCHED_UNFINISHED
+	sqlite3_finalize(check);
+	return rc == SQLITE_DONE;
+}
 
+static bool Sched_Init(void)
+{
+	printf("        Sched_Init \n");
+	G_SchedPath = AppDataPath("sched");
+	G_SchedCachePath = G_SchedPath ? xrtPathJoin(G_SchedPath, "cache") : NULL;
+	G_SchedXSPath = xrtPathExecutable();
 	G_SchedLock = xrtMutexCreate();
 	G_SchedCond = xrtCondCreate();
-	G_SchedStop = false;
-	G_SchedWorkerCount = 0;
+	return G_SchedLock && G_SchedCond && G_SchedXSPath && G_SchedCachePath && xrtDirCreateAll(G_SchedCachePath) &&
+		DB_BeginWrite() && DB_EndWrite(Sched_EnsureStorage());
 }
-static void Sched_Start(void)
+
+static bool Sched_Start(void)
 {
-	if (!G_SchedThread) G_SchedThread = xrtThreadCreate(Sched_ThreadProc, NULL, 0);
+	sqlite3* db = Sched_OpenStandaloneDB();
+	if (!db) return false;
+	G_SchedThread = xrtThreadCreate(Sched_ThreadProc, db, 0);
+	if (!G_SchedThread) sqlite3_close(db);
+	return G_SchedThread != NULL;
 }
 
 void Sched_Unit(void)
