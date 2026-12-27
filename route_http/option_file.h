@@ -1,18 +1,13 @@
 /* v1 设置文件管理：列表/结构编辑/删除/加入菜单。
  * 模块层 Option_ListFiles/SaveDefinition/DeleteFile 已随配置模块迁入；
  * 本文件是路由接线与菜单联动。v1 的逐请求调试 printf 不随迁移。
- * 写入按本批纪律检查影响行数（stmt_menu_add 复用菜单模块预编译语句）。 */
+ * 菜单写入复用菜单编辑器的绑定和校验。 */
 static void OptionFile_ReplyJSON(XS_ResponseObject objResp, xvalue* tblRet)
 {
 	size_t iRetSize = 0;
 	char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
 	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
 	xrtFree(sRet);
-}
-
-static str OptionFile_StrOrEmpty(str sText)
-{
-	return sText ? sText : (str)"";
 }
 
 static void OptionFile_ReplyMessage(XS_ResponseObject objResp, bool bResult, str sMessage)
@@ -60,11 +55,12 @@ static void OptionFile_AttachMenuInfo(xvalue* arrData)
 
 		sFileName = ValueText(tblItem, "file");
 		sHref = Option_BuildViewHref(sFileName);
-		sqlite3_bind_text(stmt, 1, (const char*)OptionFile_StrOrEmpty(sHref), -1, SQLITE_TRANSIENT);
+		if (!sHref) continue;
+		sqlite3_bind_text(stmt, 1, sHref, -1, SQLITE_STATIC);
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
 			ValueSetBool(tblItem, "inMenu", true);
-			ValueSetInt(tblItem, "menuId", sqlite3_column_int(stmt, 0));
-			ValueSetInt(tblItem, "menuParent", sqlite3_column_int(stmt, 1));
+			ValueSetInt(tblItem, "menuId", sqlite3_column_int64(stmt, 0));
+			ValueSetInt(tblItem, "menuParent", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblItem, "menuSort", sqlite3_column_int(stmt, 2));
 			ValueSetInt(tblItem, "menuVisible", sqlite3_column_int(stmt, 3));
 			ValueSetText(tblItem, "menuTitle", (str)sqlite3_column_text(stmt, 4));
@@ -79,16 +75,16 @@ static void OptionFile_AttachMenuInfo(xvalue* arrData)
 	sqlite3_finalize(stmt);
 }
 
-static int OptionFile_FindMenuParent()
+static int64 OptionFile_FindMenuParent(void)
 {
-	int iParent = 0;
+	int64 iParent = 0;
 	sqlite3_stmt* stmt = NULL;
 	int iRet;
 
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT parent FROM menu WHERE href = '/admin/view/option?file=global.json' AND isDelete = 0 ORDER BY id ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
 	if ( iRet == SQLITE_OK ) {
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iParent = sqlite3_column_int(stmt, 0);
+			iParent = sqlite3_column_int64(stmt, 0);
 		}
 		sqlite3_finalize(stmt);
 	}
@@ -100,7 +96,7 @@ static int OptionFile_FindMenuParent()
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT id FROM menu WHERE title = '设置' AND type = 0 AND isDelete = 0 ORDER BY sort ASC, id ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
 	if ( iRet == SQLITE_OK ) {
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iParent = sqlite3_column_int(stmt, 0);
+			iParent = sqlite3_column_int64(stmt, 0);
 		}
 		sqlite3_finalize(stmt);
 	}
@@ -109,7 +105,7 @@ static int OptionFile_FindMenuParent()
 }
 
 /* 新配置页排在 global.json 与下一个固定条目之间，占满则排到末尾。 */
-static int OptionFile_FindMenuSort(int iParent)
+static int OptionFile_FindMenuSort(int64 iParent)
 {
 	sqlite3_stmt* stmt = NULL;
 	int iRet;
@@ -128,7 +124,7 @@ static int OptionFile_FindMenuSort(int iParent)
 
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT sort FROM menu WHERE parent = ? AND isDelete = 0 AND sort > ? ORDER BY sort ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
 	if ( iRet == SQLITE_OK ) {
-		sqlite3_bind_int(stmt, 1, iParent);
+		sqlite3_bind_int64(stmt, 1, iParent);
 		sqlite3_bind_int(stmt, 2, iGlobalSort);
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
 			iBarrierSort = sqlite3_column_int(stmt, 0);
@@ -141,7 +137,7 @@ static int OptionFile_FindMenuSort(int iParent)
 
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT MAX(sort) FROM menu WHERE parent = ? AND isDelete = 0 AND sort > ? AND sort < ?;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
 	if ( iRet == SQLITE_OK ) {
-		sqlite3_bind_int(stmt, 1, iParent);
+		sqlite3_bind_int64(stmt, 1, iParent);
 		sqlite3_bind_int(stmt, 2, iGlobalSort);
 		sqlite3_bind_int(stmt, 3, iBarrierSort);
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
@@ -158,7 +154,7 @@ static int OptionFile_FindMenuSort(int iParent)
 
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT MAX(sort) FROM menu WHERE parent = ? AND isDelete = 0 AND sort >= ?;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
 	if ( iRet == SQLITE_OK ) {
-		sqlite3_bind_int(stmt, 1, iParent);
+		sqlite3_bind_int64(stmt, 1, iParent);
 		sqlite3_bind_int(stmt, 2, iGlobalSort);
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
 			iMaxSort = sqlite3_column_int(stmt, 0);
@@ -173,94 +169,32 @@ static int OptionFile_FindMenuSort(int iParent)
 	return iMaxSort + 10;
 }
 
-static void OptionFile_DeleteMenusByFile(str sFileName)
+static bool OptionFile_AddMenu(str name, str* error)
 {
-	sqlite3_stmt* stmt = NULL;
-	int iRet;
-	str sHref = Option_BuildViewHref(sFileName);
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id FROM menu WHERE href = ? AND isDelete = 0 ORDER BY id ASC;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet != SQLITE_OK ) {
-		xrtFree(sHref);
-		return;
-	}
-
-	sqlite3_bind_text(stmt, 1, (const char*)OptionFile_StrOrEmpty(sHref), -1, SQLITE_TRANSIENT);
-	while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-		int iMenuID = sqlite3_column_int(stmt, 0);
-		xtime now = XAdmin_UnixNowUs();
-		sqlite3_bind_int64(stmt_menu_del, 1, now);
-		sqlite3_bind_int(stmt_menu_del, 2, iMenuID);
-		DB_Write(stmt_menu_del, true);
-	}
-	sqlite3_finalize(stmt);
-	xrtFree(sHref);
-}
-
-static bool OptionFile_AddMenu(str sFileName, str* psError)
-{
-	xvalue* tblConfig;
-	str sHref;
-	str sTitle;
-	str sDesc;
-	int iParent;
-	int iSort;
-
-	if ( !Option_IsValidFileName(sFileName) ) {
-		if ( psError ) *psError = xrtStrDup("非法的文件名");
+	if (!Option_IsValidFileName(name)) {
+		if (error) *error = xrtStrDup("非法的文件名");
 		return false;
 	}
-
-	tblConfig = Option_LoadFile(sFileName);
-	if ( tblConfig == NULL ) {
-		if ( psError ) *psError = xrtStrDup("配置文件不存在或解析失败");
+	xvalue* config = Option_LoadFile(name);
+	if (!config) {
+		if (error) *error = xrtStrDup("配置文件不存在或解析失败");
 		return false;
 	}
-
-	sHref = Option_BuildViewHref(sFileName);
-	{
-		sqlite3_stmt* stmt = NULL;
-		int iRet = sqlite3_prepare_v3(G_DB, "SELECT id FROM menu WHERE href = ? AND isDelete = 0 LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-		if ( iRet == SQLITE_OK ) {
-			sqlite3_bind_text(stmt, 1, (const char*)OptionFile_StrOrEmpty(sHref), -1, SQLITE_TRANSIENT);
-			if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-				sqlite3_finalize(stmt);
-				xrtFree(sHref);
-				xrtValueRelease(tblConfig);
-				if ( psError ) *psError = xrtStrDup("该配置已添加到菜单中");
-				return false;
-			}
-			sqlite3_finalize(stmt);
-		}
+	char* href = Option_BuildViewHref(name);
+	int linked = Option_MenuLinked(href);
+	bool ok = false;
+	if (linked == 0) {
+		int64 parent = OptionFile_FindMenuParent();
+		const char* title = ValueText(config, "title");
+		const char* desc = ValueText(config, "desc");
+		MenuFields item = {parent, title && *title ? title : name, "layui-icon layui-icon-set",
+			1, "_iframe", href, OptionFile_FindMenuSort(parent), 1, desc && *desc ? desc : "自定义配置页面"};
+		ok = Menu_Save(0, &item) != 0;
 	}
-
-	iParent = OptionFile_FindMenuParent();
-	iSort = OptionFile_FindMenuSort(iParent);
-	sTitle = ValueText(tblConfig, "title");
-	sDesc = ValueText(tblConfig, "desc");
-
-	sqlite3_bind_int(stmt_menu_add, 1, iParent);
-	sqlite3_bind_text(stmt_menu_add, 2, (sTitle && sTitle[0]) ? sTitle : sFileName, -1, SQLITE_TRANSIENT);
-	sqlite3_bind_text(stmt_menu_add, 3, "layui-icon layui-icon-set", -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int(stmt_menu_add, 4, 1);
-	sqlite3_bind_text(stmt_menu_add, 5, "_iframe", -1, SQLITE_TRANSIENT);
-	sqlite3_bind_text(stmt_menu_add, 6, (const char*)OptionFile_StrOrEmpty(sHref), -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int(stmt_menu_add, 7, iSort);
-	sqlite3_bind_int(stmt_menu_add, 8, 1);
-	sqlite3_bind_text(stmt_menu_add, 9, (const char*)((sDesc && sDesc[0]) ? sDesc : (str)"自定义配置页面"), -1, SQLITE_TRANSIENT);
-	sqlite3_bind_int64(stmt_menu_add, 10, XAdmin_UnixNowUs());
-	sqlite3_bind_int64(stmt_menu_add, 11, XAdmin_UnixNowUs());
-
-	if ( !DB_Write(stmt_menu_add, true) ) {
-		xrtFree(sHref);
-		xrtValueRelease(tblConfig);
-		if ( psError ) *psError = xrtStrDup("添加菜单失败");
-		return false;
-	}
-
-	xrtFree(sHref);
-	xrtValueRelease(tblConfig);
-	return true;
+	xrtFree(href);
+	xrtValueRelease(config);
+	if (!ok && error) *error = xrtStrDup(linked == 1 ? "该配置已添加到菜单中" : "添加菜单失败");
+	return ok;
 }
 
 // 设置文件管理列表页面
@@ -427,7 +361,6 @@ void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 			return;
 		}
 
-		OptionFile_DeleteMenusByFile(sFileName);
 		OptionFile_ReplyMessage(objResp, true, "设置文件删除成功");
 		return;
 	}

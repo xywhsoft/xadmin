@@ -496,12 +496,19 @@ def checks(port, target, protected=False, functional_only=False):
     assert result['result'] is False and '锁定' in result['message'], result
     status, _, body = request(port, 'DELETE', '/admin/option/file?file=global.json', cookie=cookie)
     assert json.loads(body)['result'] is False
+    # A restored menu can share its low 32 bits with an unrelated live link.
+    global_menu = files['global.json']
+    peer = global_menu['menuId']
+    upper = 2**32 + peer
+    with sqlite3.connect(target / 'data/db/main.db') as db:
+        db.execute('UPDATE menu SET parent=? WHERE id=?', (upper + 1, peer))
     status, _, body = request(port, 'POST', '/admin/option/file/menu',
                               {'file': 'smoke_opt.json'}, cookie=cookie)
     assert json.loads(body)['result'] is True, body
     with sqlite3.connect(target / 'data/db/main.db') as db:
-        assert db.execute("SELECT COUNT(*) FROM menu WHERE href = "
-                          "'/admin/view/option?file=smoke_opt.json' AND isDelete = 0").fetchone()[0] == 1
+        link = db.execute("SELECT id FROM menu WHERE href='/admin/view/option?file=smoke_opt.json' AND isDelete=0").fetchone()[0]
+        db.execute('UPDATE menu SET id=? WHERE id=?', (upper, link))
+        db.execute('UPDATE menu SET parent=? WHERE id=?', (global_menu['menuParent'], peer))
     status, _, body = request(port, 'POST', '/admin/option/file/menu',
                               {'file': 'smoke_opt.json'}, cookie=cookie)
     result = json.loads(body)
@@ -509,12 +516,30 @@ def checks(port, target, protected=False, functional_only=False):
     status, _, body = request(port, 'GET', '/admin/option/files', cookie=cookie)
     smoke_row = {row['file']: row for row in json.loads(body)['data']}['smoke_opt.json']
     assert smoke_row['inMenu'] is True and smoke_row['menuTitle'] == 'Smoke Opt'
+    assert (smoke_row['menuId'], smoke_row['menuParent']) == (upper, upper + 1)
+    option = target / 'data/options/smoke_opt.json'
+    original = option.read_bytes()
+    with sqlite3.connect(target / 'data/db/main.db') as db:
+        db.execute(f'CREATE TRIGGER skip_menu BEFORE UPDATE ON menu WHEN OLD.id={upper} BEGIN SELECT RAISE(IGNORE); END')
+        db.commit()
+        for busy in (False, True):
+            if busy:
+                db.execute('BEGIN')
+                db.execute('SELECT id FROM menu LIMIT 1').fetchone()
+            _, _, body = request(port, 'DELETE', '/admin/option/file?file=smoke_opt.json', cookie=cookie, timeout=30)
+            db.rollback()
+            assert not json.loads(body)['result'] and option.read_bytes() == original
+            assert not option.with_suffix('.json.deleting').exists()
+            assert db.execute('SELECT isDelete FROM menu WHERE id=?', (upper,)).fetchone() == (0,)
+            db.execute('DROP TRIGGER IF EXISTS skip_menu')
     status, _, body = request(port, 'DELETE', '/admin/option/file?file=smoke_opt.json', cookie=cookie)
     assert json.loads(body)['result'] is True, body
     assert not (target / 'data/options/smoke_opt.json').exists()
     with sqlite3.connect(target / 'data/db/main.db') as db:
         assert db.execute("SELECT COUNT(*) FROM menu WHERE href = "
                           "'/admin/view/option?file=smoke_opt.json' AND isDelete = 0").fetchone()[0] == 0
+        assert db.execute('SELECT isDelete FROM menu WHERE id=?', (peer,)).fetchone() == (0,)
+        db.execute('UPDATE menu SET id=? WHERE id=?', (link, upper))
     status, _, body = request(port, 'DELETE', '/admin/option/file?file=smoke_opt.json', cookie=cookie)
     assert json.loads(body)['result'] is False
     print('PASS option file management CRUD, locked guard and menu linkage')

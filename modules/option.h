@@ -1003,10 +1003,18 @@ bool Option_SaveDefinition(str sFileName, xvalue* tblConfig, bool bCreate, str* 
 
 
 
+static int Option_MenuLinked(const char* href)
+{
+	sqlite3_stmt* stmt = NULL;
+	int rc = SQLITE_ERROR;
+	if (href && sqlite3_prepare_v2(G_DB, "SELECT 1 FROM menu WHERE href=? AND isDelete=0 LIMIT 1", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 1, href, -1, SQLITE_STATIC) == SQLITE_OK) rc = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_ROW ? 1 : rc == SQLITE_DONE ? 0 : -1;
+}
+
 bool Option_DeleteFile(str sFileName, str* psError)
 {
-	str sFilePath;
-	bool bRet;
 	xvalue* tblConfig;
 
 	if ( !Option_IsValidFileName(sFileName) ) {
@@ -1030,16 +1038,31 @@ bool Option_DeleteFile(str sFileName, str* psError)
 	}
 	xrtValueRelease(tblConfig);
 
-	sFilePath = Option_BuildFilePath(sFileName);
-	bRet = xrtFileDelete(sFilePath);
-	xrtFree(sFilePath);
-	if ( !bRet ) {
-		if ( psError ) *psError = xrtStrDup("删除配置文件失败");
-		return false;
+	/* 按链接一次清理全部挂载。提交前只改名，数据库忙或拒写时保留原文件。 */
+	char* href = Option_BuildViewHref(sFileName);
+	char* path = Option_BuildFilePath(sFileName);
+	char* staged = path ? xrtFormat("%s.deleting", path) : NULL;
+	bool ok = false;
+	if (href && staged && DB_BeginWrite()) {
+		sqlite3_stmt* stmt = NULL;
+		bool unlinked = sqlite3_prepare_v2(G_DB, "UPDATE menu SET isDelete=1,updateTime=? WHERE href=? AND isDelete=0",
+			-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs()) == SQLITE_OK &&
+			sqlite3_bind_text(stmt, 2, href, -1, SQLITE_STATIC) == SQLITE_OK && DB_Write(stmt, false);
+		sqlite3_finalize(stmt);
+		bool moved = unlinked && Option_MenuLinked(href) == 0 && xrtPathRename(path, staged, false);
+		ok = DB_EndWrite(moved);
+		if (ok) {
+			ok = xrtFileDelete(staged);
+			Option_RebuildCache();
+		} else if (moved && !xrtPathRename(staged, path, false)) {
+			printf("[option] cannot restore %s\n", staged);
+		}
 	}
-
-	Option_RebuildCache();
-	return true;
+	xrtFree(staged);
+	xrtFree(path);
+	xrtFree(href);
+	if (!ok && psError) *psError = xrtStrDup("删除配置文件或关联菜单失败");
+	return ok;
 }
 
 
