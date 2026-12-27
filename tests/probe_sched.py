@@ -12,6 +12,13 @@ import smoke
 from mainline_recovery_e2e import server, spare_port
 
 
+def login(port):
+    _, headers, body = smoke.request(port, 'POST', '/admin/login', {'username': smoke.USER,
+        'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
+    assert json.loads(body)['result'], body
+    return headers['Set-Cookie'].split(';')[0]
+
+
 def check_recovery(site, port):
     with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
         db.executescript("""
@@ -31,9 +38,24 @@ def check_recovery(site, port):
                                       "WHERE name IN ('configRevision','systemKey')").fetchall()
                 assert not db.execute("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_sched_%'").fetchall()
             db.execute('DROP TABLE idx_sched_task_system' if failure == 'index' else 'DROP TRIGGER skip')
-        with server(site, port):
-            assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
-        print('PASS scheduler schema and interrupted run recovery roll back together')
+        # Inject a failed script allocation only in the disposable recovery host.
+        source = site / 'modules/sched.h'
+        original = source.read_bytes()
+        copy = b'return s ? xrtStrDup(s) : NULL;'
+        assert original.count(copy) == 1
+        try:
+            source.write_bytes(original.replace(copy, b'if (s && !strcmp(s, "echo lost")) return NULL; ' + copy))
+            with server(site, port):
+                assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
+                print('PASS scheduler schema and interrupted run recovery roll back together')
+                task = db.execute("UPDATE sched_task SET codeText='echo lost' WHERE name='restart' RETURNING id").fetchone()[0]
+                db.commit()
+                body = smoke.request(port, 'POST', f'/admin/sched/task/run?id={task}', cookie=login(port))[2]
+                assert not json.loads(body)['result'] and b'load task configuration' in body, body
+                assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
+        finally:
+            source.write_bytes(original)
+        print('PASS scheduler refuses to run a partial task snapshot')
 
 
 def check_reload(site, port, cookie):
@@ -79,10 +101,7 @@ def main():
     shell = 'cmd' if os.name == 'nt' else 'sh'
     r = smoke.request
     with server(target, PORT):
-        s, h, b = r(PORT, 'POST', '/admin/login', {'username': smoke.USER,
-            'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
-        assert json.loads(b)['result'], b
-        ck = h['Set-Cookie'].split(';')[0]
+        ck = login(PORT)
 
         # 视图页
         for p in ('/admin/view/sched', '/admin/view/sched/edit', '/admin/view/sched/dashboard', '/admin/view/sched/log'):
