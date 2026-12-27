@@ -219,6 +219,23 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     def attachments(query):
         return call('GET', '/admin/attachment/list?' + query)[1]
 
+    model = 'm' * 130
+    key = 'x' * 47
+    execute('UPDATE attachment SET xid=?, modelName=? WHERE xid=?', (key, model, 'write-regression'))
+    call('GET', '/admin/attachment/get?xid=' + key + 'x', success=False)
+    call('POST', '/admin/attachment/delete?xid=' + key + 'x', success=False)
+    assert attachment_file.exists()
+    assert not attachments('accessType=00000001')['count']
+    assert not attachments('modelName=' + model[:63])['count']
+    listing = attachments('modelName=' + model)['data']
+    detail = call('GET', '/admin/attachment/get?xid=' + '%78' * 47)[1]['data']
+    assert detail.pop('path') == attachment_file.name and detail.pop('remark') == ''
+    assert listing == [detail]
+    execute('UPDATE attachment SET xid=? WHERE xid=?', ('x' * 63, key))
+    assert request(port, 'GET', '/attachment?xid=' + 'x' * 64)[0] == 404
+    execute('UPDATE attachment SET xid=? WHERE xid=?', ('x' * 64, 'x' * 63))
+    assert request(port, 'GET', '/attachment?xid=' + 'x' * 64)[2] == attachment_file.read_bytes()
+    execute('UPDATE attachment SET xid=? WHERE xid=?', ('write-regression', 'x' * 64))
     execute('UPDATE attachment SET modelName=? WHERE xid=?', ("Sam's files", 'write-regression'))
     filters = 'modelName=Sam%27s+files&ext=txt&accessType=0&filename=%25regress%25'
     page = attachments(filters)

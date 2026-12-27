@@ -171,64 +171,44 @@ static void Attachment_FillRow(xvalue* row, sqlite3_stmt* stmt)
 // 后台附件列表
 void Request_Attachment_List(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char model[64], ext[16], access[8], filename[1024], source[192];
+	static const char* names[] = {"modelName", "ext", "accessType", "filename"};
+	char local[4][128], *filter[4], source[192];
 	(void)objServer; (void)objHost; (void)objSession;
-	xsReqQueryValue(objReq, "modelName", model, sizeof(model));
-	xsReqQueryValue(objReq, "ext", ext, sizeof(ext));
-	xsReqQueryValue(objReq, "accessType", access, sizeof(access));
-	xsReqQueryValue(objReq, "filename", filename, sizeof(filename));
-	if (!strcmp(filename, "%%")) filename[0] = 0;
+	size_t n = 0;
+	for (; n < 4; n++) {
+		filter[n] = Table_Filter(objReq, names[n], local[n], sizeof(local[n]));
+		if (!filter[n]) { Table_Error(objResp); goto done; }
+	}
+	if (!strcmp(filter[3], "%%")) filter[3][0] = 0;
 	snprintf(source, sizeof(source), "attachment WHERE isDelete = 0%s%s%s%s",
-		*model ? " AND modelName = ?" : "", *ext ? " AND ext = ?" : "",
-		*access ? " AND accessType = ?" : "", *filename ? " AND filename LIKE ?" : "");
-	TableQuery query = {
-		"xid, filename, ext, mime, size, modelName, recordId, uploaderId, uploaderType, allowHotlink, "
-		"accessType, accessLevel, price, priceType, salesCount, downloadCount, createTime",
-		source, "createTime DESC, rowid", Attachment_FillRow, 0, {model, ext, access, filename}};
+		*filter[0] ? " AND modelName = ?" : "", *filter[1] ? " AND ext = ?" : "",
+		*filter[2] ? " AND accessType = ?" : "", *filter[3] ? " AND filename LIKE ?" : "");
+	TableQuery query = {ATTACHMENT_COLUMNS, source, "createTime DESC, rowid", Attachment_FillRow,
+		0, {filter[0], filter[1], filter[2], filter[3]}};
 	Table_Page(objReq, objResp, &query);
+done:
+	for (size_t i = 0; i < n; i++) if (filter[i] != local[i]) xrtFree(filter[i]);
 }
 
 // 后台附件详情
 void Request_Attachment_Get(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char xid[48] = {0};
-	xvalue* tblData;
-
+	char local[65], *xid = Table_Filter(objReq, "xid", local, sizeof(local));
 	(void)objServer; (void)objHost; (void)objSession;
-	xsReqQueryValue(objReq, "xid", xid, sizeof(xid));
-	if (!xid[0]) {
+	if (!xid || !*xid) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Missing xid\"}", 0);
 		return;
 	}
-	sqlite3_bind_text(stmt_attachment_get, 1, xid, -1, NULL);
-	if (sqlite3_step(stmt_attachment_get) != SQLITE_ROW) {
-		sqlite3_reset(stmt_attachment_get);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Not found\"}", 0);
-		return;
-	}
-	tblData = xrtValueObject();
-	ValueSetText(tblData, "xid", (const char*)sqlite3_column_text(stmt_attachment_get, 0));
-	ValueSetText(tblData, "filename", (const char*)sqlite3_column_text(stmt_attachment_get, 1));
-	ValueSetText(tblData, "ext", (const char*)sqlite3_column_text(stmt_attachment_get, 2));
-	ValueSetText(tblData, "mime", (const char*)sqlite3_column_text(stmt_attachment_get, 3));
-	ValueSetInt(tblData, "size", sqlite3_column_int64(stmt_attachment_get, 4));
-	ValueSetText(tblData, "path", (const char*)sqlite3_column_text(stmt_attachment_get, 5));
-	ValueSetText(tblData, "modelName", (const char*)sqlite3_column_text(stmt_attachment_get, 6));
-	ValueSetInt(tblData, "recordId", sqlite3_column_int64(stmt_attachment_get, 7));
-	ValueSetInt(tblData, "uploaderId", sqlite3_column_int64(stmt_attachment_get, 8));
-	ValueSetInt(tblData, "uploaderType", sqlite3_column_int(stmt_attachment_get, 9));
-	ValueSetBool(tblData, "allowHotlink", sqlite3_column_int(stmt_attachment_get, 10));
-	ValueSetInt(tblData, "accessType", sqlite3_column_int(stmt_attachment_get, 11));
-	ValueSetInt(tblData, "accessLevel", sqlite3_column_int(stmt_attachment_get, 12));
-	ValueSetInt(tblData, "price", sqlite3_column_int64(stmt_attachment_get, 13));
-	ValueSetInt(tblData, "priceType", sqlite3_column_int(stmt_attachment_get, 14));
-	ValueSetInt(tblData, "salesCount", sqlite3_column_int64(stmt_attachment_get, 15));
-	ValueSetInt(tblData, "downloadCount", sqlite3_column_int64(stmt_attachment_get, 16));
-	ValueSetText(tblData, "remark", (const char*)sqlite3_column_text(stmt_attachment_get, 17));
-	ValueSetOwnedText(tblData, "createTime", TimeText(sqlite3_column_int64(stmt_attachment_get, 18), TIME_TEXT_DATETIME));
-	sqlite3_reset(stmt_attachment_get);
-
-	Table_Reply(objResp, tblData, 0);
+	sqlite3_stmt* stmt = Attachment_Find(xid);
+	if (stmt) {
+		xvalue* row = ValueObject();
+		Attachment_FillRow(row, stmt);
+		ValueSetText(row, "path", (const char*)sqlite3_column_text(stmt, 17));
+		ValueSetText(row, "remark", (const char*)sqlite3_column_text(stmt, 18));
+		DB_ResetStatement(stmt);
+		Table_Reply(objResp, row, 0);
+	} else xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Not found\"}", 0);
+	if (xid != local) xrtFree(xid);
 }
 
 // 后台附件保存
@@ -285,40 +265,32 @@ void Request_Attachment_Save(XS_ServerObject objServer, XS_HostObject objHost, X
 // 后台附件删除
 void Request_Attachment_Delete(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char xid[48] = {0};
-	char* path = NULL;
+	char local[65], *fullPath = NULL;
 	sqlite3_stmt* stmt = NULL;
-	bool written = false, cleaned = true;
+	bool written = false;
 
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_DELETE && xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
 		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Method Not Allowed\"}", 0);
 		return;
 	}
-	xsReqQueryValue(objReq, "xid", xid, sizeof(xid));
-	if (!xid[0]) {
+	char* xid = Table_Filter(objReq, "xid", local, sizeof(local));
+	if (!xid || !*xid) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Missing xid\"}", 0);
 		return;
 	}
-	sqlite3_bind_text(stmt_attachment_get, 1, xid, -1, NULL);
-	if (sqlite3_step(stmt_attachment_get) == SQLITE_ROW) {
-		const char* tmp = (const char*)sqlite3_column_text(stmt_attachment_get, 5);
-		if (tmp) path = xrtStrDup(tmp);
-	}
-	sqlite3_reset(stmt_attachment_get);
-	/* Commit the tombstone before removing bytes. A rejected database write
-	 * must leave the live attachment and its file intact. */
-	if (path && sqlite3_prepare_v3(G_DB, "UPDATE attachment SET isDelete=1 WHERE xid=? AND isDelete=0", -1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_text(stmt, 1, xid, -1, NULL);
+	/* Read the path from the row actually changed. Only unlink after SQLITE_DONE. */
+	if (sqlite3_prepare_v3(G_DB, "UPDATE attachment SET isDelete=1 WHERE xid=? AND isDelete=0 AND path IS NOT NULL RETURNING path",
+		-1, 0, &stmt, NULL) == SQLITE_OK && sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW) {
+		const char* path = (const char*)sqlite3_column_text(stmt, 0);
+		if (path && *path) fullPath = xrtPathJoin(AttachmentPath, path);
 		written = DB_Write(stmt, true);
 	}
 	sqlite3_finalize(stmt);
-	if (written) {
-		char* fullPath = xrtPathJoin(AttachmentPath, path);
-		cleaned = fullPath && (!xrtPathExists(fullPath) || xrtFileDelete(fullPath));
-		xrtFree(fullPath);
-	}
-	xrtFree(path);
+	if (xid != local) xrtFree(xid);
+	bool cleaned = written && fullPath && (!xrtPathExists(fullPath) || xrtFileDelete(fullPath));
+	xrtFree(fullPath);
 	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON,
 		!written ? "{\"result\":false,\"message\":\"删除失败，附件不存在或数据库写入失败\"}" :
 		cleaned ? "{\"result\":true,\"message\":\"删除成功\"}" :
@@ -370,7 +342,7 @@ void Request_Attachment_Stats(XS_ServerObject objServer, XS_HostObject objHost, 
 // 附件访问入口 /attachment?xid=...
 void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char xid[64] = {0};
+	char local[65], *xid = Table_Filter(objReq, "xid", local, sizeof(local));
 	char* filename = NULL;
 	char* ext = NULL;
 	char* mime = NULL;
@@ -384,28 +356,27 @@ void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost,
 	char header[512];
 
 	(void)objServer; (void)objHost;
-	if (xsReqQueryValue(objReq, "xid", xid, sizeof(xid)) <= 0) {
+	if (!xid || !*xid) {
 		xsHttpReplyAuto(objResp, 400, HTTP_CT_JSON, "{\"error\":\"Missing xid parameter\"}", 0);
 		return;
 	}
-	sqlite3_bind_text(stmt_attachment_get, 1, xid, -1, NULL);
-	if (sqlite3_step(stmt_attachment_get) != SQLITE_ROW) {
-		sqlite3_reset(stmt_attachment_get);
+	sqlite3_stmt* stmt = Attachment_Find(xid);
+	if (!stmt) {
 		xsHttpReplyAuto(objResp, 404, HTTP_CT_JSON, "{\"error\":\"Not found\"}", 0);
-		return;
+		goto done;
 	}
-	filename = xrtStrDup((const char*)sqlite3_column_text(stmt_attachment_get, 1));
-	ext = xrtStrDup((const char*)sqlite3_column_text(stmt_attachment_get, 2));
-	mime = xrtStrDup((const char*)sqlite3_column_text(stmt_attachment_get, 3));
-	path = xrtStrDup((const char*)sqlite3_column_text(stmt_attachment_get, 5));
-	uploaderId = sqlite3_column_int64(stmt_attachment_get, 8);
-	uploaderType = sqlite3_column_int(stmt_attachment_get, 9);
-	allowHotlink = sqlite3_column_int(stmt_attachment_get, 10);
-	accessType = sqlite3_column_int(stmt_attachment_get, 11);
-	accessLevel = sqlite3_column_int(stmt_attachment_get, 12);
-	price = sqlite3_column_int64(stmt_attachment_get, 13);
-	priceType = sqlite3_column_int(stmt_attachment_get, 14);
-	sqlite3_reset(stmt_attachment_get);
+	filename = xrtStrDup((const char*)sqlite3_column_text(stmt, 1));
+	ext = xrtStrDup((const char*)sqlite3_column_text(stmt, 2));
+	mime = xrtStrDup((const char*)sqlite3_column_text(stmt, 3));
+	path = xrtStrDup((const char*)sqlite3_column_text(stmt, 17));
+	uploaderId = sqlite3_column_int64(stmt, 7);
+	uploaderType = sqlite3_column_int(stmt, 8);
+	allowHotlink = sqlite3_column_int(stmt, 9);
+	accessType = sqlite3_column_int(stmt, 10);
+	accessLevel = sqlite3_column_int(stmt, 11);
+	price = sqlite3_column_int64(stmt, 12);
+	priceType = sqlite3_column_int(stmt, 13);
+	DB_ResetStatement(stmt);
 
 	if (!Attachment_CheckHotlink(objReq, allowHotlink != 0)) {
 		xsHttpReplyAuto(objResp, 403, HTTP_CT_JSON, "{\"error\":\"Hotlink not allowed\"}", 0);
@@ -471,6 +442,7 @@ done:
 	xrtFree(ext);
 	xrtFree(mime);
 	xrtFree(path);
+	if (xid != local) xrtFree(xid);
 }
 
 // ---- 视图页 ----

@@ -206,6 +206,19 @@ static sqlite3_stmt* stmt_attachment_update_sales;
 static sqlite3_stmt* stmt_attachment_user_usage;
 static sqlite3_stmt* stmt_attachment_stats;
 
+#define ATTACHMENT_COLUMNS "xid, filename, ext, mime, size, modelName, recordId, uploaderId, uploaderType, " \
+	"allowHotlink, accessType, accessLevel, price, priceType, salesCount, downloadCount, createTime"
+
+/* A successful lookup borrows xid until the caller resets the row. */
+static sqlite3_stmt* Attachment_Find(const char* xid)
+{
+	sqlite3_stmt* stmt = stmt_attachment_get;
+	if (stmt && sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
+		return stmt;
+	DB_ResetStatement(stmt);
+	return NULL;
+}
+
 static bool Attachment_Add(const char* xid, const char* filename, const char* ext, const char* mime,
 	int64 size, const char* path, const char* modelName, int64 recordId,
 	int64 uploaderId, int uploaderType, int allowHotlink, int accessType,
@@ -237,7 +250,7 @@ static bool Attachment_HasOrder(const char* xid, int64 memberId)
 	sqlite3_bind_int64(stmt_attachment_check_order, 2, memberId);
 	{
 		bool purchased = sqlite3_step(stmt_attachment_check_order) == SQLITE_ROW;
-		sqlite3_reset(stmt_attachment_check_order);
+		DB_ResetStatement(stmt_attachment_check_order);
 		return purchased;
 	}
 }
@@ -311,8 +324,7 @@ void Attachment_Init(void)
 		"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		-1, 0, &stmt_attachment_add, NULL);
 	sqlite3_prepare_v3(G_DB,
-		"SELECT xid, filename, ext, mime, size, path, modelName, recordId, uploaderId, uploaderType, "
-		"allowHotlink, accessType, accessLevel, price, priceType, salesCount, downloadCount, remark, createTime "
+		"SELECT " ATTACHMENT_COLUMNS ", path, remark "
 		"FROM attachment WHERE xid = ? AND isDelete = 0",
 		-1, 0, &stmt_attachment_get, NULL);
 	sqlite3_prepare_v3(G_DB,

@@ -52,19 +52,18 @@ void Request_Api_Attachment_Purchase(XS_ServerObject objServer, XS_HostObject ob
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":true,\"message\":\"Already purchased\"}", 0);
 		return;
 	}
-	sqlite3_bind_text(stmt_attachment_get, 1, xid, -1, NULL);
-	if (sqlite3_step(stmt_attachment_get) != SQLITE_ROW) {
-		sqlite3_reset(stmt_attachment_get);
+	sqlite3_stmt* stmt = Attachment_Find(xid);
+	if (!stmt) {
 		xrtValueRelease(form);
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Attachment not found\"}", 0);
 		return;
 	}
-	uploaderId = sqlite3_column_int64(stmt_attachment_get, 8);
-	uploaderType = sqlite3_column_int(stmt_attachment_get, 9);
-	accessType = sqlite3_column_int(stmt_attachment_get, 11);
-	price = sqlite3_column_int64(stmt_attachment_get, 13);
-	priceType = sqlite3_column_int(stmt_attachment_get, 14);
-	sqlite3_reset(stmt_attachment_get);
+	uploaderId = sqlite3_column_int64(stmt, 7);
+	uploaderType = sqlite3_column_int(stmt, 8);
+	accessType = sqlite3_column_int(stmt, 10);
+	price = sqlite3_column_int64(stmt, 12);
+	priceType = sqlite3_column_int(stmt, 13);
+	DB_ResetStatement(stmt);
 
 	if (accessType != 2) {
 		xrtValueRelease(form);
