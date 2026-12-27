@@ -237,11 +237,24 @@ def main():
             assert balances() == paid and paid != before
         assert sql(main_db, "SELECT salesCount FROM attachment WHERE xid='recovery'") == [(0,)]
         sql(main_db, "UPDATE attachment SET price=999,uploaderId=0,uploaderType=1 WHERE xid='recovery'")
+        asset('public', 0)
+        sql(main_db, "UPDATE attachment SET accessType=0 WHERE xid='public'")
+        public = '/attachment?xid=public'
+        assert request(args.port, 'GET', public)[2] == b'paid attachment fixture'
         process.terminate()
         process.wait(timeout=10)
+        options = target / 'data/options/attachment.json'
+        cfg = json.loads(options.read_text(encoding='utf-8-sig'))
+        guest = next(o for group in cfg['classList'] for o in group['options'] if o['name'] == 'allowGuestView')
+        guest['value'] = False
+        options.write_text(json.dumps(cfg), encoding='utf-8')
         process = launch()
         ready()
         admin = login()
+        assert request(args.port, 'GET', public)[0] == 401
+        assert request(args.port, 'GET', public, extra_headers=bearer)[2] == b'paid attachment fixture'
+        assert request(args.port, 'GET', posted['url'], extra_headers=bearer)[0] == 402
+        print('PASS guest visibility respects site settings and keeps paid files restricted')
         # Download alone repairs the interrupted order from the durable receipt.
         status, _, body = request(args.port, 'GET', '/attachment?xid=recovery', extra_headers=bearer)
         assert status == 200 and body == b'paid attachment fixture', (status, body)

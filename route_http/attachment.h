@@ -411,10 +411,12 @@ void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost,
 		xsHttpReplyAuto(objResp, 403, HTTP_CT_JSON, "{\"error\":\"Hotlink not allowed\"}", 0);
 		goto done;
 	}
-	if ((accessType == 1 || accessType == 2 || accessType == 3)
-		&& (!objSession || xrtValueType(objSession) != XVALUE_OBJECT)) {
-		xsHttpReplyAuto(objResp, 401, HTTP_CT_JSON, "{\"error\":\"Login required\"}", 0);
-		goto done;
+	if (!objSession || xrtValueType(objSession) != XVALUE_OBJECT) {
+		xvalue* cfg = ValueGet(G_Option, "attachment");
+		if (accessType != 0 || (cfg && ValueHas(cfg, "allowGuestView") && !ValueBool(cfg, "allowGuestView"))) {
+			xsHttpReplyAuto(objResp, 401, HTTP_CT_JSON, "{\"error\":\"Login required\"}", 0);
+			goto done;
+		}
 	}
 	if (accessType == 2) {
 		int64 memberId = ValueInt(objSession, "id");
