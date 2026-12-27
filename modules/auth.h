@@ -133,19 +133,22 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_role_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE role SET name = ?, desc = ?, authList = ?, authLevel = ?, updateTime = ? WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_role_put, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "UPDATE role SET name = ?, desc = ?, authList = ?, authLevel = ?, updateTime = ? WHERE id = ? AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_role_put, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_role_put] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE role SET isDelete = 1 WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_role_del, NULL);
+#define ROLE_USERS "SELECT 1 FROM user WHERE role=?1 AND isDelete=0"
+	iRet = sqlite3_prepare_v3(G_DB, "UPDATE role SET isDelete=1 WHERE id=?1 AND isDelete=0 AND NOT EXISTS(" ROLE_USERS ")",
+		-1, SQL_PREPARE_DEFAULT, &stmt_role_del, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_role_del] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT COUNT(*) FROM user WHERE role = ? AND isDelete = 0;", -1, SQL_PREPARE_DEFAULT, &stmt_role_sum, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, ROLE_USERS, -1, SQL_PREPARE_DEFAULT, &stmt_role_users, NULL);
+#undef ROLE_USERS
 	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_role_sum] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
+		printf("!!! ERROR !!! Auth_Init [stmt_role_users] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
 	
@@ -584,7 +587,7 @@ void Auth_Unit()
 	sqlite3_finalize(stmt_role_add);
 	sqlite3_finalize(stmt_role_put);
 	sqlite3_finalize(stmt_role_del);
-	sqlite3_finalize(stmt_role_sum);
+	sqlite3_finalize(stmt_role_users);
 	sqlite3_finalize(stmt_user_get);
 	sqlite3_finalize(stmt_user_add);
 	sqlite3_finalize(stmt_user_put);

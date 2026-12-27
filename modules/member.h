@@ -96,18 +96,16 @@ void Member_Init()
 	
 	// memberGroup 表 - 修改前台用户组记录
 	sqlite3_prepare_v3(db,
-		"UPDATE memberGroup SET name = ?, desc = ?, authList = ?, authLevel = ?, updateTime = ? WHERE id = ?",
+		"UPDATE memberGroup SET name = ?, desc = ?, authList = ?, authLevel = ?, updateTime = ? WHERE id = ? AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mgroup_put, NULL);
 	
-	// memberGroup 表 - 删除前台用户组记录（软删除）
+	/* 预查用于拒绝有关联的删除请求，实际写入时再次校验。 */
+#define MEMBER_GROUP_USERS "SELECT 1 FROM member WHERE groupId=?1 AND isDelete=0"
 	sqlite3_prepare_v3(db,
-		"UPDATE memberGroup SET isDelete = 1, updateTime = ? WHERE id = ?",
+		"UPDATE memberGroup SET isDelete=1,updateTime=?2 WHERE id=?1 AND isDelete=0 AND NOT EXISTS(" MEMBER_GROUP_USERS ")",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mgroup_del, NULL);
-	
-	// memberGroup 表 - 统计关联的用户数量
-	sqlite3_prepare_v3(db,
-		"SELECT COUNT(*) FROM member WHERE groupId = ? AND isDelete = 0",
-		-1, SQL_PREPARE_DEFAULT, &stmt_mgroup_sum, NULL);
+	sqlite3_prepare_v3(db, MEMBER_GROUP_USERS, -1, SQL_PREPARE_DEFAULT, &stmt_mgroup_users, NULL);
+#undef MEMBER_GROUP_USERS
 	
 	// memberAuthGroup 表 - 根据 ID 获取前台权限分类记录
 	sqlite3_prepare_v3(db,
@@ -220,7 +218,7 @@ void Member_Unit()
 	if (stmt_mgroup_add) sqlite3_finalize(stmt_mgroup_add);
 	if (stmt_mgroup_put) sqlite3_finalize(stmt_mgroup_put);
 	if (stmt_mgroup_del) sqlite3_finalize(stmt_mgroup_del);
-	if (stmt_mgroup_sum) sqlite3_finalize(stmt_mgroup_sum);
+	if (stmt_mgroup_users) sqlite3_finalize(stmt_mgroup_users);
 	
 	// 释放 memberAuthGroup 表预编译语句
 	if (stmt_magroup_get) sqlite3_finalize(stmt_magroup_get);

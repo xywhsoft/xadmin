@@ -597,25 +597,15 @@ void Request_Auth_Role(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
 			
-			// 检查是否有关联的用户
-			int64 iCount = 0;
-			sqlite3_bind_int64(stmt_role_sum, 1, id);
-			while ( sqlite3_step(stmt_role_sum) == SQLITE_ROW ) {
-				iCount = sqlite3_column_int64(stmt_role_sum, 0);
-			}
-			sqlite3_reset(stmt_role_sum);
-			if ( iCount > 0 ) {
-				// 有关联的用户，不能删除
+			int rc = DB_ProbeID(stmt_role_users, id);
+			if (rc == SQLITE_ROW) {
 				xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无法删除此角色，因为它关联了用户！\"}", 0);
-			} else {
-				// 没有关联的用户，可以删除
-				sqlite3_bind_int64(stmt_role_del, 1, id);
-				bool written = DB_Write(stmt_role_del, true);
-				if (ReplyIfWriteFailed(objResp, written)) return;
-				xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"角色删除成功！\"}", 0);
+				return;
 			}
-			
-			// 刷新角色缓存
+			bool written = rc == SQLITE_DONE && sqlite3_bind_int64(stmt_role_del, 1, id) == SQLITE_OK &&
+				DB_Write(stmt_role_del, true);
+			if (ReplyIfWriteFailed(objResp, written)) return;
+			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"角色删除成功！\"}", 0);
 			Auth_ReloadCache();
 			
 		} else if ( id == 1 ) {

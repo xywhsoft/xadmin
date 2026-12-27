@@ -189,6 +189,14 @@ static void DB_ResetStatement(sqlite3_stmt* stmt)
 	sqlite3_reset(stmt);
 	sqlite3_clear_bindings(stmt);
 }
+/* 只探测第一条关联记录。SQLITE_DONE 表示没有关联，查询失败不能放行。 */
+static int DB_ProbeID(sqlite3_stmt* stmt, int64 id)
+{
+	int rc = stmt ? sqlite3_bind_int64(stmt, 1, id) : SQLITE_MISUSE;
+	if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+	DB_ResetStatement(stmt);
+	return rc;
+}
 static bool DB_Write(sqlite3_stmt* stmt, bool require_row)
 {
 	int result = stmt ? sqlite3_step(stmt) : SQLITE_MISUSE;

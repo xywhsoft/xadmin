@@ -37,7 +37,7 @@ sqlite3_stmt* stmt_role_get = NULL;				// 根据 ID 获取角色记录
 sqlite3_stmt* stmt_role_add = NULL;				// 添加角色记录
 sqlite3_stmt* stmt_role_put = NULL;				// 修改角色记录
 sqlite3_stmt* stmt_role_del = NULL;				// 删除角色记录（软删除）
-sqlite3_stmt* stmt_role_sum = NULL;				// 统计关联的用户数量
+sqlite3_stmt* stmt_role_users = NULL;			// 是否关联后台用户
 
 // 预编译的 SQL 语句 - user
 sqlite3_stmt* stmt_user_get = NULL;				// 根据 ID 获取用户记录
@@ -73,7 +73,7 @@ sqlite3_stmt* stmt_mgroup_get = NULL;			// 根据 ID 获取前台用户组记录
 sqlite3_stmt* stmt_mgroup_add = NULL;			// 添加前台用户组记录
 sqlite3_stmt* stmt_mgroup_put = NULL;			// 修改前台用户组记录
 sqlite3_stmt* stmt_mgroup_del = NULL;			// 删除前台用户组记录（软删除）
-sqlite3_stmt* stmt_mgroup_sum = NULL;			// 统计关联的用户数量
+sqlite3_stmt* stmt_mgroup_users = NULL;			// 是否关联前台用户
 
 // 预编译的 SQL 语句 - memberAuthGroup
 sqlite3_stmt* stmt_magroup_get = NULL;			// 根据 ID 获取前台权限分类记录

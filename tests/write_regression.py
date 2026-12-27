@@ -153,6 +153,18 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
         # A 23-byte prefix used to select the existing row and discard the suffix.
         call('DELETE', path + f'?id={row_id:023d}%39invalid', success=False)
         assert snapshot(table) == before, table
+        if table in ('role', 'memberGroup'):
+            child, name, link = ('user', 'user', 'role') if table == 'role' else ('member', 'username', 'groupId')
+            linked = execute(f"INSERT INTO {child}({name},{link},isDelete) VALUES('linked_account',?,0)", (row_id,))
+            _, denied = call('DELETE', f'{path}?id={row_id}', success=False)
+            assert '关联' in denied['message'] and snapshot(table) == before
+            execute(f'ALTER TABLE {child} RENAME TO offline_accounts')
+            try:
+                call('DELETE', f'{path}?id={row_id}', success=False)
+                assert snapshot(table) == before, table
+            finally:
+                execute(f'ALTER TABLE offline_accounts RENAME TO {child}')
+            execute(f'UPDATE {child} SET isDelete=1 WHERE id=?', (linked,))
         for ignore in (False, True):
             with fail(table, ignore=ignore):
                 call('DELETE', path + '?id=' + str(row_id), success=False)
@@ -161,6 +173,11 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 assert access(session, table == 'member') == 200, 'failed deletion revoked a session'
         call('DELETE', path + '?id=' + str(row_id))
         assert query(f'SELECT isDelete FROM "{table}" WHERE id=?', (row_id,)) == [(1,)]
+        if table in ('role', 'memberGroup'):
+            deleted = snapshot(table)
+            call('PUT', path, dict(update, name='stale_edit'), success=False)
+            call('DELETE', f'{path}?id={row_id}', success=False)
+            assert snapshot(table) == deleted
         if table == 'member':
             reserved = {'username': fields['username'].upper(), 'password': password}
             _, duplicate = call('POST', path, reserved, success=False)

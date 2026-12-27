@@ -498,21 +498,16 @@ void Request_Member_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
-			sqlite3_bind_int64(stmt_mgroup_sum, 1, id);
-			int64 userCount = 0;
-			if ( sqlite3_step(stmt_mgroup_sum) == SQLITE_ROW ) userCount = sqlite3_column_int64(stmt_mgroup_sum, 0);
-			sqlite3_reset(stmt_mgroup_sum);
-			if ( userCount > 0 ) {
+			int rc = DB_ProbeID(stmt_mgroup_users, id);
+			if (rc == SQLITE_ROW) {
 				xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无法删除此用户组，因为它关联了用户！\"}", 0);
-			} else {
-				xtime now = XAdmin_UnixNowUs();
-				sqlite3_bind_int64(stmt_mgroup_del, 1, now);
-				sqlite3_bind_int64(stmt_mgroup_del, 2, id);
-				bool written = DB_Write(stmt_mgroup_del, true);
-				if (ReplyIfWriteFailed(objResp, written)) return;
-				xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"用户组删除成功！\"}", 0);
-				MemberAuth_ReloadCache();
+				return;
 			}
+			bool written = rc == SQLITE_DONE && stmt_mgroup_del && sqlite3_bind_int64(stmt_mgroup_del, 1, id) == SQLITE_OK &&
+				sqlite3_bind_int64(stmt_mgroup_del, 2, XAdmin_UnixNowUs()) == SQLITE_OK && DB_Write(stmt_mgroup_del, true);
+			if (ReplyIfWriteFailed(objResp, written)) return;
+			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"用户组删除成功！\"}", 0);
+			MemberAuth_ReloadCache();
 		} else if ( id == 1 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"不能删除默认用户组！\"}", 0); }
 		else { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的用户组ID\"}", 0); }
 	} else { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); }
