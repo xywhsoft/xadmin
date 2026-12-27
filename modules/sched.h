@@ -803,9 +803,11 @@ done:
 	return 0;
 }
 
-static bool Sched_StartTaskRunInternal(int64 id, bool due, str* outMessage)
+/* 调度线程在同一轮复用未交给 worker 的连接；手工触发不参与调度轮询。 */
+static bool Sched_StartTaskRunInternal(int64 id, sqlite3** idle, str* outMessage)
 {
-	sqlite3* db = Sched_OpenStandaloneDB();
+	bool due = idle != NULL;
+	sqlite3* db = due && *idle ? *idle : Sched_OpenStandaloneDB();
 	SchedTaskSnapshot task = {0};
 	SchedWorkerContext* ctx = NULL;
 	sqlite3_stmt* stmt = NULL;
@@ -894,10 +896,12 @@ static bool Sched_StartTaskRunInternal(int64 id, bool due, str* outMessage)
 	accepted = committed && (start || queue);
 done:
 	sqlite3_finalize(stmt);
-	if (db) {
-		if (!committed) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+	if (db && !committed && sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL) != SQLITE_OK) {
 		sqlite3_close(db);
+		db = NULL;
 	}
+	if (idle) *idle = db;
+	else if (db) sqlite3_close(db);
 	if (outMessage) *outMessage = xrtStrDup(message);
 	if (ctx) Sched_FreeWorkerContext(ctx);
 	Sched_FreeTaskSnapshot(&task);
@@ -906,40 +910,42 @@ done:
 
 bool Sched_RunNow(int64 id, str* outMessage)
 {
-	return Sched_StartTaskRunInternal(id, false, outMessage);
+	return Sched_StartTaskRunInternal(id, NULL, outMessage);
 }
 
 /* ---- 调度主循环 ---- */
 
-/* 分别查找已到期和排队的任务。两边命中同一任务时只取首行，
- * 完整配置由 Sched_StartTaskRunInternal 在写事务中读取并复核。 */
-static int64 Sched_FetchDueTaskId(sqlite3* db, sqlite3_stmt** query, int64 now, int64 cutoff, int64 skipped)
+/* 到期与排队索引按时间、ID 合并去重。先释放读游标，再逐条在写事务内复核。 */
+#define SCHED_BATCH 32
+static int Sched_FetchDueTaskIds(sqlite3* db, sqlite3_stmt** query, int64 now, int64 cutoff, int64 skipped, int64* ids)
 {
-	int64 id = 0;
+	int count = 0;
 	if (!*query && sqlite3_prepare_v3(db,
 		"SELECT id, nextRunAt FROM sched_task WHERE isDelete=0 AND enabled=1 AND nextRunAt>=? AND nextRunAt<=? "
-		"UNION ALL SELECT id, nextRunAt FROM sched_task WHERE isDelete=0 AND enabled=1 AND pendingRun=1 "
+		"UNION SELECT id, nextRunAt FROM sched_task WHERE isDelete=0 AND enabled=1 AND pendingRun=1 "
 		"AND runningCount=0 AND overlapPolicy='queue_one' AND scheduleType<>'once' "
-		"ORDER BY nextRunAt, id LIMIT 1 OFFSET ?", -1, 0, query, NULL) != SQLITE_OK)
+		"ORDER BY nextRunAt, id LIMIT ? OFFSET ?", -1, 0, query, NULL) != SQLITE_OK)
 		return 0;
 	sqlite3_stmt* stmt = *query;
 	sqlite3_bind_int64(stmt, 1, cutoff ? cutoff : 1);
 	sqlite3_bind_int64(stmt, 2, now);
-	sqlite3_bind_int64(stmt, 3, skipped);
-	if (sqlite3_step(stmt) == SQLITE_ROW) id = sqlite3_column_int64(stmt, 0);
+	sqlite3_bind_int(stmt, 3, SCHED_BATCH);
+	sqlite3_bind_int64(stmt, 4, skipped);
+	while (count < SCHED_BATCH && sqlite3_step(stmt) == SQLITE_ROW) ids[count++] = sqlite3_column_int64(stmt, 0);
 	sqlite3_reset(stmt);
-	return id;
+	return count;
 }
 
-static int64 Sched_QueryNextWakeTime(sqlite3* db)
+static int64 Sched_QueryNextWakeTime(sqlite3* db, int64 after)
 {
 	sqlite3_stmt* stmt = NULL;
 	int64 next = 0;
 
 	if (sqlite3_prepare_v3(db,
-		"SELECT MIN(nextRunAt) FROM sched_task WHERE isDelete = 0 AND enabled = 1 AND nextRunAt > 0",
+		"SELECT MIN(nextRunAt) FROM sched_task WHERE isDelete = 0 AND enabled = 1 AND nextRunAt > ?",
 		-1, 0, &stmt, NULL) != SQLITE_OK)
 		return 0;
+	sqlite3_bind_int64(stmt, 1, after);
 	if (sqlite3_step(stmt) == SQLITE_ROW) next = sqlite3_column_int64(stmt, 0);
 	sqlite3_finalize(stmt);
 	return next;
@@ -992,9 +998,10 @@ static bool Sched_ApplyMisfirePolicies(sqlite3* db, int64 cutoff)
 
 static int32 Sched_ThreadProc(ptr param)
 {
-	sqlite3* db = param;
+	sqlite3* db = param, *idle = NULL;
 	sqlite3_stmt* due = NULL;
-	int64 retryAt = 0, skipped = 0;
+	int64 retryAt = 0, skipped = 0, ids[SCHED_BATCH];
+	int pos = 0, count = 0;
 	int64 cutoff = ValueInt(G_SchedHandoff, DBPath);
 	while (true) {
 		int64 now, nextWake, waitMicro;
@@ -1010,11 +1017,26 @@ static int32 Sched_ThreadProc(ptr param)
 			else if (!retryAt) printf("[sched][error] overdue tasks deferred until recovery succeeds\n");
 			retryAt = now + 1000000;
 		}
-		/* 领取失败的行仍在队首。本轮先让后续到期任务运行，扫完后重试。 */
-		int64 id = Sched_FetchDueTaskId(db, &due, now, cutoff, skipped);
-		if (id > 0 && Sched_StartTaskRunInternal(id, true, NULL)) continue;
-		skipped = id > 0 ? skipped + 1 : 0;
-		nextWake = id > 0 ? now : Sched_QueryNextWakeTime(db);
+		if (pos == count) {
+			count = Sched_FetchDueTaskIds(db, &due, now, cutoff, skipped, ids);
+			pos = 0;
+		}
+		if (count) {
+			if (Sched_StartTaskRunInternal(ids[pos++], &idle, NULL)) continue;
+			/* 单行失败不挡住同批任务。连接不可用或累计失败满一批时让出调度线程。 */
+			++skipped;
+			if (idle && skipped % SCHED_BATCH) continue;
+			nextWake = now;
+		} else {
+			/* 故障重试退避不应推迟即将到期的任务。 */
+			nextWake = Sched_QueryNextWakeTime(db, skipped ? now : 0);
+			if (skipped) {
+				int64 retry = now + (skipped < 10 ? skipped * 100000 : 1000000);
+				if (!nextWake || retry < nextWake) nextWake = retry;
+			}
+			skipped = 0;
+		}
+		if (idle) { sqlite3_close(idle); idle = NULL; }
 		xrtMutexLock(G_SchedLock);
 		if (G_SchedStop) { xrtMutexUnlock(G_SchedLock); break; }
 		if (nextWake <= 0) {
@@ -1028,6 +1050,7 @@ static int32 Sched_ThreadProc(ptr param)
 		xrtMutexUnlock(G_SchedLock);
 	}
 	sqlite3_finalize(due);
+	if (idle) sqlite3_close(idle);
 	sqlite3_close(db);
 	return 0;
 }

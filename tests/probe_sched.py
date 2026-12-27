@@ -90,7 +90,9 @@ def check_reload(site, port, cookie):
             assert state() == [(1, 'running')], state()
         finally:
             hold.unlink(missing_ok=True)
-        wait_for(lambda: state() == [(0, 'success')])
+        wait_for(lambda: state() != [(1, 'running')])
+        assert state() == [(0, 'success')], db.execute(
+            "SELECT status,exitCode,message,stderrText FROM sched_run_log WHERE taskName='test-reload'").fetchall()
         print('PASS scheduler keeps a single running task across host reload')
 
 

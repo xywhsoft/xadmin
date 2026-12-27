@@ -327,9 +327,13 @@ def main():
             assert not sql('SELECT id FROM sched_run_log')
             sql('DROP TRIGGER reject_run')
 
-        sql("CREATE TRIGGER defer_first BEFORE INSERT ON sched_run_log WHEN new.taskName='deferred' "
+        sql("CREATE TRIGGER defer_first BEFORE INSERT ON sched_run_log WHEN new.taskName IN ('deferred','blocked') "
             "BEGIN SELECT RAISE(IGNORE); END")
         due = time.time_ns() // 1000 + 300000
+        # A full page of failed claims, each both queued and due, must not starve later work.
+        sql("""WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<40)
+               INSERT INTO sched_task(name,scheduleType,execType,overlapPolicy,pendingRun,intervalValue,intervalUnit,nextRunAt)
+               SELECT 'blocked','interval','shell','queue_one',1,60,'second',? FROM rows""", (due,))
         for name in ('deferred', 'behind'):
             admin('POST', save, dict(task, name=name, onceAt=due))
         for expected in ([('behind',)], [('behind',), ('deferred',)]):
@@ -340,6 +344,9 @@ def main():
             else:
                 raise AssertionError('blocked claim stalled due tasks or failed to retry')
             if len(expected) == 1:
+                assert sql("SELECT count(*) FROM sched_task WHERE name='blocked' AND pendingRun=1 "
+                           "AND runningCount=0 AND nextRunAt=?", (due,)) == [(40,)]
+                sql("DELETE FROM sched_task WHERE name='blocked'")
                 sql('DROP TRIGGER defer_first')
         sql("DELETE FROM sched_task WHERE name IN ('deferred','behind')")
         sql("DELETE FROM sched_run_log")
