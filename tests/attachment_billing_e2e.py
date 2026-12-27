@@ -109,6 +109,18 @@ def main():
     try:
         ready()
         admin = login()
+        stats = '/admin/attachment/stats'
+        assert call('GET', stats, cookie=admin)[0]['data'] == {
+            'total': {'count': 0, 'size': 0, 'sizeText': '0 B'}, 'byModel': [], 'byExt': []}
+        sql(main_db, "INSERT INTO attachment(xid,modelName,ext,size,isDelete) VALUES "
+                     "('a','one','txt',123,0),('b','','zip',901,0),('c','','txt',2000,1)")
+        summary = call('GET', stats, cookie=admin)[0]['data']
+        assert summary['total'] == {'count': 2, 'size': 1024, 'sizeText': '1.00 KB'}
+        assert {r['modelName']: r['size'] for r in summary['byModel']} == {'one': 123, '': 901}
+        assert [(r['ext'], r['size']) for r in summary['byExt']] == [('zip', 901), ('txt', 123)]
+        sql(main_db, "UPDATE attachment SET size=9223372036854775807 WHERE xid='b'")
+        assert not call('GET', stats, cookie=admin, status=500)[0]['result']
+        sql(main_db, "DELETE FROM attachment WHERE xid IN ('a','b','c')")
         buyer = call('POST', '/api/v1/register', {'username': 'attachment_buyer', 'password': PASSWORD}, status=201)[0]['data']['id']
         seller = call('POST', '/api/v1/register', {'username': 'attachment_seller', 'password': PASSWORD}, status=201)[0]['data']['id']
         tokens = call('POST', '/api/v1/login', {'identifier': 'attachment_buyer', 'password': PASSWORD})[0]['data']

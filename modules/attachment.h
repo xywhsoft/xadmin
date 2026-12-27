@@ -212,9 +212,7 @@ static sqlite3_stmt* stmt_attachment_check_order;
 static sqlite3_stmt* stmt_attachment_add_order;
 static sqlite3_stmt* stmt_attachment_update_sales;
 static sqlite3_stmt* stmt_attachment_user_usage;
-static sqlite3_stmt* stmt_attachment_stats_total;
-static sqlite3_stmt* stmt_attachment_stats_by_model;
-static sqlite3_stmt* stmt_attachment_stats_by_ext;
+static sqlite3_stmt* stmt_attachment_stats;
 
 static bool Attachment_Add(const char* xid, const char* filename, const char* ext, const char* mime,
 	int64 size, const char* path, const char* modelName, int64 recordId,
@@ -340,14 +338,9 @@ void Attachment_Init(void)
 		"SELECT COALESCE(SUM(size), 0) FROM attachment WHERE uploaderId = ? AND uploaderType = ? AND isDelete = 0",
 		-1, 0, &stmt_attachment_user_usage, NULL);
 	sqlite3_prepare_v3(G_DB,
-		"SELECT COUNT(*), COALESCE(SUM(size), 0) FROM attachment WHERE isDelete = 0",
-		-1, 0, &stmt_attachment_stats_total, NULL);
-	sqlite3_prepare_v3(G_DB,
-		"SELECT modelName, COUNT(*), COALESCE(SUM(size), 0) FROM attachment WHERE isDelete = 0 GROUP BY modelName",
-		-1, 0, &stmt_attachment_stats_by_model, NULL);
-	sqlite3_prepare_v3(G_DB,
-		"SELECT ext, COUNT(*), COALESCE(SUM(size), 0) FROM attachment WHERE isDelete = 0 GROUP BY ext ORDER BY SUM(size) DESC",
-		-1, 0, &stmt_attachment_stats_by_ext, NULL);
+		"SELECT modelName,COUNT(*),COALESCE(SUM(size),0),0 FROM attachment WHERE isDelete=0 GROUP BY modelName "
+		"UNION ALL SELECT *,1 FROM (SELECT ext,COUNT(*),COALESCE(SUM(size),0) FROM attachment "
+		"WHERE isDelete=0 GROUP BY ext ORDER BY SUM(size) DESC)", -1, 0, &stmt_attachment_stats, NULL);
 
 }
 
@@ -363,7 +356,5 @@ void Attachment_Unit(void)
 	if (stmt_attachment_add_order) sqlite3_finalize(stmt_attachment_add_order);
 	if (stmt_attachment_update_sales) sqlite3_finalize(stmt_attachment_update_sales);
 	if (stmt_attachment_user_usage) sqlite3_finalize(stmt_attachment_user_usage);
-	if (stmt_attachment_stats_total) sqlite3_finalize(stmt_attachment_stats_total);
-	if (stmt_attachment_stats_by_model) sqlite3_finalize(stmt_attachment_stats_by_model);
-	if (stmt_attachment_stats_by_ext) sqlite3_finalize(stmt_attachment_stats_by_ext);
+	sqlite3_finalize(stmt_attachment_stats);
 }

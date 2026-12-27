@@ -325,61 +325,57 @@ void Request_Attachment_Delete(XS_ServerObject objServer, XS_HostObject objHost,
 		"{\"result\":true,\"message\":\"附件已删除，但磁盘文件清理失败，请检查文件权限\"}", 0);
 }
 
-// 存储统计
+static void Attachment_ReplyData(XS_ResponseObject resp, xvalue* data)
+{
+	xvalue* result = ValueObject();
+	size_t size = 0;
+	char* json = data && result && ValueSetBool(result, "result", true) && ValueSetRef(result, "data", data) ?
+		xrtJsonStringify(result, false, &size) : NULL;
+	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
+	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"附件数据读取失败\"}", 0);
+	xrtFree(json);
+	xrtValueRelease(result);
+}
+
+/* 模型和扩展名分组来自同一条查询。总量只累加模型分组，避免再扫描附件表。 */
 void Request_Attachment_Stats(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* tbl = xrtValueObject();
-	xvalue* tblData = xrtValueObject();
-	xvalue* tblTotal = xrtValueObject();
-	xvalue* arrByModel = xrtValueArray();
-	xvalue* arrByExt = xrtValueArray();
-	size_t size = 0;
-	char* json;
-
 	(void)objServer; (void)objHost; (void)objSession; (void)objReq;
-	ValueSetBool(tbl, "result", true);
-	if (sqlite3_step(stmt_attachment_stats_total) == SQLITE_ROW) {
-		int64 total = sqlite3_column_int64(stmt_attachment_stats_total, 0);
-		int64 bytes = sqlite3_column_int64(stmt_attachment_stats_total, 1);
-		char sizeText[32];
-		ValueSetInt(tblTotal, "count", total);
-		ValueSetInt(tblTotal, "size", bytes);
-		if (bytes >= 1073741824) sprintf(sizeText, "%.2f GB", (double)bytes / 1073741824);
-		else if (bytes >= 1048576) sprintf(sizeText, "%.2f MB", (double)bytes / 1048576);
-		else if (bytes >= 1024) sprintf(sizeText, "%.2f KB", (double)bytes / 1024);
-		else sprintf(sizeText, "%lld B", (long long)bytes);
-		ValueSetText(tblTotal, "sizeText", sizeText);
+	sqlite3_stmt* stmt = stmt_attachment_stats;
+	xvalue *data = ValueObject(), *total = ValueObject(), *models = ValueArray(), *exts = ValueArray();
+	int64 count = 0, bytes = 0;
+	int rc = SQLITE_ERROR;
+	bool ok = stmt && data && total && models && exts;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		bool model = sqlite3_column_int(stmt, 3) == 0;
+		const char* key = (const char*)sqlite3_column_text(stmt, 0);
+		int64 n = sqlite3_column_int64(stmt, 1), size = sqlite3_column_int64(stmt, 2);
+		if (model) {
+			if (size < 0 || size > INT64_MAX - bytes) break;
+			count += n;
+			bytes += size;
+		}
+		xvalue* item = ValueObject();
+		ok = item && ValueSetText(item, model ? "modelName" : "ext", key) &&
+			(!model || ValueSetText(item, "title", key && *key ? key : "全局附件")) &&
+			ValueSetInt(item, "count", n) && ValueSetInt(item, "size", size) &&
+			ValueArrayRef(model ? models : exts, item);
+		xrtValueRelease(item);
 	}
-	sqlite3_reset(stmt_attachment_stats_total);
-	ValueSetOwn(tblData, "total", tblTotal);
-
-	while (sqlite3_step(stmt_attachment_stats_by_model) == SQLITE_ROW) {
-		xvalue* item = xrtValueObject();
-		const char* model = (const char*)sqlite3_column_text(stmt_attachment_stats_by_model, 0);
-		ValueSetText(item, "modelName", model ? model : "");
-		ValueSetText(item, "title", (model && model[0]) ? model : "全局附件");
-		ValueSetInt(item, "count", sqlite3_column_int64(stmt_attachment_stats_by_model, 1));
-		ValueSetInt(item, "size", sqlite3_column_int64(stmt_attachment_stats_by_model, 2));
-		xrtValueArrayAppendNew(arrByModel, item);
-	}
-	sqlite3_reset(stmt_attachment_stats_by_model);
-	ValueSetOwn(tblData, "byModel", arrByModel);
-
-	while (sqlite3_step(stmt_attachment_stats_by_ext) == SQLITE_ROW) {
-		xvalue* item = xrtValueObject();
-		ValueSetText(item, "ext", (const char*)sqlite3_column_text(stmt_attachment_stats_by_ext, 0));
-		ValueSetInt(item, "count", sqlite3_column_int64(stmt_attachment_stats_by_ext, 1));
-		ValueSetInt(item, "size", sqlite3_column_int64(stmt_attachment_stats_by_ext, 2));
-		xrtValueArrayAppendNew(arrByExt, item);
-	}
-	sqlite3_reset(stmt_attachment_stats_by_ext);
-	ValueSetOwn(tblData, "byExt", arrByExt);
-
-	ValueSetOwn(tbl, "data", tblData);
-	json = xrtJsonStringify(tbl, false, &size);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, 0);
-	xrtFree(json);
-	xrtValueRelease(tbl);
+	sqlite3_reset(stmt);
+	char sizeText[32];
+	if (bytes >= 1073741824) sprintf(sizeText, "%.2f GB", (double)bytes / 1073741824);
+	else if (bytes >= 1048576) sprintf(sizeText, "%.2f MB", (double)bytes / 1048576);
+	else if (bytes >= 1024) sprintf(sizeText, "%.2f KB", (double)bytes / 1024);
+	else sprintf(sizeText, "%lld B", (long long)bytes);
+	ok = ok && rc == SQLITE_DONE && ValueSetInt(total, "count", count) && ValueSetInt(total, "size", bytes) &&
+		ValueSetText(total, "sizeText", sizeText) && ValueSetRef(data, "total", total) &&
+		ValueSetRef(data, "byModel", models) && ValueSetRef(data, "byExt", exts);
+	xrtValueRelease(total);
+	xrtValueRelease(models);
+	xrtValueRelease(exts);
+	Attachment_ReplyData(objResp, ok ? data : NULL);
+	xrtValueRelease(data);
 }
 
 // 附件访问入口 /attachment?xid=...
