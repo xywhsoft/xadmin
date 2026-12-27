@@ -87,11 +87,10 @@ static XAIdentityDeliveryResult XA_Deliver(XADeliveryJob* job)
     }
 #if XADMIN_WITH_SMTP
     xnetresolver* resolver=NULL;xtlscontext* tls=NULL;xtlsverifier* verifier=NULL;xsmtpclient* client=NULL;
-    xx509store* store=NULL;char* composed=NULL;size_t size=0;bool sent=false,submitted=false;
+    char* composed=NULL;size_t size=0;bool sent=false,submitted=false;
     xnetresolverconfig resolver_config;xrtNetResolverConfigInit(&resolver_config);resolver=xrtNetResolverCreate(&resolver_config);
     xtlscontextconfig tls_config;xrtTlsContextConfigInit(&tls_config);tls=xrtTlsContextCreate(&tls_config);
-    xtlsverifierconfig verify_config;xrtTlsVerifierConfigInit(&verify_config);store=xrtX509StoreSystem();
-    if(store){verify_config.Store=store;verifier=xrtTlsVerifierCreate(&verify_config);}xrtX509StoreFree(store);
+    verifier=XA_TlsVerifier(NULL);
     if(resolver&&tls&&verifier){
         xsmtpclientconfig config;xrtSmtpClientConfigInit(&config);config.Net.Engine=m->borrowed_engine;
         config.Net.Resolver=resolver;config.Net.Host=job->smtp_host;config.Net.Port=(uint16)job->smtp_port;

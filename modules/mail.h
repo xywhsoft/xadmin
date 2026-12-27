@@ -91,7 +91,6 @@ typedef struct MailRuntime {
 	xtlscontext* tls;
 	xtlsverifier* verifier;
 	xsmtpclientconfig client;
-	bool valid;
 	char error[192];
 } MailRuntime;
 
@@ -155,15 +154,23 @@ static bool Mail_RuntimeInit(const xvalue* cfg, MailRuntime* rt)
 		}
 	}
 	xrtSmtpClientConfigInit(&rt->client);
-	xrtMailNetConfigInit(&rt->client.Net);
-	{
+	if (security != XMAIL_SECURITY_PLAIN) {
 		xtlscontextconfig tlsCfg;
-		xtlsverifierconfig verifierCfg;
 		xrtTlsContextConfigInit(&tlsCfg);
 		rt->tls = xrtTlsContextCreate(&tlsCfg);
-		xrtTlsVerifierConfigInit(&verifierCfg);
-		verifierCfg.Verify = Mail_AcceptAllVerify;
-		rt->verifier = xrtTlsVerifierCreate(&verifierCfg);
+		if (Mail_GetBool(cfg, "smtp_verify_peer", false)) {
+			rt->verifier = XA_TlsVerifier(NULL);
+		} else {
+			xtlsverifierconfig verifierCfg;
+			xrtTlsVerifierConfigInit(&verifierCfg);
+			verifierCfg.Verify = Mail_AcceptAllVerify;
+			rt->verifier = xrtTlsVerifierCreate(&verifierCfg);
+		}
+		if (!rt->tls || !rt->verifier) {
+			snprintf(rt->error, sizeof(rt->error), "SMTP TLS 初始化失败");
+			Mail_RuntimeUnit(rt);
+			return false;
+		}
 	}
 	rt->client.Net.Engine = rt->engine;
 	rt->client.Net.Resolver = rt->resolver;
@@ -172,7 +179,6 @@ static bool Mail_RuntimeInit(const xvalue* cfg, MailRuntime* rt)
 	rt->client.Net.Host = host;
 	rt->client.Net.Port = port;
 	rt->client.Net.Security = security;
-	rt->valid = true;
 	return true;
 }
 
@@ -209,8 +215,9 @@ static bool Mail_SendOne(const xvalue* cfg, const xsmtpclientconfig* config, con
 	}
 	client = xrtSmtpClientOpen(config, XAdmin_DeadlineRemainingMs(deadline), NULL);
 	if (!client) {
-		/* auto 模式回落：STARTTLS 失败时按明文重试一次 */
+		/* 旧版 auto 仅在未启用严格验证时允许回落明文。 */
 		if (config->Net.Security == XMAIL_SECURITY_STARTTLS &&
+			!Mail_GetBool(cfg, "smtp_verify_peer", false) &&
 			strcmp(Mail_GetText(cfg, "smtp_secure", "ssl"), "auto") == 0) {
 			xsmtpclientconfig plain = *config;
 			plain.Net.Security = XMAIL_SECURITY_PLAIN;

@@ -3,6 +3,7 @@
 import json
 import socketserver
 import sqlite3
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -20,7 +21,7 @@ def enable_mail(target):
     config.write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
 
 
-def check_smtp(port, cookie):
+def check_smtp(port, cookie, tls_dir):
     # Real xsmtp client. Only accept mail on this disposable loopback socket.
     class Capture(socketserver.StreamRequestHandler):
         timeout = 5
@@ -55,6 +56,25 @@ def check_smtp(port, cookie):
             receiver.result()
             assert result['result'] and commands[1:4] == [
                 b'MAIL FROM:<sender@example.invalid>', f'RCPT TO:<{address}>'.encode(), b'DATA'], (result, commands)
+        if tls_dir:
+            import ssl
+            from sms_unit import native_fixture
+            issuer = native_fixture(tls_dir)
+            issuer.shutdown()
+            issuer.server_close()
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(tls_dir / 'leaf.pem', tls_dir / 'leaf.key')
+            smtp.socket = ctx.wrap_socket(smtp.socket, server_side=True)
+            for strict in (False, True):
+                commands = []
+                cfg.update(smtp_secure='ssl', smtp_verify_peer=strict)
+                assert post('/admin/form', {'source': 'option', 'file': 'global.json', 'data': cfg})['result']
+                receiver = pool.submit(smtp.handle_request)
+                result = post('/admin/option/tool/test-smtp', {'to': 'local@example.invalid'})
+                receiver.result()
+                assert result['result'] == (not strict) and (not commands if strict else b'DATA' in commands)
+            print('PASS strict SMTP rejects the untrusted fixture before any mail command')
     print('PASS loopback SMTP envelope sender and complete recipient in query and request body')
 
 
@@ -186,7 +206,7 @@ def check_worker():
         print('PASS automatic mail startup, live config reload, nonblocking delivery, retry, log rollback and counters')
 
 
-def main():
+def main(tls=False):
     port = spare_port()
     target = smoke.fixture(port)
     # Only exercise local queue operations. Never start the SMTP worker in this site.
@@ -437,9 +457,9 @@ def main():
                 assert counts() == before
                 sql('DROP TRIGGER skip')
         print('PASS notification lifecycle, ordered unique recipients, isolated mail queue, send and batch update rollback')
-        check_smtp(port, ck)
+        check_smtp(port, ck, target / 'temp' if tls else None)
 
 
 if __name__ == '__main__':
-    main()
+    main(tls='--tls' in sys.argv)
     check_worker()

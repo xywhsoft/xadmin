@@ -129,10 +129,8 @@ static int XAdmin_HttpStream(XAdminPluginHandle handle,XS_RequestObject req,
     xnetresolverconfig rc; xrtNetResolverConfigInit(&rc); resolver=xrtNetResolverCreate(&rc);
     if(!resolver)goto done;
     if(secure){
-        xtlsverifierconfig vc; xrtTlsVerifierConfigInit(&vc);
-        xx509store* store=config.ca_pem?xrtX509StoreCreate():xrtX509StoreSystem();
-        if(store && config.ca_pem && !xrtX509StoreAddPem(store,config.ca_pem,strlen(config.ca_pem),NULL)){xrtX509StoreFree(store);store=NULL;}
-        if(store){vc.Store=store;verifier=xrtTlsVerifierCreate(&vc);xrtX509StoreFree(store);} if(!verifier)goto done;
+        verifier=XA_TlsVerifier(config.ca_pem);
+        if(!verifier)goto done;
         xtlsclientconfig tc; xtlsdialconfig dc; xrtTlsClientConfigInit(&tc);xrtTlsDialConfigInit(&dc);
         tc.Verifier=verifier;tc.VerifyName=xrtStrView(url.host); xnetaddr address;
         if(!xrtNetAddrParse(&address,url.host,(uint16)url.port))tc.ServerName=tc.VerifyName;

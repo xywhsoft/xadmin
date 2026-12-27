@@ -85,6 +85,21 @@ static void XA_HttpsFutureDone(xfuture* future)
     if (xrtFutureState(future) == XFUTURE_PENDING) xrtFutureCancel(future);
     xrtFutureDestroy(future);
 }
+/* XRT snapshots the store. A supplied CA replaces system trust for this connection. */
+static xtlsverifier* XA_TlsVerifier(const char* ca_pem)
+{
+    xx509store* store = ca_pem ? xrtX509StoreCreate() : xrtX509StoreSystem();
+    if (!store) return NULL;
+    xtlsverifier* verifier = NULL;
+    if (!ca_pem || xrtX509StoreAddPem(store, ca_pem, strlen(ca_pem), NULL)) {
+        xtlsverifierconfig config;
+        xrtTlsVerifierConfigInit(&config);
+        config.Store = store;
+        verifier = xrtTlsVerifierCreate(&config);
+    }
+    xrtX509StoreFree(store);
+    return verifier;
+}
 static bool XA_HttpsHttp(void* engine, const char* ca_pem, const XAHttpRequest* req, unsigned timeout_ms, size_t max_body, int* status, char** response)
 {
     XAHttpUrl url; xbuffer wire, incoming;
@@ -110,9 +125,7 @@ static bool XA_HttpsHttp(void* engine, const char* ca_pem, const XAHttpRequest* 
         fields, req->header_count + 5, wire.Data, wire.Size, &headsize) ||
         !xrtBufferAppend(&wire, (xbytesview){(cbytes)req->body, strlen(req->body)})) goto done;
     xnetresolverconfig rc; xrtNetResolverConfigInit(&rc); resolver = xrtNetResolverCreate(&rc);
-    xtlsverifierconfig vc; xrtTlsVerifierConfigInit(&vc); xx509store* store = ca_pem?xrtX509StoreCreate():xrtX509StoreSystem();
-    if(store && ca_pem && !xrtX509StoreAddPem(store,ca_pem,strlen(ca_pem),NULL)){xrtX509StoreFree(store);store=NULL;}
-    if (store) { vc.Store = store; verifier = xrtTlsVerifierCreate(&vc); xrtX509StoreFree(store); }
+    verifier = XA_TlsVerifier(ca_pem);
     if (!resolver || !verifier) goto done;
     xtlsclientconfig tls; xtlsdialconfig dial;
     xrtTlsClientConfigInit(&tls); xrtTlsDialConfigInit(&dial);
