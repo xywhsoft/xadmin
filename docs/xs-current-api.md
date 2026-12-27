@@ -6,6 +6,8 @@ Windows x64 运行时基于 XServer 1.0.0 `108d11c` 和该提交锁定的 XRT 2.
 
 安装向导、业务初始化、会话清理和宿主重载都使用只读的 `const XS_HostInfo*`。只有所属脚本的回调可以为该宿主调用 `xsTimerAfter`。正常启动时，xs 在 `ServiceInit` 期间登记定时器，待服务发布后投递。首次安装时，向导在当前请求回调中登记。会话清理每五分钟执行一次，由回调自行续订。
 
+热重载时，`ServiceSwap` 和 `xsSwapTake` 按数据库目录交接调度器首次启动时间。旧宿主负责写回已领取任务的结果。新宿主沿用原来的逾期判断时间，只在进程重启或切换数据库目录时恢复中断任务。首次从缺少交接接口的版本升级时，请先等在途任务结束再重载。此机制仅适用于同一 XS 进程内的宿主交接。
+
 同步 HTTP 响应失败时，请求入口返回 `XS_HTTP_ERROR`，由 xs 关闭连接并停止处理后续流水线请求。异步路由仍以 `XS_TAKEOVER` 交接连接，使用各自的发送截止时间并负责关闭。
 
 插件编译从站点根目录加载 `plugin_sdk` 和 `include`，XS 可执行文件可以单独放置。插件的 `XAdminHostContext.exe_path` 和 C 计划任务都用 `xrtPathExecutable()` 定位当前 XS，`app_path` 仍指向站点根目录。C 任务通过 `dev_inc` 读取站点 SDK，每次运行用独立的日志 ID 命名临时文件，旧版遗留的 `data/sched/cache/value_util.h` 可以保留。

@@ -228,6 +228,17 @@ static bool XAdmin_CheckDataLayout(void)
 	return true;
 }
 
+bool ServiceSwap(XS_HostInfo* host, xvalue** shared)
+{
+	(void)host;
+	if (!G_RequestLock) return false;
+	/* 安装向导可能仍在请求线程中启动调度器。 */
+	xrtMutexLock(G_RequestLock);
+	*shared = G_SchedHandoff ? xrtValueRetain(G_SchedHandoff) : NULL;
+	xrtMutexUnlock(G_RequestLock);
+	return *shared != NULL;
+}
+
 void ServiceInit(XS_HostInfo* host)
 {
 	char* path;
@@ -241,6 +252,9 @@ void ServiceInit(XS_HostInfo* host)
 	DBPath = AppDataPath("db");
 	OptionPath = AppDataPath("options");
 	if (!DBPath || !OptionPath) return;
+	xvalue* shared = xsSwapTake(host);
+	if (shared && ValueInt(shared, DBPath) > 0) G_SchedHandoff = shared;
+	else xrtValueRelease(shared);
 	path = xrtPathJoin(AppPath, "page"); G_PageRoot = xrtRootOpen(path); xrtFree(path);
 	G_ErrorPageRoot = xrtRootOpen(host->Path);
 	path = xrtPathJoin(AppPath, "template"); G_TemplateRoot = xrtRootOpen(path); xrtFree(path);
@@ -268,6 +282,7 @@ void ServiceUnit(XS_HostInfo* host)
 	if (G_StartupPhase >= XA_START_PLUGINS) Mail_Unit();
 #endif
 	if (G_StartupPhase >= XA_START_STANDALONE) Sched_Unit();
+	xrtValueRelease(G_SchedHandoff);
 	if (G_StartupPhase >= XA_START_PLUGINS) PluginHost_Unit();
 	if (G_StartupPhase >= XA_START_FORM) { Form_Unit(); Option_Unit(); }
 	if (G_StartupPhase >= XA_START_LOGS) Logs_Unit();

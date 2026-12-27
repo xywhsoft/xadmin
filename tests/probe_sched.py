@@ -36,6 +36,42 @@ def check_recovery(site, port):
         print('PASS scheduler schema and interrupted run recovery roll back together')
 
 
+def check_reload(site, port, cookie):
+    def wait_for(predicate):
+        deadline = time.monotonic() + 20
+        while not predicate():
+            assert time.monotonic() < deadline, 'timed out waiting for scheduler or host reload'
+            time.sleep(.05)
+
+    # Hold an actual worker until the replacement host serves requests.
+    hold = site / 'hold'
+    code = """int TaskProc(TaskInfo* info) {
+        xrtFileWriteAtomic("started", (xbytesview){(cbytes)"1",1});
+        for (int i=0; i<800 && xrtFileExists("hold"); i++) xrtSleep(50);
+        return 0;
+    }"""
+    task = dict(name='test-reload', enabled=True, execType='c', codeText=code, timeoutSec=50,
+                workDir=str(site), scheduleType='once', misfirePolicy='run_once', onceAt=time.time_ns()//1000+400000)
+    with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+        def state():
+            return db.execute("SELECT runningCount, status FROM sched_task t JOIN sched_run_log l "
+                              "ON t.id=l.taskId WHERE t.name='test-reload'").fetchall()
+
+        hold.touch()
+        try:
+            body = smoke.request(port, 'POST', '/admin/sched/task/save', task, cookie)[2]
+            assert json.loads(body)['result'], body
+            wait_for((site / 'started').exists)
+            body = smoke.request(port, 'POST', '/admin/tool/reload/host', {}, cookie)[2]
+            assert json.loads(body)['result'], body
+            wait_for(lambda: smoke.request(port, 'GET', '/admin', cookie=cookie)[0] in (302, 404))
+            assert state() == [(1, 'running')], state()
+        finally:
+            hold.unlink(missing_ok=True)
+        wait_for(lambda: state() == [(0, 'success')])
+        print('PASS scheduler keeps a single running task across host reload')
+
+
 def main():
     PORT = spare_port()
     target = smoke.fixture(PORT)
@@ -218,6 +254,7 @@ def main():
         s, _, b = r(PORT, 'GET', '/admin/sched/logs?page=1&limit=10', cookie=ck)
         assert json.loads(b)['count'] == 0, b
 
+        check_reload(target, PORT, ck)
         print('SCHED PROBE PASS')
 
 if __name__ == '__main__':

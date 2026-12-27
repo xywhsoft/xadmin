@@ -50,6 +50,8 @@ typedef struct SchedTaskSnapshot {
 } SchedTaskSnapshot;
 
 static xthread* G_SchedThread;
+/* 同一数据库的各代宿主共享首次启动时间，发布后只读。 */
+static xvalue* G_SchedHandoff;
 static xmutex* G_SchedLock;
 static xcond* G_SchedCond;
 static volatile bool G_SchedStop;
@@ -1014,7 +1016,7 @@ static int32 Sched_ThreadProc(ptr param)
 	sqlite3* db = param;
 	sqlite3_stmt* due = NULL;
 	int64 retryAt = 0, skipped = 0;
-	int64 cutoff = XAdmin_UnixNowUs();
+	int64 cutoff = ValueInt(G_SchedHandoff, DBPath);
 	while (true) {
 		int64 now, nextWake, waitMicro;
 
@@ -1484,6 +1486,8 @@ static bool Sched_EnsureStorage(void)
 		sqlite3_exec(G_DB, "ALTER TABLE sched_task ADD COLUMN systemKey TEXT DEFAULT NULL", NULL, NULL, NULL) != SQLITE_OK) return false;
 	if (sqlite3_exec(G_DB, "CREATE UNIQUE INDEX IF NOT EXISTS idx_sched_task_system ON sched_task(systemKey) WHERE systemKey IS NOT NULL",
 		NULL, NULL, NULL) != SQLITE_OK) return false;
+	/* 热重载时旧宿主仍在执行任务，完成状态由其工作线程写回。 */
+	if (G_SchedHandoff) return true;
 
 	/* 正常关机后只读检查。发生中断时再检查一次，避免触发器跳过更新却提交部分恢复。 */
 #define SCHED_UNFINISHED "isRunning<>0 OR runningCount<>0 OR pendingRun<>0"
@@ -1522,6 +1526,15 @@ static bool Sched_Start(void)
 {
 	sqlite3* db = Sched_OpenStandaloneDB();
 	if (!db) return false;
+	if (!G_SchedHandoff) {
+		xvalue* start = ValueObject();
+		if (!start || !ValueSetInt(start, DBPath, XAdmin_UnixNowUs())) {
+			xrtValueRelease(start);
+			sqlite3_close(db);
+			return false;
+		}
+		G_SchedHandoff = start;
+	}
 	G_SchedThread = xrtThreadCreate(Sched_ThreadProc, db, 0);
 	if (!G_SchedThread) sqlite3_close(db);
 	return G_SchedThread != NULL;
