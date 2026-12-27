@@ -887,7 +887,7 @@ static bool Content_SyncModelCapabilities(int modelId, xvalue* spec, int64 now)
 	return true;
 }
 
-static xvalue* Content_RowToModel(sqlite3_stmt* stmt)
+static xvalue* Content_RowToModel(sqlite3_stmt* stmt, bool overview)
 {
 	xvalue* row = ValueObject();
 	ValueSetInt(row, "id", sqlite3_column_int(stmt, 0));
@@ -903,7 +903,7 @@ static xvalue* Content_RowToModel(sqlite3_stmt* stmt)
 	ValueSetInt(row, "currentRevision", sqlite3_column_int(stmt, 10));
 	ValueSetInt(row, "appliedRevision", sqlite3_column_int(stmt, 11));
 	ValueSetText(row, "generatedPluginXid", (const char*)sqlite3_column_text(stmt, 12));
-	ValueSetText(row, "specJson", (const char*)sqlite3_column_text(stmt, 13));
+	ValueSetText(row, overview ? "pagesJson" : "specJson", (const char*)sqlite3_column_text(stmt, 13));
 	ValueSetText(row, "specHash", (const char*)sqlite3_column_text(stmt, 14));
 	{
 		xtime t = sqlite3_column_int64(stmt, 15);
@@ -931,10 +931,11 @@ static bool Content_FindModelIdAndRevision(const char* xid, int* pModelId, int* 
 	return found;
 }
 
-#define CONTENT_MODEL_SELECT "SELECT id,xid,name,namespace,title,description,icon,table_name,status,field_count," \
-	"current_revision,applied_revision,generated_plugin_xid,spec_json,spec_hash,create_time,update_time FROM content_model "
+#define CONTENT_MODEL_SELECT(spec) "SELECT id,xid,name,namespace,title,description,icon,table_name,status,field_count," \
+	"current_revision,applied_revision,generated_plugin_xid," spec ",spec_hash,create_time,update_time FROM content_model "
+#define CONTENT_MODEL_LIST(spec) CONTENT_MODEL_SELECT(spec) "WHERE status <> 'deleted' ORDER BY update_time DESC,id DESC LIMIT ? OFFSET ?"
 
-static xvalue* Content_ListModels(int64 page, int64 limit)
+static xvalue* Content_ListModels(int64 page, int64 limit, bool overview)
 {
 	sqlite3_stmt* count = NULL;
 	xvalue* data = ValueObject();
@@ -947,11 +948,12 @@ static xvalue* Content_ListModels(int64 page, int64 limit)
 	int64 total = ok ? sqlite3_column_int64(count, 0) : 0;
 	if (total && page - 1 <= (total - 1) / limit) {
 		sqlite3_stmt* stmt = NULL;
-		ok = sqlite3_prepare_v2(G_DB, CONTENT_MODEL_SELECT "WHERE status <> 'deleted' ORDER BY update_time DESC,id DESC LIMIT ? OFFSET ?",
-			-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, limit) == SQLITE_OK &&
+		const char* sql = overview ? CONTENT_MODEL_LIST("CASE WHEN json_valid(spec_json) THEN coalesce(spec_json->'$.pages','{}') ELSE '' END")
+			: CONTENT_MODEL_LIST("spec_json");
+		ok = sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, limit) == SQLITE_OK &&
 			sqlite3_bind_int64(stmt, 2, (page - 1) * limit) == SQLITE_OK;
 		int rc = SQLITE_ERROR;
-		while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) ok = ValueArrayOwn(rows, Content_RowToModel(stmt));
+		while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) ok = ValueArrayOwn(rows, Content_RowToModel(stmt, overview));
 		sqlite3_finalize(stmt);
 		ok = ok && rc == SQLITE_DONE;
 	}
@@ -967,10 +969,10 @@ static xvalue* Content_GetModelByXid(const char* xid)
 	sqlite3_stmt* stmt = NULL;
 	xvalue* model = NULL;
 	if (!Content_IsValidXid(xid)) return NULL;
-	if (sqlite3_prepare_v2(G_DB, CONTENT_MODEL_SELECT "WHERE xid = ? AND status <> 'deleted' LIMIT 1", -1, &stmt, NULL) != SQLITE_OK)
+	if (sqlite3_prepare_v2(G_DB, CONTENT_MODEL_SELECT("spec_json") "WHERE xid = ? AND status <> 'deleted' LIMIT 1", -1, &stmt, NULL) != SQLITE_OK)
 		return NULL;
 	Content_BindText(stmt, 1, xid);
-	if (sqlite3_step(stmt) == SQLITE_ROW) model = Content_RowToModel(stmt);
+	if (sqlite3_step(stmt) == SQLITE_ROW) model = Content_RowToModel(stmt, false);
 	sqlite3_finalize(stmt);
 	return model;
 }

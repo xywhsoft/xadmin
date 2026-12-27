@@ -130,15 +130,16 @@
 			box.replaceChildren();
 			var models = new Map(allRows.map(row => [row.xid,row]));
 			for (const row of allRows) {
-				let spec;
-				try { spec = JSON.parse(row.specJson); } catch { continue; }
-				if (spec.pages?.public === false) continue;
+				let pages;
+				try { pages = row.pagesJson === undefined ? JSON.parse(row.specJson).pages : JSON.parse(row.pagesJson); }
+				catch { continue; }
+				if (pages?.public === false) continue;
 				const card = document.createElement('div'), title = document.createElement('strong');
 				card.style.cssText = 'padding:16px;margin-top:10px;border:1px solid #d6e0e6;border-radius:8px;line-height:2;overflow-wrap:anywhere';
 				title.textContent = row.title + ' · ' + row.xid;
 				const info = document.createElement('p'), deps = document.createElement('p');
-				info.textContent = (spec.pages?.theme || 'default') + ' · 修订 ' + row.currentRevision + ' · 已应用 ' + row.appliedRevision;
-				const ids = spec.pages?.siteModels || [];
+				info.textContent = (pages?.theme || 'default') + ' · 修订 ' + row.currentRevision + ' · 已应用 ' + row.appliedRevision;
+				const ids = pages?.siteModels || [];
 				deps.textContent = ids.length ? ids.map(id => {
 					const target = models.get(id);
 					return id + (!target ? '（缺失）' : !target.appliedRevision ? '（未应用）' :
@@ -166,7 +167,7 @@
 			try {
 				const rows = [];
 				for (let page = 1; ; page++) {
-					const result = await (await fetch('/admin/content/types?limit=100&page=' + page)).json();
+					const result = await (await fetch('/admin/content/types?overview=1&limit=100&page=' + page)).json();
 					if (!result.result) throw Error(result.message || '加载模型失败');
 					rows.push(...result.data.items);
 					if (page * 100 >= result.data.count || !result.data.items.length) break;

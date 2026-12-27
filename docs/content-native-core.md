@@ -4,6 +4,8 @@
 
 ## 模型修订和发布
 
+模型管理页通过 `GET /admin/content/types?overview=1` 分页读取模型概览。每项的 `pagesJson` 只包含页面配置，缺少配置时为 `{}`，模型定义损坏时为空字符串。省略 `overview` 时仍返回完整的 `specJson`。编辑单个模型时可直接读取 `GET /admin/content/type?xid=site.blog`。
+
 编辑器预检和保存使用同一份表单快照。预检会读取已有插件私库，包括已恢复到磁盘但尚未启用的私库，将列标记为新增、保留或类型冲突。遇到类型冲突时，先确定新的存储键或单独迁移数据。预检不会写入业务表。
 
 删除模型也必须传入当前 expectedRevision。保存、生成候选插件、启用或重载是三个独立操作。如果另一个窗口抢先保存，请重新加载模型再对照修改。保存接口仍兼容裸模型 JSON，新客户端应向 `/admin/content/save` 提交 `{"spec":{...},"expectedRevision":3}`，新建时修订号填 0。生成请求使用保存返回的修订号，例如 `{"xid":"site.blog","expectedRevision":4}`。

@@ -46,7 +46,8 @@ void Request_Content_Types(XS_ServerObject objServer, XS_HostObject objHost, XS_
 {
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
-	xvalue* data = Content_ListModels(XA_QueryInteger(objReq, "page"), XA_QueryInteger(objReq, "limit"));
+	xvalue* data = Content_ListModels(XA_QueryInteger(objReq, "page"), XA_QueryInteger(objReq, "limit"),
+		XA_QueryInteger(objReq, "overview") == 1);
 	Content_SendData(objResp, data != NULL, data ? NULL : "读取模型列表失败", data);
 }
 

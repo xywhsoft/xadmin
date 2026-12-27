@@ -92,6 +92,16 @@ def main():
         assert call('content/save', dict(spec=spec, expectedRevision=0))['revision'] == 1
         listing = call('content/types?limit=1')
         assert listing['count'] == 1 and listing['items'] == [call('content/type?xid=' + xid)]
+
+        def check_overview(full):
+            summary = call('content/types?overview=1&limit=100')
+            assert summary['count'] == 1
+            item, = summary['items']
+            full = full.copy()
+            assert json.loads(item.pop('pagesJson')) == json.loads(full.pop('specJson')).get('pages', {})
+            assert item == full
+
+        check_overview(listing['items'][0])
         for page in (2, 21474838, 4294967297, 9223372036854775807):
             assert call(f'content/types?limit=100&page={page}') == {'count': 1, 'items': []}
         call('content/save', dict(spec=spec, expectedRevision=0), False)
@@ -108,6 +118,7 @@ def main():
         assert call('content/generate', dict(xid=xid, expectedRevision=2))['revision'] == 2
         switches = dict(spec, pages=dict(admin=False, public=False, detail=False, defaultSort='create_desc'))
         call('content/save', switches)
+        check_overview(call('content/type?xid=' + xid))
         call('content/generate', {'xid': xid})
         assert '#define CONTENT_SORT 3' in (site / 'plugin' / xid / 'generated/model.inc').read_text('utf8')
         call('plugin/enable', dict(name=xid))
