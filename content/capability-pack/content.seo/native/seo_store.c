@@ -31,9 +31,9 @@ bool Seo_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 		if (!Seo.stmt[i]) return false;
 	}
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_seo", xid);
-	XAdminMenuDecl menu = {.key = "content.seo", .parent_id = Content_PackMenuParent(), .title = "SEO 管理",
+	XAdminMenuDecl menu = {.key = "content.seo", .title = "SEO 管理",
 		.type = 1, .open_type = "_component", .href = href, .sort = 200, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

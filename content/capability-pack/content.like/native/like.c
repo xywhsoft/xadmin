@@ -56,9 +56,9 @@ bool Like_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	Likes.api = xrtFormat("/api/plugin/%s/like", xid);
 	Likes.visitorStorageKey = xrtFormat("managed_public_visitor_%s", xid);
 	char* url = xrtFormat("/admin/view/plugin/%s/pack/content_like", xid);
-	XAdminMenuDecl menu = {.key = "content.like", .parent_id = Content_PackMenuParent(), .title = "点赞管理",
+	XAdminMenuDecl menu = {.key = "content.like", .title = "点赞管理",
 		.type = 1, .open_type = "_component", .href = url, .sort = 600, .visible = true};
-	bool ok = Likes.api && Likes.visitorStorageKey && url && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = Likes.api && Likes.visitorStorageKey && url && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(url);
 	return ok;
 }

@@ -15,7 +15,7 @@
 #include "assets.inc"
 
 static xatomic32 G_PageSize = XRT_ATOMIC32_INIT(CONTENT_PAGE_SIZE);
-static int G_ContentMenuParent;
+static int64 G_ContentMenuParent;
 
 bool Content_HasDetailPage(void) { return CONTENT_DETAIL_PAGE_ENABLED; }
 
@@ -222,38 +222,40 @@ static bool Content_Register(XAdminPluginHandle handle)
 	root.type = 0;
 	root.sort = 300;
 	root.visible = true;
-	int parent = 0;
-	if (XAdmin_RegisterMenu(handle, &root, &parent, NULL) != 0) return false;
-	G_ContentMenuParent = parent;
+	if (XAdmin_RegisterMenu64(handle, &root, 0, &G_ContentMenuParent, NULL) != 0) return false;
 	XAdminMenuDecl menu = {0};
 	menu.key = CONTENT_XID ".articles";
-	menu.parent_id = parent;
 	menu.title = "内容列表";
 	menu.type = 1;
 	menu.open_type = "_component";
 	menu.href = CONTENT_ADMIN_VIEW "/articles";
 	menu.sort = 20;
 	menu.visible = true;
-	if (XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0) return false;
+	if (Content_RegisterPackMenu(handle, &menu) != 0) return false;
 	menu.key = CONTENT_XID ".drafts";
 	menu.title = "草稿箱";
 	menu.href = CONTENT_ADMIN_VIEW "/drafts";
 	menu.sort = 30;
-	if (XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0) return false;
+	if (Content_RegisterPackMenu(handle, &menu) != 0) return false;
 #if CONTENT_PACK_COMPLETED_TASKS
 	menu.key = CONTENT_XID ".tasks";
 	menu.title = "后台任务";
 	menu.href = CONTENT_ADMIN_VIEW "/tasks";
 	menu.sort = 40;
-	if (XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0) return false;
+	if (Content_RegisterPackMenu(handle, &menu) != 0) return false;
 #endif
 #endif
 	return true;
 }
 
+int Content_RegisterPackMenu(XAdminPluginHandle handle, const XAdminMenuDecl* menu)
+{
+	return XAdmin_RegisterMenu64(handle, menu, G_ContentMenuParent, NULL, NULL);
+}
+
 int Content_PackMenuParent(void)
 {
-	return G_ContentMenuParent;
+	return G_ContentMenuParent <= INT_MAX ? (int)G_ContentMenuParent : -1;
 }
 
 const char* Content_PluginDataPath(void)

@@ -49,9 +49,9 @@ bool Slug_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	Slug.lookupParameter = sqlite3_bind_parameter_index(Slug.resolve.statement, ":key");
 	if (Slug.lookupParameter <= 0 || !Slug_AddRouteProvider()) return false;
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_slug", xid);
-	XAdminMenuDecl menu = {.key = "content.slug", .parent_id = Content_PackMenuParent(), .title = "固定链接",
+	XAdminMenuDecl menu = {.key = "content.slug", .title = "固定链接",
 		.type = 1, .open_type = "_component", .href = href, .sort = 210, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

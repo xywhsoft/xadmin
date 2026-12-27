@@ -74,9 +74,9 @@ static bool AuditRegisterPage(XAdminPluginHandle handle, const char* xid)
 		ok = ok && XAdmin_RegisterAuth(handle, &permission, NULL, NULL) == 0;
 	}
 	XAdminRouteDecl route = {.path = path, .proc = AuditLog_Page, .need_auth = true, .admin_only = true, .auth_id = viewId};
-	XAdminMenuDecl menu = {.key = "content.audit-log", .parent_id = Content_PackMenuParent(), .title = "操作审计",
+	XAdminMenuDecl menu = {.key = "content.audit-log", .title = "操作审计",
 		.type = 1, .open_type = "_component", .href = path, .sort = 320, .visible = true};
-	ok = ok && XAdmin_RegisterRoute(handle, &route, NULL) == 0 && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	ok = ok && XAdmin_RegisterRoute(handle, &route, NULL) == 0 && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(path);
 	xrtFree(groupName);
 	xrtFree(viewName);

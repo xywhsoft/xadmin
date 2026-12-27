@@ -372,7 +372,6 @@ static char* Content_BuildAbilityPackMenuCode(const char* pluginXid, xvalue* spe
 		next = xrtFormat(
 			"%s\t\tmemset(&menu, 0, sizeof(menu));\n"
 			"\t\tmenu.key = \"%s.pack.%s\";\n"
-			"\t\tmenu.parent_id = iRootMenuId;\n"
 			"\t\tmenu.title = \"%s\";\n"
 			"\t\tmenu.icon = \"layui-icon layui-icon-component\";\n"
 			"\t\tmenu.type = 1;\n"
@@ -381,7 +380,7 @@ static char* Content_BuildAbilityPackMenuCode(const char* pluginXid, xvalue* spe
 			"\t\tmenu.sort = %d;\n"
 			"\t\tmenu.visible = true;\n"
 			"\t\tmenu.remark = \"Generated ability pack admin page\";\n"
-			"\t\tif ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) {\n"
+			"\t\tif ( XAdmin_RegisterMenu64(handle, &menu, iRootMenuId, NULL, NULL) != 0 ) {\n"
 			"\t\t\tprintf(\"        [ManagedPlugin] ability menu register failed: xid=%s href=%%s\\n\", menu.href);\n"
 			"\t\t\tgoto failed;\n"
 			"\t\t}\n\n",

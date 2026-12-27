@@ -123,9 +123,9 @@ bool Workflow_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	if (blocked) printf("[content.workflow] %s: %lld schedule values blocked; review and reschedule in XRT UTC milliseconds\n",
 		xid, (long long)blocked);
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_workflow", xid);
-	XAdminMenuDecl menu = {.key = "content.workflow", .parent_id = Content_PackMenuParent(), .title = "审核流程",
+	XAdminMenuDecl menu = {.key = "content.workflow", .title = "审核流程",
 		.type = 1, .open_type = "_component", .href = href, .sort = 260, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok && (!Workflow.options.pollSeconds ||
 		XAdmin_RegisterIsolatedPeriodicTask(handle, Workflow.options.pollSeconds, Workflow_RunPeriodic) == 0);

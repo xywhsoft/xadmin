@@ -105,9 +105,9 @@ bool Form_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 		if (sqlite3_prepare_v3(db, Statements[i], -1, SQLITE_PREPARE_PERSISTENT, &FormSql[i], NULL) != SQLITE_OK) return false;
 	if (!Form_PrepareLists(SubmissionLists, false) || !Form_PrepareLists(NotificationLists, true)) return false;
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_form", xid);
-	XAdminMenuDecl menu = {.key = "content.form", .parent_id = Content_PackMenuParent(), .title = "内容表单",
+	XAdminMenuDecl menu = {.key = "content.form", .title = "内容表单",
 		.type = 1, .open_type = "_component", .href = href, .sort = 300, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

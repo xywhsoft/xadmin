@@ -90,7 +90,9 @@ const char* Content_ModelTitleField(void);
  * row with typed data, without package projections or formatted times. */
 xvalue* Content_ReadModelItem(int64 id, int* status);
 
-/* The model's menu group is available during package startup. */
+/* Register under the model group without narrowing its row ID. */
+int Content_RegisterPackMenu(XAdminPluginHandle handle, const XAdminMenuDecl* menu);
+/* Legacy packs receive -1 if the group is outside the int range. */
 int Content_PackMenuParent(void);
 bool Content_PackHasPermission(xvalue* session, const char* permission);
 

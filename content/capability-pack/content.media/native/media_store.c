@@ -88,9 +88,9 @@ bool Media_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 		if (sqlite3_prepare_v3(db, MediaSql[i], -1, SQLITE_PREPARE_PERSISTENT, &Media.sql[i], NULL) != SQLITE_OK) return false;
 	if (!Media_PreparePublic() || !Media_RepairModelFields()) return false;
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_media", xid);
-	XAdminMenuDecl menu = {.key = "content.media", .parent_id = Content_PackMenuParent(), .title = "媒体资源",
+	XAdminMenuDecl menu = {.key = "content.media", .title = "媒体资源",
 		.type = 1, .open_type = "_component", .href = href, .sort = 240, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

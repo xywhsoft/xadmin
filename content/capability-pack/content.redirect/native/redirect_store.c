@@ -80,9 +80,9 @@ bool Redirect_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 		.handler = Redirect_Resolve, .defaultHandler = Redirect_Resolve, .priority = 850, .tail = true, .enabled = Redirect.pretty};
 	if (!RouteRules_AddProvider(&provider)) return false;
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_redirect", xid);
-	XAdminMenuDecl menu = {.key = "content.redirect", .parent_id = Content_PackMenuParent(), .title = "跳转规则",
+	XAdminMenuDecl menu = {.key = "content.redirect", .title = "跳转规则",
 		.type = 1, .open_type = "_component", .href = href, .sort = 220, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

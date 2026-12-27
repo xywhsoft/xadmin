@@ -104,9 +104,9 @@ bool Sensitive_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	Sensitive.configuredFields = NULL;
 	Sensitive.dictionary = Sensitive_BuildDictionary();
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_sensitive", xid);
-	XAdminMenuDecl menu = {.key = "content.sensitive", .parent_id = Content_PackMenuParent(), .title = "敏感词管理",
+	XAdminMenuDecl menu = {.key = "content.sensitive", .title = "敏感词管理",
 		.type = 1, .open_type = "_component", .href = href, .sort = 400, .visible = true};
-	bool ok = Sensitive.dictionary && href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = Sensitive.dictionary && href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

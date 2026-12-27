@@ -92,9 +92,9 @@ bool Category_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 			return false;
 	char* path = xrtFormat("/admin/view/plugin/%s/categories", xid);
 	XAdminRouteDecl route = {.path = path, .proc = CategoryPageRoute, .need_auth = true, .admin_only = true};
-	XAdminMenuDecl menu = {.key = "content.category", .parent_id = Content_PackMenuParent(), .title = "栏目管理",
+	XAdminMenuDecl menu = {.key = "content.category", .title = "栏目管理",
 		.type = 1, .open_type = "_component", .href = path, .sort = 10, .visible = true};
-	bool ok = path && XAdmin_RegisterRoute(handle, &route, NULL) == 0 && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = path && XAdmin_RegisterRoute(handle, &route, NULL) == 0 && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(path);
 	return ok;
 }

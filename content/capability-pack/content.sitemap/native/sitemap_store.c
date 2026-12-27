@@ -109,9 +109,9 @@ bool Sitemap_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 			" AND (?1<=0 OR content_item.id=?1) AND (?2=2147483647 OR content_item.status=?2)" SITEMAP_ORDER " LIMIT ?3") ||
 		!Sitemap_MarkDirty("plugin-start", 0)) return false;
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_sitemap", xid);
-	XAdminMenuDecl menu = {.key = "content.sitemap", .parent_id = Content_PackMenuParent(), .title = "站点地图",
+	XAdminMenuDecl menu = {.key = "content.sitemap", .title = "站点地图",
 		.type = 1, .open_type = "_component", .href = href, .sort = 280, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

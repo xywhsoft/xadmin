@@ -1341,29 +1341,29 @@ int XAdmin_CommitDynamicRouteGroupWithDB(XAdminDynamicRoutePlan plan, sqlite3* p
 }
 
 /* 查找可复用的业务 ID。0 表示未找到，查询失败或 ID 超出 SDK 范围时禁止插入。 */
-static int Plugin_ResourceId(sqlite3_stmt* stmt)
+static int64 Plugin_ResourceId(sqlite3_stmt* stmt, int64 limit)
 {
 	int rc = sqlite3_step(stmt);
 	int64 id = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
 	sqlite3_finalize(stmt);
-	return rc == SQLITE_DONE ? 0 : (id > 0 && id <= INT_MAX ? (int)id : -1);
+	return rc == SQLITE_DONE ? 0 : (id > 0 && id <= limit ? id : -1);
 }
 
 /* 同一保存点内写入业务记录和台账。跳过的写入不能复用前一条 INSERT 的 ID。 */
-static int Plugin_WriteResource(sqlite3_stmt* stmt, int id)
+static int64 Plugin_WriteResource(sqlite3_stmt* stmt, int64 id, int64 limit)
 {
 	bool ok = DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
 	if (!ok) return 0;
 	int64 row = id ? id : Plugin_LastRow();
-	return row > 0 && row <= INT_MAX ? (int)row : 0;
+	return row > 0 && row <= limit ? row : 0;
 }
 
-static int Plugin_CommitResource(PluginInstance* inst, int id, const char* type, const char* key,
+static int64 Plugin_CommitResource(PluginInstance* inst, int64 id, const char* type, const char* key,
 	const char* policy, uintptr_t* token)
 {
 	char ref[24];
-	snprintf(ref, sizeof(ref), "%d", id);
+	snprintf(ref, sizeof(ref), "%lld", (long long)id);
 	sqlite3_int64 registration = id > 0 ? Plugin_LedgerAdd(inst, type, key, ref, policy) : 0;
 	if (!DB_EndWrite(registration > 0)) return 0;
 	if (token) *token = (uintptr_t)registration;
@@ -1396,25 +1396,28 @@ static int Plugin_UnregisterResource(uintptr_t token, const char* typeA, const c
 	return 0;
 }
 
-int XAdmin_RegisterMenu(XAdminPluginHandle plugin_handle, const XAdminMenuDecl* decl, int* out_menu_id, XAdminMenuToken* token)
+static int Plugin_RegisterMenu(XAdminPluginHandle plugin_handle, const XAdminMenuDecl* decl, int64 parent,
+	int* out_menu_id, int64* wide_id, XAdminMenuToken* token)
 {
 	PluginInstance* inst = plugin_handle ? (PluginInstance*)plugin_handle : Plugin_Caller();
-	if (!inst || !inst->started || !decl || !decl->title || !DB_BeginWrite()) return -1;
+	if (!inst || !inst->started || !decl || !decl->title || parent < 0 || !DB_BeginWrite()) return -1;
 	/* 同插件按 href 复用菜单。无链接的目录按 parent、title、type 复用。 */
 	sqlite3_stmt* stmt = NULL;
 	bool link = decl->href && decl->href[0];
 	const char* find = link ? "SELECT id FROM menu WHERE plugin_xid=? AND href=? ORDER BY id DESC LIMIT 1"
 		: "SELECT id FROM menu WHERE plugin_xid=? AND parent=? AND title=? AND type=? ORDER BY id DESC LIMIT 1";
-	int id = -1;
+	/* 只在插件要求返回 int 菜单 ID 时限制范围。台账和注销均支持完整行号。 */
+	int64 limit = out_menu_id ? INT_MAX : INT64_MAX;
+	int64 id = -1;
 	if (sqlite3_prepare_v2(G_DB, find, -1, &stmt, NULL) == SQLITE_OK) {
 		Plugin_BindText(stmt, 1, inst->xid);
 		if (link) Plugin_BindText(stmt, 2, decl->href);
 		else {
-			sqlite3_bind_int(stmt, 2, decl->parent_id);
+			sqlite3_bind_int64(stmt, 2, parent);
 			Plugin_BindText(stmt, 3, decl->title);
 			sqlite3_bind_int(stmt, 4, decl->type);
 		}
-		id = Plugin_ResourceId(stmt);
+		id = Plugin_ResourceId(stmt, limit);
 	}
 	const char* sql = id
 		? "UPDATE menu SET parent=?, title=?, icon=?, type=?, openType=?, href=?, sort=?, visible=?, remark=?, "
@@ -1422,7 +1425,7 @@ int XAdmin_RegisterMenu(XAdminPluginHandle plugin_handle, const XAdminMenuDecl* 
 		: "INSERT INTO menu(parent,title,icon,type,openType,href,sort,visible,remark,createTime,updateTime,isDelete,plugin_xid,plugin_generation) "
 		  "VALUES(?,?,?,?,?,?,?,?,?,?10,?10,0,?11,?12)";
 	if (id >= 0 && sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int(stmt, 1, decl->parent_id);
+		sqlite3_bind_int64(stmt, 1, parent);
 		Plugin_BindText(stmt, 2, decl->title);
 		Plugin_BindText(stmt, 3, decl->icon);
 		sqlite3_bind_int(stmt, 4, decl->type);
@@ -1434,13 +1437,24 @@ int XAdmin_RegisterMenu(XAdminPluginHandle plugin_handle, const XAdminMenuDecl* 
 		sqlite3_bind_int64(stmt, 10, XAdmin_UnixNowUs());
 		Plugin_BindText(stmt, 11, inst->xid);
 		sqlite3_bind_int(stmt, 12, inst->generation);
-		if (id) sqlite3_bind_int(stmt, 13, id);
-		id = Plugin_WriteResource(stmt, id);
+		if (id) sqlite3_bind_int64(stmt, 13, id);
+		id = Plugin_WriteResource(stmt, id, limit);
 	} else id = 0;
 	id = Plugin_CommitResource(inst, id, "menu", decl->href, "soft_delete", token);
 	if (!id) return -1;
-	if (out_menu_id) *out_menu_id = id;
+	if (out_menu_id) *out_menu_id = (int)id;
+	if (wide_id) *wide_id = id;
 	return 0;
+}
+
+int XAdmin_RegisterMenu(XAdminPluginHandle plugin_handle, const XAdminMenuDecl* decl, int* out_menu_id, XAdminMenuToken* token)
+{
+	return Plugin_RegisterMenu(plugin_handle, decl, decl ? decl->parent_id : 0, out_menu_id, NULL, token);
+}
+
+int XAdmin_RegisterMenu64(XAdminPluginHandle plugin_handle, const XAdminMenuDecl* decl, int64 parent_id, int64* out_menu_id, XAdminMenuToken* token)
+{
+	return Plugin_RegisterMenu(plugin_handle, decl, parent_id, NULL, out_menu_id, token);
 }
 
 int XAdmin_UnregisterMenu(XAdminMenuToken token)
@@ -1478,7 +1492,7 @@ static int Plugin_SavePermission(PluginInstance* inst, const XAdminAuthGroupDecl
 	if (ok) {
 		Plugin_BindText(stmt, 1, inst->xid);
 		Plugin_BindText(stmt, 2, fields->name);
-		id = Plugin_ResourceId(stmt);
+		id = (int)Plugin_ResourceId(stmt, INT_MAX);
 	}
 	if (id >= 0) {
 		sql = id ? xrtFormat("UPDATE %s SET name=?1,[desc]=?2,sort=?3,updateTime=?4,isDelete=0%s WHERE id=?5",
@@ -1496,10 +1510,10 @@ static int Plugin_SavePermission(PluginInstance* inst, const XAdminAuthGroupDecl
 		if (id) sqlite3_bind_int64(stmt, 5, id);
 		else Plugin_BindText(stmt, 5, inst->xid);
 		if (groupID) sqlite3_bind_int(stmt, 6, *groupID);
-		id = Plugin_WriteResource(stmt, id);
+		id = (int)Plugin_WriteResource(stmt, id, INT_MAX);
 	} else id = 0;
 	if (id && groupID && fields->scope == XADMIN_AUTH_SCOPE_ADMIN && !Plugin_GrantDefaultRole(id)) id = 0;
-	id = Plugin_CommitResource(inst, id, type, fields->key ? fields->key : fields->name, "soft_delete", token);
+	id = (int)Plugin_CommitResource(inst, id, type, fields->key ? fields->key : fields->name, "soft_delete", token);
 	if (id) Plugin_ReloadPermissionCaches();
 	return id;
 }
@@ -1544,7 +1558,7 @@ int XAdmin_RegisterUriAuth(XAdminPluginHandle plugin_handle, const XAdminUriAuth
 	int id = -1;
 	if (sqlite3_prepare_v2(G_DB, "SELECT id FROM uris WHERE uri=? ORDER BY id DESC LIMIT 1", -1, &stmt, NULL) == SQLITE_OK) {
 		Plugin_BindText(stmt, 1, decl->uri);
-		id = Plugin_ResourceId(stmt);
+		id = (int)Plugin_ResourceId(stmt, INT_MAX);
 	}
 	const char* sql = id
 		? "UPDATE uris SET authID=?, [desc]=?, sort=?, isBackend=?, needAuth=?, needLog=?, keepActive=?, "
@@ -1563,9 +1577,9 @@ int XAdmin_RegisterUriAuth(XAdminPluginHandle plugin_handle, const XAdminUriAuth
 		Plugin_BindText(stmt, 9, inst->xid);
 		if (id) sqlite3_bind_int(stmt, 10, id);
 		else Plugin_BindText(stmt, 10, decl->uri);
-		id = Plugin_WriteResource(stmt, id);
+		id = (int)Plugin_WriteResource(stmt, id, INT_MAX);
 	} else id = 0;
-	id = Plugin_CommitResource(inst, id, bAdmin ? "admin_uri_auth" : "member_uri_auth", decl->uri, "delete", token);
+	id = (int)Plugin_CommitResource(inst, id, bAdmin ? "admin_uri_auth" : "member_uri_auth", decl->uri, "delete", token);
 	if (!id) return -1;
 	if (out_uri_id) *out_uri_id = id;
 	/* 已注册的同路径路由同步标志，未注册的路由由 Auth_UpdateURIS 收录 */
@@ -2411,6 +2425,7 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 			{"XAdmin_RouteParam", (const void*)XAdmin_RouteParam},
 			{"XAdmin_RouteParamCount", (const void*)XAdmin_RouteParamCount},
 			{"XAdmin_RegisterMenu", (const void*)XAdmin_RegisterMenu},
+			{"XAdmin_RegisterMenu64", (const void*)XAdmin_RegisterMenu64},
 			{"XAdmin_UnregisterMenu", (const void*)XAdmin_UnregisterMenu},
 			{"XAdmin_RegisterAuthGroup", (const void*)XAdmin_RegisterAuthGroup},
 			{"XAdmin_UnregisterAuthGroup", (const void*)XAdmin_UnregisterAuthGroup},

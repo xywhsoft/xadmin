@@ -103,9 +103,9 @@ bool TAX_FUNCTION(Start)(sqlite3* db, XAdminPluginHandle handle, const char* xid
 	Tax.contentsId = sqlite3_bind_parameter_index(Tax.contents.statement, ":term");
 	Tax.contentsLimit = sqlite3_bind_parameter_index(Tax.contents.statement, ":limit");
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_" TAX_KIND, xid);
-	XAdminMenuDecl menu = {.key = "content." TAX_KIND, .parent_id = Content_PackMenuParent(), .title = TAX_TITLE,
+	XAdminMenuDecl menu = {.key = "content." TAX_KIND, .title = TAX_TITLE,
 		.type = 1, .open_type = "_component", .href = href, .sort = TAX_MENU_SORT, .visible = true};
-	bool ok = href && Tax.contentsId > 0 && Tax.contentsLimit > 0 && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Tax.contentsId > 0 && Tax.contentsLimit > 0 && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

@@ -62,7 +62,6 @@ def main():
     sql("DROP TRIGGER reject_mail")
     with server(site, port):
         assert len(sql(mail)) == 1
-        mail_id = sql(mail)[0][0]
         assert sql("SELECT parent,visible FROM menu WHERE href='/admin/view/member/notify'") == [(member_parent, 1)]
         assert sql("SELECT id FROM menu WHERE title='内容管理' AND isDelete=0") == old[:1]
         assert not sql("SELECT id FROM menu WHERE title='Content Model' AND isDelete=0")
@@ -76,7 +75,6 @@ def main():
         f"OR OLD.id={group} OR OLD.parent={group} BEGIN SELECT RAISE(ABORT,'unexpected menu update'); END")
     with server(site, port):
         assert sql(mail) == [(2**32, 'custom', 0)]
-        sql(f"UPDATE menu SET id={mail_id} WHERE id=4294967296")
         assert sql(f"SELECT count(*) FROM menu WHERE parent={group} AND href LIKE '/admin/view/content%'") == [(4,)]
         sql("DROP TRIGGER unchanged")
         _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
@@ -109,6 +107,7 @@ def main():
         call('content/generate', {'xid': xid})
         assert '#define CONTENT_SORT 3' in (site / 'plugin' / xid / 'generated/model.inc').read_text('utf8')
         call('plugin/enable', dict(name=xid))
+        assert sql("SELECT min(id) FROM menu WHERE plugin_xid='qa.model' AND isDelete=0")[0][0] > 2**32
         for path in ('/plugin/' + xid, '/plugin/' + xid + '/detail?id=1', '/admin/view/plugin/' + xid):
             assert request(port, 'GET', path, cookie=cookie)[0] == 404, path
         assert request(port, 'GET', '/api/plugin/' + xid + '/list')[0] == 200

@@ -56,7 +56,14 @@ def main():
                 return call('GET', category + f'/get?id={id_}')['data']
 
             build('managed-compat')
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
+                db.execute("INSERT INTO menu(id,title,isDelete) VALUES(4294967296,'large',1)")
             call('POST', '/admin/plugin/enable', {'name': xid})
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+                rows = db.execute('SELECT id,parent FROM menu WHERE plugin_xid=? AND isDelete=0 ORDER BY id',
+                                  (xid,)).fetchall()
+                assert rows[0][0] > 2**32 and rows[0][1] == 0 and len(rows) >= 4
+                assert all(parent == rows[0][0] for _, parent in rows[1:]), rows
             assert request(port, 'GET', f'/admin/view/plugin/{xid}/categories', cookie=cookie)[0] == 200
             root = create('report')
             archive = create('archive')
@@ -101,6 +108,9 @@ def main():
             assert 'generated/packs/content.category/native/category_tree.c' in manifest['build']['sources']
             assert 'generated/packs/content.audit-log/native/audit_log.c' in manifest['build']['sources']
             call('POST', '/admin/plugin/reload', {'name': xid})
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+                assert db.execute("SELECT DISTINCT parent FROM menu WHERE plugin_xid=? AND isDelete=0 "
+                                  "AND type=1", (xid,)).fetchall() == [(rows[0][0],)]
 
             status, _, page = request(port, 'GET', f'/admin/view/plugin/{xid}/categories', cookie=cookie)
             assert status == 200 and b'CategoryFilter_' in page and b'{{PLUGIN_XID}}' not in page

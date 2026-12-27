@@ -93,9 +93,9 @@ bool Access_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 		if (!RuleStatements[i]) return false;
 	}
 	char* path = xrtFormat("/admin/view/plugin/%s/pack/content_access", xid);
-	XAdminMenuDecl menu = {.key = "content.access", .parent_id = Content_PackMenuParent(), .title = "阅读权限",
+	XAdminMenuDecl menu = {.key = "content.access", .title = "阅读权限",
 		.type = 1, .open_type = "_component", .href = path, .sort = 310, .visible = true};
-	bool ok = path && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = path && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(path);
 	return ok;
 }

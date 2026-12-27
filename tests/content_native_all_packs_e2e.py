@@ -106,7 +106,19 @@ def main():
             for field in ('headers', 'files'):
                 for entry in native.get(field, []):
                     assert f'{key}/{entry}' in hashes
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
+            db.execute("INSERT INTO menu(id,title,isDelete) VALUES(4294967296,'large',1)")
+
+        def menus():
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+                return db.execute("SELECT id,parent FROM menu WHERE plugin_xid=? AND isDelete=0 ORDER BY id",
+                                  (xid,)).fetchall()
+
         call('/admin/plugin/enable', {'name': xid})
+        tree = menus()
+        root, parent = tree[0]
+        assert root > 2**32 and parent == 0 and len(tree) >= len(manifests) + 3
+        assert all(parent == root for _, parent in tree[1:]), tree
         first = call(admin + '/save', {'data': {'title': 'All-native document', 'status': 2,
                                                'content': 'Bundled document body', 'slug': 'demo'}})
         assert first['id'] == 1
@@ -127,8 +139,10 @@ def main():
         assert b'Bundled document body' in request(port, 'GET', alias)[2]
         assert b'All-native document' in request(port, 'GET', f'/plugin/{xid}/detail?id=1')[2]
         call('/admin/plugin/disable', {'name': xid})
+        assert not menus()
         assert request(port, 'GET', alias)[0] == 404
         call('/admin/plugin/enable', {'name': xid})
+        assert menus() == tree
         assert b'Bundled document body' in request(port, 'GET', alias)[2]
 
     print('capability pack relocation, legacy discovery and options preservation passed')

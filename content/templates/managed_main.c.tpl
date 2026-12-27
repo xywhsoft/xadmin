@@ -26276,7 +26276,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 	XAdminMenuDecl menu;
 	XAdminAuthGroupDecl authGroup;
 	XAdminAuthDecl auth;
-	int iRootMenuId = 0;
+	int64 iRootMenuId = 0;
 	int iAbilityAuthGroupId = 0;
 	int auth_content_comment = 0;
 	int auth_content_tag = 0;
@@ -28632,7 +28632,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 		menu.sort = 990200;
 		menu.visible = true;
 		menu.remark = "Managed content plugin root";
-		if ( XAdmin_RegisterMenu(handle, &menu, &iRootMenuId, NULL) != 0 ) {
+		if ( XAdmin_RegisterMenu64(handle, &menu, 0, &iRootMenuId, NULL) != 0 ) {
 			printf("        [ManagedPlugin] menu register failed: xid={{PLUGIN_XID}} href=%s\n", menu.href);
 			goto failed;
 		}
@@ -28640,7 +28640,6 @@ int Managed_OnStart(XAdminPluginHandle handle)
 		if ( bCategoryPack ) {
 			memset(&menu, 0, sizeof(menu));
 			menu.key = "{{PLUGIN_XID}}.categories";
-			menu.parent_id = iRootMenuId;
 			menu.title = "\xE6\xA0\x8F\xE7\x9B\xAE\xE7\xAE\xA1\xE7\x90\x86";
 			menu.icon = "layui-icon layui-icon-tabs";
 			menu.type = 1;
@@ -28649,7 +28648,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 			menu.sort = 10;
 			menu.visible = true;
 			menu.remark = "Managed content categories";
-			if ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) {
+			if ( XAdmin_RegisterMenu64(handle, &menu, iRootMenuId, NULL, NULL) != 0 ) {
 				printf("        [ManagedPlugin] menu register failed: xid={{PLUGIN_XID}} href=%s\n", menu.href);
 				goto failed;
 			}
@@ -28657,7 +28656,6 @@ int Managed_OnStart(XAdminPluginHandle handle)
 
 		memset(&menu, 0, sizeof(menu));
 		menu.key = "{{PLUGIN_XID}}.articles";
-		menu.parent_id = iRootMenuId;
 		menu.title = "\xE6\x96\x87\xE7\xAB\xA0\xE5\x88\x97\xE8\xA1\xA8";
 		menu.icon = "layui-icon layui-icon-list";
 		menu.type = 1;
@@ -28666,14 +28664,13 @@ int Managed_OnStart(XAdminPluginHandle handle)
 		menu.sort = 20;
 		menu.visible = true;
 		menu.remark = "Managed content articles";
-		if ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) {
+		if ( XAdmin_RegisterMenu64(handle, &menu, iRootMenuId, NULL, NULL) != 0 ) {
 			printf("        [ManagedPlugin] menu register failed: xid={{PLUGIN_XID}} href=%s\n", menu.href);
 			goto failed;
 		}
 
 		memset(&menu, 0, sizeof(menu));
 		menu.key = "{{PLUGIN_XID}}.drafts";
-		menu.parent_id = iRootMenuId;
 		menu.title = "\xE8\x8D\x89\xE7\xA8\xBF\xE7\xAE\xB1";
 		menu.icon = "layui-icon layui-icon-file-b";
 		menu.type = 1;
@@ -28682,7 +28679,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 		menu.sort = 30;
 		menu.visible = true;
 		menu.remark = "Managed content drafts";
-		if ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) {
+		if ( XAdmin_RegisterMenu64(handle, &menu, iRootMenuId, NULL, NULL) != 0 ) {
 			printf("        [ManagedPlugin] menu register failed: xid={{PLUGIN_XID}} href=%s\n", menu.href);
 			goto failed;
 		}
@@ -28690,7 +28687,6 @@ int Managed_OnStart(XAdminPluginHandle handle)
 		if ( bLikePack || bViewPack ) {
 			memset(&menu, 0, sizeof(menu));
 			menu.key = "{{PLUGIN_XID}}.dashboard";
-			menu.parent_id = iRootMenuId;
 			menu.title = "\xE7\xBB\x9F\xE8\xAE\xA1\xE7\x9C\x8B\xE6\x9D\xBF";
 			menu.icon = "layui-icon layui-icon-chart";
 			menu.type = 1;
@@ -28699,7 +28695,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 			menu.sort = 40;
 			menu.visible = true;
 			menu.remark = "Managed content metric dashboard";
-			if ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) {
+			if ( XAdmin_RegisterMenu64(handle, &menu, iRootMenuId, NULL, NULL) != 0 ) {
 				printf("        [ManagedPlugin] menu register failed: xid={{PLUGIN_XID}} href=%s\n", menu.href);
 				goto failed;
 			}
@@ -28708,7 +28704,6 @@ int Managed_OnStart(XAdminPluginHandle handle)
 		if ( bTaskPack ) {
 			memset(&menu, 0, sizeof(menu));
 			menu.key = "{{PLUGIN_XID}}.tasks";
-			menu.parent_id = iRootMenuId;
 			menu.title = "\xE4\xBB\xBB\xE5\x8A\xA1\xE7\x9C\x8B\xE6\x9D\xBF";
 			menu.icon = "layui-icon layui-icon-console";
 			menu.type = 1;
@@ -28717,7 +28712,7 @@ int Managed_OnStart(XAdminPluginHandle handle)
 			menu.sort = 50;
 			menu.visible = true;
 			menu.remark = "Managed content task dashboard";
-			if ( XAdmin_RegisterMenu(handle, &menu, NULL, NULL) != 0 ) {
+			if ( XAdmin_RegisterMenu64(handle, &menu, iRootMenuId, NULL, NULL) != 0 ) {
 				printf("        [ManagedPlugin] menu register failed: xid={{PLUGIN_XID}} href=%s\n", menu.href);
 				goto failed;
 			}

@@ -97,9 +97,9 @@ bool Comment_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	}
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_comment", xid);
 	CommentCreatePath = xrtFormat("/api/plugin/%s/comment/create", xid);
-	XAdminMenuDecl menu = {.key = "content.comment", .parent_id = Content_PackMenuParent(), .title = "评论管理",
+	XAdminMenuDecl menu = {.key = "content.comment", .title = "评论管理",
 		.type = 1, .open_type = "_component", .href = href, .sort = 100, .visible = true};
-	bool ok = href && CommentCreatePath && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && CommentCreatePath && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

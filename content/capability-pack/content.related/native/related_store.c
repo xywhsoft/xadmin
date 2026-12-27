@@ -106,9 +106,9 @@ bool Related_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	}
 	if (!Related_PrepareTargets(&Related.publicTarget, true) || !Related_PrepareTargets(&Related.adminTarget, false)) return false;
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_related", xid);
-	XAdminMenuDecl menu = {.key = "content.related", .parent_id = Content_PackMenuParent(), .title = "相关推荐",
+	XAdminMenuDecl menu = {.key = "content.related", .title = "相关推荐",
 		.type = 1, .open_type = "_component", .href = href, .sort = 290, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

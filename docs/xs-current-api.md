@@ -26,6 +26,10 @@ HTTP、TLS、异步回复和 SMTP 在一项操作内共享单调截止预算，�
 
 ## 随包插件适配
 
+插件 ABI v4 保留原有 `XAdmin_RegisterMenu` 和 `XAdminMenuDecl`。菜单行号超过 `INT_MAX` 时，旧接口仍可在 `out_menu_id` 为空时注册，要求返回 `int` ID 则失败并回滚。`XAdmin_RegisterMenu64` 的第三个参数显式传入父 ID，顶层传 0。两个接口都拒绝负数父 ID。
+
+原生能力包使用 `Content_RegisterPackMenu` 挂到当前模型分组。旧的 `Content_PackMenuParent` 在分组 ID 超出 `int` 范围时返回 -1。兼容引擎生成的菜单也已使用 64 位接口。已有模型如需支持大 ID 分组，须在更新宿主后重新生成插件。
+
 `comment-system` 和 `firewall` 已迁移到 ABI v4 的请求接口和 XRT 的 `xvalue*`。管理页面已自动处理 CSRF 令牌。自行调用管理接口的客户端需要先在同一管理员会话下读取下表中的字段，再把值作为 `X-CSRF-Token` 请求头随同源 POST 发出。
 
 | 插件 | 获取令牌的 GET 请求 | JSON 字段 | 需要令牌的操作 |

@@ -68,9 +68,9 @@ bool View_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 	Views.api = xrtFormat("/api/plugin/%s/view", xid);
 	Views.visitorStorageKey = xrtFormat("managed_public_visitor_%s", xid);
 	char* url = xrtFormat("/admin/view/plugin/%s/pack/content_view_stat", xid);
-	XAdminMenuDecl menu = {.key = "content.view-stat", .parent_id = Content_PackMenuParent(), .title = "访问统计",
+	XAdminMenuDecl menu = {.key = "content.view-stat", .title = "访问统计",
 		.type = 1, .open_type = "_component", .href = url, .sort = 700, .visible = true};
-	bool ok = Views.api && Views.visitorStorageKey && url && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = Views.api && Views.visitorStorageKey && url && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(url);
 	return ok;
 }

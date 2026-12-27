@@ -215,9 +215,9 @@ bool Search_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 		!Search_PrepareQueries() || !Pack_Done(Search.stmt[SEARCH_PRUNE], true) ||
 		!Search_RebuildRows(-1, 0, false, &indexed, &more)) return false;
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_search", xid);
-	XAdminMenuDecl menu = {.key = "content.search", .parent_id = Content_PackMenuParent(), .title = "内容搜索",
+	XAdminMenuDecl menu = {.key = "content.search", .title = "内容搜索",
 		.type = 1, .open_type = "_component", .href = href, .sort = 270, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }

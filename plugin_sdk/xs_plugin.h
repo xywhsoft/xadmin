@@ -370,6 +370,8 @@ const char* XAdmin_ReqRemote(XS_RequestObject objReq);
 char* ServerHashPassword(const char* user, const char* salt, const char* client_hash);
 
 int XAdmin_RegisterMenu(XAdminPluginHandle plugin_handle, const XAdminMenuDecl* decl, int* out_menu_id, XAdminMenuToken* token);
+/* 使用显式 parent_id 代替 decl->parent_id。0 表示顶层，成功时才填写 ID 和令牌。 */
+int XAdmin_RegisterMenu64(XAdminPluginHandle plugin_handle, const XAdminMenuDecl* decl, int64 parent_id, int64* out_menu_id, XAdminMenuToken* token);
 int XAdmin_UnregisterMenu(XAdminMenuToken token);
 
 int XAdmin_RegisterAuthGroup(XAdminPluginHandle plugin_handle, const XAdminAuthGroupDecl* decl, int* out_group_id, XAdminAuthGroupToken* token);

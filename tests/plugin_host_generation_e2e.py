@@ -37,7 +37,11 @@ def main():
                         'static XAdminAuthToken grant;\nstatic XAdminAuthGroupToken category;\n'
                         'static XAdminMenuToken menuToken;\nstatic XAdminUriAuthToken uriToken;')
     code = code.replace('&iGroupId, NULL)', '&iGroupId, &category)').replace('&iAuthId, NULL)', '&iAuthId, &grant)')
-    code = code.replace('&menu, NULL, NULL)', '&menu, NULL, &menuToken)')
+    code = code.replace('if (XAdmin_RegisterMenu(handle, &menu, NULL, NULL)', """
+        int narrow = -7;
+        XAdminMenuToken rejected = 0;
+        if (XAdmin_RegisterMenu(handle, &menu, &narrow, &rejected) != -1 || narrow != -7 || rejected) return -1;
+        if (XAdmin_RegisterMenu(handle, &menu, NULL, &menuToken)""")
     code = code.replace('&uriAuth, NULL, NULL)', '&uriAuth, NULL, &uriToken)', 1)
     fallback = '/admin/api/plugin/hello-sdk/fallback'
     code = code.replace('memset(&menu, 0, sizeof(menu));', f"""
@@ -152,6 +156,7 @@ def main():
             assert not sql('SELECT id FROM auth WHERE plugin_xid=?', (xid,)), event
             assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND status='active'", (xid,)), event
 
+        sql("INSERT INTO menu(id,title,isDelete) VALUES(4294967296,'large',1)")
         for event in ("INSERT ON uris WHEN NEW.uri='/api/plugin/hello-sdk/ping'",
                       "INSERT ON plugin_resource WHEN NEW.resource_type='member_uri_auth'",
                       "INSERT ON plugin_resource WHEN NEW.resource_ref='/api/plugin/hello-sdk/dyn/{name}'",
@@ -171,6 +176,10 @@ def main():
             assert request(port, 'GET', '/api/plugin/hello-sdk/ping')[0] == 404
 
         submit('/admin/plugin/enable', {'name': xid})
+        menu = "SELECT id FROM menu WHERE plugin_xid=? AND isDelete=0"
+        assert sql(menu, (xid,)) == [(2**32 + 1,)]
+        assert sql("SELECT resource_ref FROM plugin_resource WHERE xid=? AND resource_type='menu' AND status='active'",
+                   (xid,)) == [(str(2**32 + 1),)]
         assert request(port, 'GET', fallback, cookie=cookie)[0] == 200
         assert sql('SELECT authID FROM uris WHERE uri=?', (fallback,)) == [(1,)]
         sql('UPDATE uris SET authID=76543, isPersistent=1 WHERE uri=?', (fallback,))
@@ -223,6 +232,7 @@ def main():
             time.sleep(.1)
         enabled, state, new = ownership()
         assert enabled and state == 'running' and new > old, (enabled, state, old, new)
+        assert sql(menu, (xid,)) == [(2**32 + 1,)]
         for table in ('menu', 'auth', 'authGroup'):
             assert sql(f'SELECT count(*) FROM {table} WHERE plugin_xid=? AND isDelete=0', (xid,)) == [(1,)], table
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND generation=? AND status='active'", (xid, old))

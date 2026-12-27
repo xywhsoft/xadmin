@@ -58,9 +58,9 @@ bool Transfer_Start(sqlite3* db, XAdminPluginHandle handle, const char* xid)
 			return false;
 	if (!Transfer_StartFields() || !Content_PrepareMutationPreview(&TransferPreviewSql) || !Transfer_MigrateStages(handle)) return false;
 	char* href = xrtFormat("/admin/view/plugin/%s/pack/content_import_export", xid);
-	XAdminMenuDecl menu = {.key = "content.import-export", .parent_id = Content_PackMenuParent(), .title = "导入导出",
+	XAdminMenuDecl menu = {.key = "content.import-export", .title = "导入导出",
 		.type = 1, .open_type = "_component", .href = href, .sort = 330, .visible = true};
-	bool ok = href && XAdmin_RegisterMenu(handle, &menu, NULL, NULL) == 0;
+	bool ok = href && Content_RegisterPackMenu(handle, &menu) == 0;
 	xrtFree(href);
 	return ok;
 }
