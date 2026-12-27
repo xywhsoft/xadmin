@@ -181,6 +181,7 @@ def main():
         sql(db,'DROP INDEX IF EXISTS ledger_owner')
         process=launch();ready();admin=login()
         assert pending_peers()==0
+        assert sql(db,'SELECT SUM(balance) FROM credit WHERE member_id>=?',(owner+1000,))==[(101,)]
         assert call('GET',history+'2',headers=bearer)[0]==rows
         indexes={r[1] for r in sql(db,'PRAGMA index_list(ledger)')}
         assert 'ledger_owner' in indexes and 'ledger_member' not in indexes

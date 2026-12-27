@@ -87,7 +87,9 @@ static int Billing_ReadAccount(int64_t owner,XBillingAccount* out)
     if(!out || out->size!=sizeof(*out) || !Billing_Ensure(owner))return XBILL_UNAVAILABLE;
     if(!Billing_Begin())return XBILL_UNAVAILABLE;
     bool ok=Billing_Expire(owner);sqlite3_stmt* s=ok?XP_SQL(G_DB,
-        "SELECT cash,reserved,(SELECT COALESCE(SUM(balance),0) FROM credit WHERE member_id=account.member_id),(SELECT COALESCE(SUM(reserved),0) FROM credit WHERE member_id=account.member_id) FROM account WHERE member_id=?"):NULL;
+        "SELECT a.cash,a.reserved,c.total,c.held FROM "
+        "(SELECT COALESCE(SUM(balance),0) AS total,COALESCE(SUM(reserved),0) AS held FROM credit WHERE member_id=?1) c "
+        "JOIN account a ON a.member_id=?1"):NULL;
     if(s)sqlite3_bind_int64(s,1,owner);ok=s && sqlite3_step(s)==SQLITE_ROW;
     if(ok){out->member_id=owner;out->cash=sqlite3_column_int64(s,0);out->cash_reserved=sqlite3_column_int64(s,1);
         out->credit=sqlite3_column_int64(s,2);out->credit_reserved=sqlite3_column_int64(s,3);}
