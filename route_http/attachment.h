@@ -1,85 +1,77 @@
 /* 附件后台管理路由：上传/列表/详情/保存/删除/统计 + 访问入口 + 视图页。 */
 
-/* 上传公共流：multipart 解析 → 约束检查 → 落盘 → 建档。
- * member 侧多收 allowHotlink/accessType/accessLevel/price/priceType 表单字段。 */
+static void Attachment_ReplyData(XS_ResponseObject resp, xvalue* data)
+{
+	xvalue* result = ValueObject();
+	size_t size = 0;
+	char* json = data && result && ValueSetBool(result, "result", true) && ValueSetRef(result, "data", data) ?
+		xrtJsonStringify(result, false, &size) : NULL;
+	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
+	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"附件数据读取失败\"}", 0);
+	xrtFree(json);
+	xrtValueRelease(result);
+}
+
+static bool Attachment_ValidSettings(int64 type, int64 level, int64 price, int64 currency)
+{
+	return type >= 0 && type <= 3 && level >= 0 && level <= INT_MAX &&
+		price >= 0 && price <= XBILL_MAX_AMOUNT / 10000 && currency >= 0 && currency <= INT_MAX;
+}
+
 static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject objResp,
 	xvalue* objSession, int uploaderType)
 {
 	const char* contentType = XAdmin_PluginReqHeader(objReq, "Content-Type");
 	char boundary[74];
-	MultipartPart part;
+	MultipartPart part, file = {0};
+	xstrview model = {0};
 	size_t offset = 0;
 	char* filename = NULL;
 	char* ext = NULL;
 	char* modelName = NULL;
-	int64 recordId = 0;
-	const char* fileData = NULL;
-	size_t fileSize = 0;
-	int allowHotlink = 1, accessType = 0, accessLevel = 0;
-	int64 price = 0;
-	int priceType = 0;
+	xvalue* cfg = uploaderType == 1 ? ValueGet(G_Option, "attachment") : NULL;
+	int64 recordId = 0, price = 0, priceType = 0, accessLevel = 0;
+	int64 allowHotlink = !cfg || ValueBool(cfg, "defaultHotlink");
+	int64 accessType = cfg ? ValueInt(cfg, "defaultAccessType") : 0;
 	int64 uploaderId = ValueInt(objSession, "id");
 	char* xid;
 	char* path;
 	char* fullPath;
-	xvalue* cfg;
 	const AttachmentMime* mime;
 
 	if (!MultipartBoundary(contentType, boundary, sizeof(boundary))) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid content type\"}", 0);
 		return;
 	}
-	while (MultipartNext(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq),
-
-		boundary, strlen(boundary), &offset, &part)) {
-		if (MultipartNameIs(&part, "file")) {
-			fileData = part.data;
-			fileSize = part.size;
-			if (part.filename && part.filenameLen > 0) {
-				filename = xrtStrDupN(part.filename, part.filenameLen);
-				ext = Util_ExtNoDot(filename);
-				if (ext) {
-					char* p;
-					for (p = ext; *p; p++)
-						if (*p >= 'A' && *p <= 'Z') *p += 32;
-				}
-			}
-		} else if (MultipartNameIs(&part, "modelName")) {
-			modelName = xrtStrDupN(part.data, part.size);
-		} else if (MultipartNameIs(&part, "recordId")) {
-			char tmp[24] = {0};
-			size_t n = part.size < 23 ? part.size : 23;
-			memcpy(tmp, part.data, n);
-			recordId = Util_ParseI64(tmp);
-		} else if (uploaderType == 2 && MultipartNameIs(&part, "allowHotlink")) {
-			allowHotlink = (part.size > 0 && part.data[0] == '1') ? 1 : 0;
-		} else if (uploaderType == 2 && MultipartNameIs(&part, "accessType")) {
-			char tmp[8] = {0};
-			size_t n = part.size < 7 ? part.size : 7;
-			memcpy(tmp, part.data, n);
-			accessType = atoi(tmp);
-		} else if (uploaderType == 2 && MultipartNameIs(&part, "accessLevel")) {
-			char tmp[8] = {0};
-			size_t n = part.size < 7 ? part.size : 7;
-			memcpy(tmp, part.data, n);
-			accessLevel = atoi(tmp);
-		} else if (uploaderType == 2 && MultipartNameIs(&part, "price")) {
-			char tmp[24] = {0};
-			size_t n = part.size < 23 ? part.size : 23;
-			memcpy(tmp, part.data, n);
-			price = Util_ParseI64(tmp);
-		} else if (uploaderType == 2 && MultipartNameIs(&part, "priceType")) {
-			char tmp[8] = {0};
-			size_t n = part.size < 7 ? part.size : 7;
-			memcpy(tmp, part.data, n);
-			priceType = atoi(tmp);
+	size_t boundaryLen = strlen(boundary);
+	while (MultipartNext(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq), boundary, boundaryLen, &offset, &part)) {
+		if (MultipartNameIs(&part, "file")) file = part;
+		else if (MultipartNameIs(&part, "modelName")) model = xrtStrViewN(part.data, part.size);
+		else if (part.size) {
+			int64* value;
+			if (MultipartNameIs(&part, "recordId")) value = &recordId;
+			else if (MultipartNameIs(&part, "allowHotlink")) value = &allowHotlink;
+			else if (MultipartNameIs(&part, "accessType")) value = &accessType;
+			else if (MultipartNameIs(&part, "accessLevel")) value = &accessLevel;
+			else if (MultipartNameIs(&part, "price")) value = &price;
+			else if (MultipartNameIs(&part, "priceType")) value = &priceType;
+			else continue;
+			if (!xrtIntParse(xrtStrViewN(part.data, part.size), 10, XNUMBER_PARSE_SPACE, value)) goto invalid;
 		}
 	}
-
-	if (!fileData || fileSize == 0 || !filename || !ext) {
+	if (allowHotlink < 0 || allowHotlink > 1 || !Attachment_ValidSettings(accessType, accessLevel, price, priceType))
+		goto invalid;
+	/* Keep filename and bytes from the same part. Only copy the final values. */
+	size_t fileSize = file.size;
+	if (fileSize && file.filenameLen) {
+		filename = xrtStrDupN(file.filename, file.filenameLen);
+		if (filename) ext = Util_ExtNoDot(filename);
+	}
+	if (!filename || !ext) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"No file uploaded\"}", 0);
 		goto done;
 	}
+	for (char* p = ext; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 32;
 	if (!Attachment_IsExtAllowed(ext)) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"File type not allowed\"}", 0);
 		goto done;
@@ -90,6 +82,7 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 		goto done;
 	}
 
+	if (model.Size && !(modelName = xrtStrDupN(model.Data, model.Size))) goto invalid;
 	xid = Util_Token();
 	path = xid ? Attachment_GeneratePath(modelName, xid, ext) : NULL;
 	fullPath = path ? xrtPathJoin(AttachmentPath, path) : NULL;
@@ -99,11 +92,6 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 		goto done;
 	}
 	mime = Attachment_GetMime(ext);
-	if (uploaderType == 1) {
-		cfg = ValueGet(G_Option, "attachment");
-		allowHotlink = cfg ? (ValueBool(cfg, "defaultHotlink") ? 1 : 0) : 1;
-		accessType = cfg ? (int)ValueInt(cfg, "defaultAccessType") : 0;
-	}
 	bool stored = false, committed = false;
 	const char* failure = "{\"result\":false,\"message\":\"Failed to save record\"}";
 	if (DB_BeginWrite()) {
@@ -119,16 +107,18 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 		else if (Attachment_Add(xid, filename, ext, mime ? mime->mime : "application/octet-stream",
 			fileSize, path, modelName, recordId, uploaderId, uploaderType,
 			allowHotlink, accessType, accessLevel, price, priceType)) {
-			stored = xrtFileWriteAtomic(fullPath, (xbytesview){(cbytes)fileData, fileSize});
+			stored = xrtFileWriteAtomic(fullPath, (xbytesview){(cbytes)file.data, fileSize});
 			if (!stored) failure = "{\"result\":false,\"message\":\"Failed to save file\"}";
 		}
 		committed = DB_EndWrite(stored);
 	}
 	if (committed) {
-		str json = xrtFormat("{\"result\":true,\"data\":{\"xid\":\"%s\",\"filename\":\"%s\",\"ext\":\"%s\",\"size\":%lld,\"url\":\"/attachment?xid=%s\"}}",
-			xid, filename, ext, (long long)fileSize, xid);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, 0);
-		xrtFree(json);
+		xvalue* data = ValueObject();
+		bool ok = data && ValueSetText(data, "xid", xid) && ValueSetText(data, "filename", filename) &&
+			ValueSetText(data, "ext", ext) && ValueSetInt(data, "size", fileSize) &&
+			ValueSetOwnedText(data, "url", xrtFormat("/attachment?xid=%s", xid));
+		Attachment_ReplyData(objResp, ok ? data : NULL);
+		xrtValueRelease(data);
 	} else {
 		if (stored && !xrtFileDelete(fullPath))
 			printf("[attachment][error] could not remove unregistered upload %s\n", xid);
@@ -137,7 +127,9 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 	xrtFree(fullPath);
 	xrtFree(path);
 	xrtFree(xid);
-
+	goto done;
+invalid:
+	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid attachment metadata\"}", 0);
 done:
 	xrtFree(filename);
 	xrtFree(ext);
@@ -264,14 +256,21 @@ void Request_Attachment_Save(XS_ServerObject objServer, XS_HostObject objHost, X
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Missing xid\"}", 0);
 		return;
 	}
+	int64 type = ValueInt(form, "accessType"), level = ValueInt(form, "accessLevel");
+	int64 price = ValueInt(form, "price"), currency = ValueInt(form, "priceType");
+	if (!Attachment_ValidSettings(type, level, price, currency)) {
+		xrtValueRelease(form);
+		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid attachment metadata\"}", 0);
+		return;
+	}
 	if (sqlite3_prepare_v3(G_DB,
 		"UPDATE attachment SET allowHotlink=?, accessType=?, accessLevel=?, price=?, priceType=?, remark=? WHERE xid=? AND isDelete=0",
 		-1, 0, &stmt, NULL) == SQLITE_OK) {
 		sqlite3_bind_int(stmt, 1, ValueBool(form, "allowHotlink") ? 1 : 0);
-		sqlite3_bind_int(stmt, 2, (int)ValueInt(form, "accessType"));
-		sqlite3_bind_int(stmt, 3, (int)ValueInt(form, "accessLevel"));
-		sqlite3_bind_int64(stmt, 4, ValueInt(form, "price"));
-		sqlite3_bind_int(stmt, 5, (int)ValueInt(form, "priceType"));
+		sqlite3_bind_int(stmt, 2, (int)type);
+		sqlite3_bind_int(stmt, 3, (int)level);
+		sqlite3_bind_int64(stmt, 4, price);
+		sqlite3_bind_int(stmt, 5, (int)currency);
 		str remark = ValueText(form, "remark");
 		sqlite3_bind_text(stmt, 6, remark ? remark : "", -1, NULL);
 		sqlite3_bind_text(stmt, 7, xid, -1, NULL);
@@ -326,17 +325,6 @@ void Request_Attachment_Delete(XS_ServerObject objServer, XS_HostObject objHost,
 		"{\"result\":true,\"message\":\"附件已删除，但磁盘文件清理失败，请检查文件权限\"}", 0);
 }
 
-static void Attachment_ReplyData(XS_ResponseObject resp, xvalue* data)
-{
-	xvalue* result = ValueObject();
-	size_t size = 0;
-	char* json = data && result && ValueSetBool(result, "result", true) && ValueSetRef(result, "data", data) ?
-		xrtJsonStringify(result, false, &size) : NULL;
-	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
-	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"附件数据读取失败\"}", 0);
-	xrtFree(json);
-	xrtValueRelease(result);
-}
 
 /* 模型和扩展名分组来自同一条查询。总量只累加模型分组，避免再扫描附件表。 */
 void Request_Attachment_Stats(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

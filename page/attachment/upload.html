@@ -67,7 +67,11 @@
 	<div class="layui-form-item">
 		<label class="layui-form-label">允许外链</label>
 		<div class="layui-input-block">
-			<input type="checkbox" name="allowHotlink" lay-skin="switch" lay-text="是|否" checked>
+			<select name="allowHotlink">
+				<option value="" selected>使用系统默认设置</option>
+				<option value="1">允许</option>
+				<option value="0">禁止</option>
+			</select>
 		</div>
 	</div>
 	
@@ -75,7 +79,8 @@
 		<label class="layui-form-label">访问类型</label>
 		<div class="layui-input-block">
 			<select name="accessType" lay-filter="accessType">
-				<option value="0" selected>公开</option>
+				<option value="" selected>使用系统默认设置</option>
+				<option value="0">公开</option>
 				<option value="1">登录可见</option>
 				<option value="2">付费下载</option>
 				<option value="3">权限级别</option>
@@ -141,23 +146,18 @@ layui.use(['form', 'upload'], function(){
 		before: function(obj){
 			layer.load(1);
 		},
-		data: function(){
-			return {
-				allowHotlink: $('input[name="allowHotlink"]').prop('checked') ? '1' : '0',
-				accessType: $('select[name="accessType"]').val(),
-				accessLevel: $('input[name="accessLevel"]').val() || '0',
-				price: $('input[name="price"]').val() || '0'
-			};
+		data: {
+			allowHotlink: () => $('select[name="allowHotlink"]').val(),
+			accessType: () => $('select[name="accessType"]').val(),
+			accessLevel: () => $('input[name="accessLevel"]').val() || '0',
+			price: () => $('input[name="price"]').val() || '0'
 		},
 		done: function(res){
 			layer.closeAll('loading');
 			var $result = $('#uploadResult');
 			if ( res.result ) {
-				$result.removeClass('error').addClass('success').html(
-					'<strong>上传成功</strong><br>' +
-					'文件名：' + res.data.filename + '<br>' +
-					'大小：' + formatSize(res.data.size)
-				).show();
+				$result.removeClass('error').addClass('success').html('<strong>上传成功</strong><br>')
+					.append($('<span>').text('文件名：' + res.data.filename), '<br>大小：' + formatSize(res.data.size)).show();
 				if (mediaPicker) {
 					window.opener.postMessage({type: 'xadminAttachmentUploaded', data: res.data}, window.location.origin);
 				}
@@ -166,9 +166,8 @@ layui.use(['form', 'upload'], function(){
 					parent.layui.table.reloadData('Table_Attachment_List');
 				}
 			} else {
-				$result.removeClass('success').addClass('error').html(
-					'<strong>上传失败</strong><br>' + (res.message || '未知错误')
-				).show();
+				$result.removeClass('success').addClass('error').html('<strong>上传失败</strong><br>')
+					.append($('<span>').text(res.message || '未知错误')).show();
 			}
 		},
 		error: function(){

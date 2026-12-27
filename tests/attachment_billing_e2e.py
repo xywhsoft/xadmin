@@ -130,6 +130,18 @@ def main():
             assert not result['result'] and not (target / 'data/uploads/quota').exists()
         assert sql(main_db, 'SELECT COUNT(*) FROM attachment') == [(3,)]
         sql(main_db, "DELETE FROM attachment WHERE xid IN ('a','b','c')")
+        settings = dict(allowHotlink='0', accessType='2', price='90', recordId='1'.zfill(23) + '9')
+        mime, upload = multipart(settings, 'file', r'report\"draft.ZIP', b'report')
+        posted = call('POST', '/admin/attachment/upload', upload, admin, {'Content-Type': mime})[0]['data']
+        assert posted['filename'] == 'report"draft.ZIP' and posted['ext'] == 'zip'
+        detail = call('GET', '/admin/attachment/get?xid=' + posted['xid'], cookie=admin)[0]['data']
+        assert not detail['allowHotlink'] and (detail['accessType'], detail['price'], detail['recordId']) == (2, 90, 19)
+        assert request(args.port, 'GET', posted['url'])[0] == 401
+        assert not call('POST', '/admin/attachment/save', dict(xid=posted['xid'], accessType=2**32), admin)[0]['result']
+        for invalid in (dict(recordId='9' * 30), dict(accessLevel='2147483648'), dict(price='-1')):
+            mime, upload = multipart(invalid, 'file', 'file.zip', b'test')
+            assert not call('POST', '/admin/attachment/upload', upload, admin, {'Content-Type': mime})[0]['result']
+        assert sql(main_db, 'SELECT accessType FROM attachment') == [(2,)]
         buyer = call('POST', '/api/v1/register', {'username': 'attachment_buyer', 'password': PASSWORD}, status=201)[0]['data']['id']
         seller = call('POST', '/api/v1/register', {'username': 'attachment_seller', 'password': PASSWORD}, status=201)[0]['data']['id']
         tokens = call('POST', '/api/v1/login', {'identifier': 'attachment_buyer', 'password': PASSWORD})[0]['data']
