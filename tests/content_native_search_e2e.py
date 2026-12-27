@@ -145,6 +145,8 @@ def main():
         assert query(None)['count'] >= 4
         rank = actual['data'][0]
         assert rank['seoMeta']['title'] == 'A needle archive'
+        assert rank['exactPhraseScore'] == 2 * actual['exactPhraseWeight']
+        assert rank['termCoverageScore'] == actual['termCoverageWeight']
         assert rank['searchScore'] == sum(rank[field] for field in ('searchBaseScore', 'exactPhraseScore',
             'termCoverageScore', 'cjkBigramScore', 'freshnessScore'))
         assert actual['titleWeight'] == 73 and actual['prefixTitleWeight'] == 61 and actual['maxResultLimit'] == 3
@@ -244,9 +246,16 @@ def main():
         assert rows('SELECT postings_dirty FROM content_search_index WHERE content_id=?', (first,)) == [(1,)]
         model['capabilities'].pop()
         internal['public'] = False
+        config.update(summaryWeight=0, bodyWeight=0)
         build('native-core')
         api('POST', '/admin/plugin/reload', {'name': xid})
         assert ids(query('fresh match safe')) == [first] and query('legacy searchable')['count'] == 0
+        # A hit in a zero-weight field still contributes to phrase and term coverage.
+        result = query('FRESH')
+        hit = result['data'][0]
+        assert hit['id'] == first and hit['searchBaseScore'] == 0
+        assert hit['exactPhraseScore'] == result['exactPhraseWeight'] > 0
+        assert hit['termCoverageScore'] == result['termCoverageWeight'] > 0
         assert rows('SELECT id FROM content_search_index WHERE content_id=?', (first,)) == [(old_index_id,)]
         assert stats()['dirtyCount'] == 0 and stats()['missingCount'] == 0
 

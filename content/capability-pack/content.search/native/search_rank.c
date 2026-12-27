@@ -125,12 +125,18 @@ void Search_Rank(const SearchTerms* terms, const char* const text[4], int64 upda
 	if (weights[SEARCH_PREFIX] && xrtStrCaseStarts(fields[0], prefix))
 		score->base += weights[SEARCH_PREFIX];
 	static const enum SearchWeight parts[] = {SEARCH_TITLE, SEARCH_KEYWORD, SEARCH_SUMMARY, SEARCH_BODY};
+	/* With one literal and no gaps the field, phrase and coverage tests coincide. */
+	bool literal = terms->segmentCount == 1;
 	for (int i = 0; i < 4; i++) {
-		if (weights[parts[i]] && Search_Matches(terms, fields[i])) score->base += weights[parts[i]];
-		if (!score->phrase && weights[SEARCH_PHRASE] && xrtStrCaseContains(fields[i], normalized))
+		bool phrase = !score->phrase && weights[SEARCH_PHRASE];
+		bool coverage = !score->coverage && weights[SEARCH_COVERAGE];
+		bool match = (weights[parts[i]] || (literal && (phrase || coverage))) && Search_Matches(terms, fields[i]);
+		if (match) score->base += weights[parts[i]];
+		if (literal && match) score->coverage = weights[SEARCH_COVERAGE];
+		if (phrase && (literal ? match : xrtStrCaseContains(fields[i], normalized)))
 			score->phrase = (i == 0 ? 2 : 1) * weights[SEARCH_PHRASE];
 	}
-	if (weights[SEARCH_COVERAGE])
+	if (!literal && weights[SEARCH_COVERAGE])
 		score->coverage = weights[SEARCH_COVERAGE] * Search_Coverage(terms->terms, terms->termCount, fields);
 	if (weights[SEARCH_BIGRAM])
 		score->bigram = weights[SEARCH_BIGRAM] * Search_Coverage(terms->bigrams, terms->bigramCount, fields);
