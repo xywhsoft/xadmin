@@ -109,7 +109,7 @@ void Request_View_Member_User_Balance(XS_ServerObject objServer, XS_HostObject o
 static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)
 {
 	/* 前端已给 LIKE 模式加通配符，按原样绑定。 */
-	char local[128], *search = Table_Search(req, local, sizeof(local));
+	char local[128], *search = Table_Filter(req, "search", local, sizeof(local));
 	if (!search) { Table_Error(resp); return; }
 	sqlite3_stmt* total = *search ? stmt_member_count_sel : stmt_member_count_all;
 	sqlite3_stmt* stmt = *search ? stmt_member_sel : stmt_member_all;

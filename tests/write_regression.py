@@ -360,6 +360,11 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     _, empty = call('GET', path + '&limit=100&page=9223372036854775807')
     assert empty['count'] == 1 and not empty['data'] and empty['plugins'] == listing['plugins']
     assert call('GET', '/admin/auth/uris?plugin=__core__&search=write_ns')[1]['count'] == 0
+    assert call('GET', '/admin/auth/uris?plugin=__all__&search=write_ns')[1]['count'] == 1
+    prefix = 'p' * 95
+    execute('UPDATE uris SET plugin_xid=? WHERE id=?', (prefix, uri_id))
+    assert call('GET', '/admin/auth/uris?plugin=' + prefix)[1]['count'] == 1
+    assert call('GET', '/admin/auth/uris?plugin=' + prefix + 'x')[1]['count'] == 0
     execute('DELETE FROM uris WHERE id=?', (uri_id,))
 
     # URI edits must not mutate in-memory authorization on a failed SQL write.

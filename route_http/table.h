@@ -123,16 +123,16 @@ static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const Table
 	else Table_Error(resp);
 }
 
-static char* Table_Search(XS_RequestObject req, char* local, size_t size)
+static char* Table_Filter(XS_RequestObject req, const char* key, char* local, size_t size)
 {
-	char* search;
-	XA_ReadParam(xrtStrViewN(req->query, req->query_size), '&', "search", local, size, true, &search);
-	return search;
+	char* text;
+	XA_ReadParam(xrtStrViewN(req->query, req->query_size), '&', key, local, size, true, &text);
+	return text;
 }
 
 static void Table_SearchPage(XS_RequestObject req, XS_ResponseObject resp, TableQuery* query, const char* matching)
 {
-	char local[128], *search = Table_Search(req, local, sizeof(local));
+	char local[128], *search = Table_Filter(req, "search", local, sizeof(local));
 	if (!search) { Table_Error(resp); return; }
 	if (*search) {
 		query->source = matching;
@@ -146,7 +146,7 @@ static void Table_SearchPage(XS_RequestObject req, XS_ResponseObject resp, Table
 static void Table_List(XS_RequestObject req, XS_ResponseObject resp, DBList* list,
 	const char* message, void (*fill)(xvalue*, sqlite3_stmt*), const char* scope, bool (*extra)(xvalue*))
 {
-	char local[128], *search = Table_Search(req, local, sizeof(local));
+	char local[128], *search = Table_Filter(req, "search", local, sizeof(local));
 	if (!search) { Table_Error(resp); return; }
 	TableQuery query = {
 		NULL, NULL, NULL, fill, 0, {scope, search}, 10,

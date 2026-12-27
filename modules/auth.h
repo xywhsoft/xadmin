@@ -1,4 +1,5 @@
 static DBList authUsers, authRoles, authGroups, authPermissions, authUris;
+static sqlite3_stmt *authPluginTotal, *authPluginMatching;
 
 #define AUTH_URI_COLUMNS "id, authID, uri, isBackend, needAuth, needLog, keepActive, isPersistent"
 #define AUTH_URI_SELECT "SELECT " AUTH_URI_COLUMNS " FROM uris"
@@ -31,13 +32,19 @@ static bool Auth_CompileSQL(void)
 		"a.id,a.groupID,a.name,a.desc,a.sort,a.createTime,a.updateTime,g.name",
 		"auth a JOIN authGroup g ON g.id=a.groupID WHERE a.isDelete=0",
 		" AND (a.name LIKE ?1 OR a.desc LIKE ?1)", "a.sort,a.id")) return false;
+	const char* uriSearch = " AND (u.uri LIKE ?2 OR u.desc LIKE ?2 OR u.namespace LIKE ?2 OR u.plugin_xid LIKE ?2)";
 	if (!DB_PrepareList(&authUris,
 		"u.id,u.authID,u.uri,u.desc,u.isBackend,u.needAuth,u.needLog,u.keepActive,u.sort,u.createTime,u.updateTime,"
 		"(SELECT name FROM auth WHERE id=u.authID),(SELECT name FROM memberAuth WHERE id=u.authID),"
 		"u.isPersistent,u.namespace,u.plugin_xid,u.plugin_generation,u.routeActive",
 		"uris u WHERE CASE ?1 WHEN '__all__' THEN 1 WHEN '__core__' THEN (u.plugin_xid IS NULL OR u.plugin_xid='') "
-		"ELSE u.plugin_xid=?1 END",
-		" AND (u.uri LIKE ?2 OR u.desc LIKE ?2 OR u.namespace LIKE ?2 OR u.plugin_xid LIKE ?2)", "u.sort,u.id")) return false;
+		"ELSE u.plugin_xid=?1 END", uriSearch, "u.sort,u.id")) return false;
+	/* Count one plugin via idx_uris_plugin. Keep ordered pages on the sort
+	 * index so a plugin owning most routes does not need a temporary sort. */
+	const char* onePlugin = "uris u WHERE u.plugin_xid=?1";
+	authPluginTotal = DB_PageSQL("COUNT(*)", onePlugin, "", NULL, SQL_PREPARE_DEFAULT);
+	authPluginMatching = DB_PageSQL("COUNT(*)", onePlugin, uriSearch, NULL, SQL_PREPARE_DEFAULT);
+	if (!authPluginTotal || !authPluginMatching) return false;
 
 	// 棰勭紪璇?SQL 璇彞 - uris 琛?
 	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO uris (authID, uri, desc, sort, maskBody, createTime, updateTime, isPersistent, namespace) VALUES (1, ?, \"\", 0, ?, ?, ?, 0, 'auto');", -1, SQL_PREPARE_DEFAULT, &stmt_uris_add, NULL);
@@ -557,6 +564,8 @@ void Auth_Unit()
 	DB_FreeList(&authGroups);
 	DB_FreeList(&authPermissions);
 	DB_FreeList(&authUris);
+	sqlite3_finalize(authPluginTotal);
+	sqlite3_finalize(authPluginMatching);
 	sqlite3_finalize(stmt_uris_add);
 	sqlite3_finalize(stmt_uris_del);
 	sqlite3_finalize(stmt_uris_put);

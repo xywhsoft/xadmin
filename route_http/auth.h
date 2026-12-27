@@ -1184,9 +1184,15 @@ static bool Auth_URIPlugins(xvalue* result)
 void Request_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char plugin[96] = {0};
-		xsReqQueryValue(objReq, "plugin", plugin, sizeof(plugin));
-		Table_List(objReq, objResp, &authUris, "接口数据获取成功！", Auth_FillURIs, *plugin ? plugin : "__all__", Auth_URIPlugins);
+		char local[96], *plugin = Table_Filter(objReq, "plugin", local, sizeof(local));
+		if (!plugin) { Table_Error(objResp); return; }
+		DBList list = authUris;
+		if (*plugin && strcmp(plugin, "__all__") && strcmp(plugin, "__core__")) {
+			list.all.total = authPluginTotal;
+			list.matching.total = authPluginMatching;
+		}
+		Table_List(objReq, objResp, &list, "接口数据获取成功！", Auth_FillURIs, *plugin ? plugin : "__all__", Auth_URIPlugins);
+		if (plugin != local) xrtFree(plugin);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
 		
 		// 更新接口信息
