@@ -1,17 +1,5 @@
 /* 附件后台管理路由：上传/列表/详情/保存/删除/统计 + 访问入口 + 视图页。 */
 
-static void Attachment_ReplyData(XS_ResponseObject resp, xvalue* data)
-{
-	xvalue* result = ValueObject();
-	size_t size = 0;
-	char* json = data && result && ValueSetBool(result, "result", true) && ValueSetRef(result, "data", data) ?
-		xrtJsonStringify(result, false, &size) : NULL;
-	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
-	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"附件数据读取失败\"}", 0);
-	xrtFree(json);
-	xrtValueRelease(result);
-}
-
 static bool Attachment_ValidSettings(int64 type, int64 level, int64 price, int64 currency)
 {
 	return type >= 0 && type <= 3 && level >= 0 && level <= INT_MAX &&
@@ -117,7 +105,7 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 		bool ok = data && ValueSetText(data, "xid", xid) && ValueSetText(data, "filename", filename) &&
 			ValueSetText(data, "ext", ext) && ValueSetInt(data, "size", fileSize) &&
 			ValueSetOwnedText(data, "url", xrtFormat("/attachment?xid=%s", xid));
-		Attachment_ReplyData(objResp, ok ? data : NULL);
+		Table_ReplyData(objResp, ok ? data : NULL, "{\"result\":false,\"message\":\"附件数据读取失败\"}");
 		xrtValueRelease(data);
 	} else {
 		if (stored && !xrtFileDelete(fullPath))
@@ -335,7 +323,7 @@ void Request_Attachment_Stats(XS_ServerObject objServer, XS_HostObject objHost, 
 	xrtValueRelease(total);
 	xrtValueRelease(models);
 	xrtValueRelease(exts);
-	Attachment_ReplyData(objResp, ok ? data : NULL);
+	Table_ReplyData(objResp, ok ? data : NULL, "{\"result\":false,\"message\":\"附件数据读取失败\"}");
 	xrtValueRelease(data);
 }
 

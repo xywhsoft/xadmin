@@ -13,6 +13,19 @@ typedef struct TableQuery {
 	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
 } TableQuery;
 
+/* data 由调用方持有，失败时不发布空结果。 */
+static void Table_ReplyData(XS_ResponseObject resp, const xvalue* data, const char* errorJson)
+{
+	xvalue* result = ValueObject();
+	size_t size = 0;
+	char* json = data && result && ValueSetBool(result, "result", true) && ValueSetRef(result, "data", data) ?
+		xrtJsonStringify(result, false, &size) : NULL;
+	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
+	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, errorJson, 0);
+	xrtFree(json);
+	xrtValueRelease(result);
+}
+
 static void Table_Error(XS_ResponseObject resp)
 {
 	xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"分页查询失败\"}", 0);

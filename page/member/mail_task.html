@@ -129,6 +129,7 @@ layui.use(['table', 'layer'], function(){
 			document.getElementById('Mail_Queue_Rate').innerText = (data.ratePerMinute || 0) + ' / 分钟';
 			document.getElementById('Mail_Queue_Last').innerText = lastText;
 		}).catch(function(){
+			document.querySelectorAll('#Mail_Queue_Status span').forEach(function(item){ item.innerText = '-'; });
 			document.getElementById('Mail_Queue_Running').innerText = '读取失败';
 		});
 	}

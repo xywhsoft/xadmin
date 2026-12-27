@@ -80,17 +80,9 @@ void Request_Member_Mail_Status(XS_ServerObject objServer, XS_HostObject objHost
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	{
-		xvalue* ret = ValueObject();
-		size_t size = 0;
-		char* json;
-		ValueSetBool(ret, "result", true);
-		ValueSetOwn(ret, "data", Mail_QueueStatus());
-		json = xrtJsonStringify(ret, false, &size);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, 0);
-		xrtFree(json);
-		xrtValueRelease(ret);
-	}
+	xvalue* status = Mail_QueueStatus();
+	Table_ReplyData(objResp, status, "{\"result\":false,\"message\":\"邮件队列状态读取失败\"}");
+	xrtValueRelease(status);
 }
 
 // 触发队列立即执行

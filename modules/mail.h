@@ -506,35 +506,32 @@ static int32 Mail_ThreadProc(ptr param)
 static xvalue* Mail_QueueStatus(void)
 {
 	const xvalue* cfg = Mail_GlobalOption();
-	xvalue* status = ValueObject();
 	sqlite3_stmt* stmt = NULL;
-	int64 interval = Mail_ScanInterval(cfg);
-	int64 pending = 0;
+	int64 interval = Mail_ScanInterval(cfg), pending = -1;
 	int64 concurrency = Mail_GetInt(cfg, "mail_queue_concurrency", 5);
-
 	if (concurrency < 1) concurrency = 1;
 	if (concurrency > 32) concurrency = 32;
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT COUNT(*) FROM mail_task WHERE status = 'pending' AND nextRetryAt <= ?",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs());
-		if (sqlite3_step(stmt) == SQLITE_ROW) pending = sqlite3_column_int64(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
-	ValueSetBool(status, "enabled", Mail_Enabled(cfg));
-	ValueSetBool(status, "queueEnabled", Mail_GetBool(cfg, "mail_queue_enabled", true));
-	ValueSetInt(status, "scanIntervalSec", interval);
-	ValueSetInt(status, "ratePerMinute", Mail_GetInt(cfg, "mail_rate_limit_per_minute", 60));
-	ValueSetInt(status, "batchLimit", Mail_BatchLimit(cfg, interval));
-	ValueSetInt(status, "concurrency", concurrency);
-	ValueSetInt(status, "pendingCount", pending);
-	ValueSetBool(status, "running", G_MailRunning);
-	ValueSetInt(status, "lastSuccess", G_MailLastSuccess);
-	ValueSetInt(status, "lastFail", G_MailLastFail);
-	ValueSetInt(status, "lastRunTime", G_MailLastRun);
-	ValueSetInt(status, "lastLimit", G_MailLastLimit);
-	ValueSetInt(status, "lastConcurrency", G_MailLastRun ? 1 : 0);
-	return status;
+	if (sqlite3_prepare_v2(G_DB, "SELECT COUNT(*) FROM mail_task WHERE status='pending' AND nextRetryAt<=?",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs()) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW) pending = sqlite3_column_int64(stmt, 0);
+	sqlite3_finalize(stmt);
+	if (pending < 0) return NULL;
+	xvalue* status = ValueObject();
+	if (status && ValueSetBool(status, "enabled", Mail_Enabled(cfg)) &&
+		ValueSetBool(status, "queueEnabled", Mail_GetBool(cfg, "mail_queue_enabled", true)) &&
+		ValueSetInt(status, "scanIntervalSec", interval) &&
+		ValueSetInt(status, "ratePerMinute", Mail_GetInt(cfg, "mail_rate_limit_per_minute", 60)) &&
+		ValueSetInt(status, "batchLimit", Mail_BatchLimit(cfg, interval)) &&
+		ValueSetInt(status, "concurrency", concurrency) &&
+		ValueSetInt(status, "pendingCount", pending) &&
+		ValueSetBool(status, "running", G_MailRunning) &&
+		ValueSetInt(status, "lastSuccess", G_MailLastSuccess) &&
+		ValueSetInt(status, "lastFail", G_MailLastFail) &&
+		ValueSetInt(status, "lastRunTime", G_MailLastRun) &&
+		ValueSetInt(status, "lastLimit", G_MailLastLimit) &&
+		ValueSetInt(status, "lastConcurrency", G_MailLastRun ? 1 : 0)) return status;
+	xrtValueRelease(status);
+	return NULL;
 }
 
 static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const char* groupIds,

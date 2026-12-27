@@ -346,6 +346,14 @@ def main(tls=False):
             assert sent['recipientCount'] == len(expected) and [r[0] for r in recipients] == expected
         assert send('groups', f'{group},2,2', mail=True) == {'created': 2, 'skipped': 1}
         assert sql('SELECT memberId,status FROM mail_task ORDER BY id') == [(mid, 'pending'), (9101, 'pending')]
+        queue = '/admin/member/mail/status'
+        sql('ALTER TABLE mail_task RENAME TO offline')
+        try:
+            status, _, raw = r(port, 'GET', queue, cookie=ck)
+            assert status == 500 and not json.loads(raw)['result'] and 'data' not in json.loads(raw)
+        finally:
+            sql('ALTER TABLE offline RENAME TO mail_task')
+        assert json.loads(r(port, 'GET', queue, cookie=ck)[2])['data']['pendingCount'] == 2
 
         def tasks(query):
             status, _, raw = r(port, 'GET', '/admin/member/mail?' + query, cookie=ck)
