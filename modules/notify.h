@@ -45,12 +45,15 @@ static bool Notify_ParseIDText(const char* text, xvalue* ids)
 	return true;
 }
 
+#define NOTIFY_ACTIVE_MEMBERS " FROM member WHERE id>0 AND isDelete=0 AND status=1"
+#define NOTIFY_INSERT_RECIPIENT "INSERT INTO notify_recipient(messageId,memberId,isRead,readTime,isDelete,deleteTime,createTime) "
+
 /* 群发直接遍历会员表。定向发送按首次出现的 ID 顺序去重，组内按会员编号排序。 */
 static sqlite3_stmt* Notify_OpenRecipients(const char* sendType, const char* memberIds, const char* groupIds)
 {
 	sqlite3_stmt* stmt = NULL;
 	if (sendType && !strcmp(sendType, "all")) {
-		if (sqlite3_prepare_v2(G_DB, "SELECT id,email FROM member WHERE id>0 AND isDelete=0 AND status=1 ORDER BY id",
+		if (sqlite3_prepare_v2(G_DB, "SELECT id,email" NOTIFY_ACTIVE_MEMBERS " ORDER BY id",
 			-1, &stmt, NULL) != SQLITE_OK) return NULL;
 		return stmt;
 	}
@@ -92,7 +95,10 @@ bool Notify_Send(const char* sendType, const char* memberIds, const char* groupI
 		if (outMessage) *outMessage = xrtStrDup("标题和内容不能为空");
 		return false;
 	}
-	sqlite3_stmt* recipients = Notify_OpenRecipients(sendType, memberIds, groupIds);
+	bool all = sendType && !strcmp(sendType, "all");
+	sqlite3_stmt* recipients = NULL;
+	if (all) sqlite3_prepare_v2(G_DB, "SELECT COUNT(*)" NOTIFY_ACTIVE_MEMBERS, -1, &recipients, NULL);
+	else recipients = Notify_OpenRecipients(sendType, memberIds, groupIds);
 	if (!recipients || !DB_BeginWrite()) {
 		sqlite3_finalize(recipients);
 		if (outMessage) *outMessage = xrtStrDup("收件人构建失败");
@@ -109,20 +115,29 @@ bool Notify_Send(const char* sendType, const char* memberIds, const char* groupI
 	sqlite3_bind_int64(stmtMessage, 6, now);
 	if (!DB_Write(stmtMessage, true)) goto cleanup;
 	messageId = sqlite3_last_insert_rowid(G_DB);
-	if (sqlite3_prepare_v2(G_DB,
-		"INSERT INTO notify_recipient(messageId,memberId,isRead,readTime,isDelete,deleteTime,createTime) "
-		"VALUES(?,?,0,0,0,0,?)", -1, &stmtRecipient, NULL) != SQLITE_OK) goto cleanup;
-	sqlite3_bind_int64(stmtRecipient, 1, messageId);
-	sqlite3_bind_int64(stmtRecipient, 3, now);
-	int rc;
-	while ((rc = sqlite3_step(recipients)) == SQLITE_ROW) {
-		sqlite3_bind_int64(stmtRecipient, 2, sqlite3_column_int64(recipients, 0));
-		if (sqlite3_step(stmtRecipient) != SQLITE_DONE || sqlite3_changes(G_DB) != 1) goto cleanup;
-		sqlite3_reset(stmtRecipient);
-		count++;
+	if (sqlite3_prepare_v2(G_DB, all
+		? NOTIFY_INSERT_RECIPIENT "SELECT ?1,id,0,0,0,0,?2" NOTIFY_ACTIVE_MEMBERS " ORDER BY id"
+		: NOTIFY_INSERT_RECIPIENT "VALUES(?1,?3,0,0,0,0,?2)", -1, &stmtRecipient, NULL) != SQLITE_OK ||
+		sqlite3_bind_int64(stmtRecipient, 1, messageId) != SQLITE_OK ||
+		sqlite3_bind_int64(stmtRecipient, 2, now) != SQLITE_OK) goto cleanup;
+	if (all) {
+		/* 消息已写入，同一写事务中核对人数，防止触发器 IGNORE 造成部分群发。 */
+		if (sqlite3_step(recipients) != SQLITE_ROW) goto cleanup;
+		count = sqlite3_column_int64(recipients, 0);
+		sqlite3_reset(recipients);
+		ok = count > 0 && DB_Write(stmtRecipient, false) && sqlite3_changes64(G_DB) == count;
+	} else {
+		int rc;
+		while ((rc = sqlite3_step(recipients)) == SQLITE_ROW) {
+			if (sqlite3_bind_int64(stmtRecipient, 3, sqlite3_column_int64(recipients, 0)) != SQLITE_OK ||
+				sqlite3_step(stmtRecipient) != SQLITE_DONE || sqlite3_changes(G_DB) != 1) goto cleanup;
+			sqlite3_reset(stmtRecipient);
+			count++;
+		}
+		if (rc != SQLITE_DONE) goto cleanup;
+		ok = count > 0;
 	}
-	ok = rc == SQLITE_DONE && count > 0;
-	if (rc == SQLITE_DONE && !count && outMessage) *outMessage = xrtStrDup("没有匹配到可用的前台用户");
+	if (!count && outMessage) *outMessage = xrtStrDup("没有匹配到可用的前台用户");
 
 cleanup:
 	sqlite3_finalize(stmtMessage);

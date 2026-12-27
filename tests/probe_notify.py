@@ -395,10 +395,10 @@ def main(tls=False):
             assert status == 200 and reply['result'] is ok, reply
             return reply.get('data')
 
-        assert send('all')['recipientCount'] == 3
         assert send('single', str(mid))['recipientCount'] == 1
         send('users', '9102 9103 9223372036854775808', ok=False)
-        for kind, ids, expected in [('groups', f'2,2 {group}', [9101, 9104, mid]),
+        for kind, ids, expected in [('all', '', sorted([mid, 9101, 9104])),
+                                    ('groups', f'2,2 {group}', [9101, 9104, mid]),
                                     ('users', f'9101,{mid},9101 9103', [9101, mid])]:
             sent = send(kind, ids)
             recipients = sql('SELECT memberId FROM notify_recipient WHERE messageId=? ORDER BY id', (sent['id'],))
@@ -521,8 +521,14 @@ def main(tls=False):
                 before = counts()
                 sql(f'CREATE TRIGGER skip BEFORE INSERT ON {table} {condition} BEGIN SELECT RAISE({action}); END')
                 send('users', f'{mid},9101', mail=table == 'mail_task', ok=False)
+                if table == 'notify_recipient':
+                    send('all', ok=False)
                 assert counts() == before
                 sql('DROP TRIGGER skip')
+        sql('UPDATE member SET status=0')
+        before = counts()
+        send('all', ok=False)
+        assert counts() == before
         print('PASS notification lifecycle, ordered unique recipients, isolated mail queue, send and batch update rollback')
         check_smtp(port, ck, target / 'temp' if tls else None)
 
