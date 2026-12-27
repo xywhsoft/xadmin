@@ -104,6 +104,9 @@ def check_worker():
         source = source[:start] + '\n{\n' + code + source[source.index('\n}', start):]
     if 'xrtSmtpClientOpen(' in source or 'xrtNetEngineCreate(' in source:
         raise RuntimeError('Mail transport was not isolated')
+    # Observe the new worker deferring a real batch without relying on reload timing.
+    deferred = target / 'temp/deferred'
+    source = source.replace('if (!locked) {', f'if (!locked) {{ xrtFileDelete("{deferred.as_posix()}");', 1)
     mail.write_text(source, encoding='utf-8')
     enable_mail(target, concurrency=1)  # These first delivery and retry checks require serial order.
     with closing(sqlite3.connect(target / 'data/db/main.db')) as db, db:
@@ -235,6 +238,28 @@ def check_worker():
             result = json.loads(data)
             assert code == 200 and not result['result'] and 'smtp "quoted"\r\ndetail' in result['message']
         print('PASS nonblocking SMTP test and quoted multiline errors')
+        hold.touch()
+        deferred.touch()
+        db.executemany("INSERT INTO mail_task(id,toEmail,subject,textBody,htmlBody) "
+                       "VALUES(?,'test@example.invalid','wait','text','html')", [(200,), (201,)])
+        db.commit()
+        try:
+            assert json.loads(smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)[2])['result']
+            wait_for("SELECT 1 FROM mail_task WHERE id=200 AND status='sending'")
+            assert json.loads(smoke.request(port, 'POST', '/admin/tool/reload/host', {}, cookie)[2])['result']
+            for _ in range(300):
+                if not deferred.exists():
+                    break
+                time.sleep(.02)
+            assert not deferred.exists()
+            assert db.execute("SELECT status FROM mail_task WHERE id>=200 ORDER BY id").fetchall() == [
+                ('sending',), ('pending',)]
+        finally:
+            hold.unlink()
+        wait_for("SELECT 1 FROM mail_task WHERE id=201 AND status='success'")
+        assert db.execute("SELECT taskId,status FROM mail_log WHERE taskId>=200 ORDER BY id").fetchall() == [
+            (200, 'success'), (201, 'success')]
+        print('PASS host reload defers queue claims until all prior deliveries have finished')
         print('PASS automatic mail startup, live config reload, nonblocking delivery, retry, log rollback and counters')
 
 

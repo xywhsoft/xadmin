@@ -514,9 +514,12 @@ static int32 Mail_ThreadProc(ptr param)
 {
 	sqlite3* db = Sched_OpenStandaloneDB();
 	int64 lastRun = 0;
+	bool warned = false;
 
 	(void)param;
 	if (!db) return 1;
+	char* lockPath = xrtPathJoin(DBPath, "mail-queue.lock");
+	if (!lockPath) { sqlite3_close(db); return 1; }
 	while (!xrtAtomic32Load(&G_MailStop, XMEMORY_ACQUIRE)) {
 		xrtMutexLock(G_RequestLock);
 		xvalue* cfg = Mail_GlobalOption();
@@ -538,11 +541,26 @@ static int32 Mail_ThreadProc(ptr param)
 
 		int64 limit = Mail_BatchLimit(cfg, interval);
 		MailBatch batch = {.db = db, .cfg = cfg, .force = force};
-		Mail_RunBatch(&batch, limit);
-		lastRun = XAdmin_UnixNowUs();
+		/* XS 热重载会先启动新宿主。旧批次的结果落库前，新宿主不能恢复或领取任务。
+		 * 只关闭句柄，不删除锁文件，确保各代宿主始终锁定同一个文件。 */
+		xfile owner = xrtOpen(lockPath, XFILE_READ | XFILE_WRITE | XFILE_CREATE | XFILE_NOFOLLOW);
+		bool locked = owner && xrtFileTryLockExclusiveUntilClose(owner);
+		if (locked) {
+			warned = false;
+			Mail_RunBatch(&batch, limit);
+			lastRun = XAdmin_UnixNowUs();
+		} else if (!warned && (!owner || xrtErrorKind(xrtGetError()) != XERR_AGAIN)) {
+			printf("[mail_queue] cannot lock %s, will retry\n", lockPath);
+			warned = true;
+		}
+		if (owner) xrtClose(owner);
 		xrtMutexLock(G_RequestLock);
 		xrtValueRelease(cfg);
 		G_MailRunning = false;
+		if (!locked) {
+			G_MailForceRun |= force;
+			G_MailRetryRequested = true;
+		}
 		if (batch.success || batch.fail) {
 			G_MailLastSuccess = batch.success;
 			G_MailLastFail = batch.fail;
@@ -551,9 +569,11 @@ static int32 Mail_ThreadProc(ptr param)
 			G_MailLastRun = lastRun / 1000000;
 		}
 		xrtMutexUnlock(G_RequestLock);
+		if (!locked) xrtSleep(500);
 		if (batch.success || batch.fail)
 			printf("[mail_queue] success=%d fail=%d\n", batch.success, batch.fail);
 	}
+	xrtFree(lockPath);
 	sqlite3_close(db);
 	return 0;
 }

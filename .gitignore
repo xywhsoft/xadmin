@@ -9,6 +9,7 @@ __pycache__/
 # Site-local secrets and private plugin state in the current data/ layout.
 /data/db/identity.json
 /data/db/identity-before-*.db
+/data/db/mail-queue.lock
 /data/db/mfa.key
 /data/db/plugin/web-search/
 /data/db/plugin/billing/
