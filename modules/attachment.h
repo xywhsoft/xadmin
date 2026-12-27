@@ -302,18 +302,6 @@ static int64 Attachment_GetUserUsage(int64 uploaderId, int uploaderType)
 	return usage;
 }
 
-/* 静态入口仅修正侧别，不覆盖运营已配置的 authID/日志开关。 */
-static void Attachment_EnsureAccessURI(void)
-{
-	sqlite3_stmt* stmt = NULL;
-
-	if (sqlite3_prepare_v3(G_DB, "UPDATE uris SET isBackend = 0 WHERE uri = '/attachment'",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_step(stmt);
-		sqlite3_finalize(stmt);
-	}
-}
-
 void Attachment_Init(void)
 {
 	printf("        Attachment_Init \n");
@@ -361,8 +349,6 @@ void Attachment_Init(void)
 		"SELECT ext, COUNT(*), COALESCE(SUM(size), 0) FROM attachment WHERE isDelete = 0 GROUP BY ext ORDER BY SUM(size) DESC",
 		-1, 0, &stmt_attachment_stats_by_ext, NULL);
 
-	/* 静态入口须读 MSID（会员付费下载上下文），v1 种子里的 isBackend=1 修正为 0。 */
-	Attachment_EnsureAccessURI();
 }
 
 void Attachment_Unit(void)

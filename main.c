@@ -174,8 +174,6 @@ static bool XAdmin_BusinessStart(const XS_HostInfo* host)
 	/* SQL 与业务缓存复用 v1。这里不执行历史数据修复/重新安装。 */
 	G_StartupPhase = XA_START_AUTH;
 	if (!Auth_CompileSQL()) return false;
-	/* Keep diagnostic access auditable on databases imported from older releases. */
-	if (sqlite3_exec(G_DB, "UPDATE uris SET needLog=1 WHERE uri LIKE '/admin/trace%'", NULL, NULL, NULL) != SQLITE_OK) return false;
 	Member_Init(); Notify_Init(); Attachment_Init(); Sched_Init();
 	G_StartupPhase = XA_START_STANDALONE;
 	if (!StandalonePage_Init()) return false;

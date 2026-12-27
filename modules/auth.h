@@ -1,6 +1,7 @@
 static DBList authUsers, authRoles, authGroups, authPermissions, authUris;
 
-#define AUTH_URI_SELECT "SELECT id, authID, uri, isBackend, needAuth, needLog, keepActive, isPersistent FROM uris"
+#define AUTH_URI_COLUMNS "id, authID, uri, isBackend, needAuth, needLog, keepActive, isPersistent"
+#define AUTH_URI_SELECT "SELECT " AUTH_URI_COLUMNS " FROM uris"
 
 static bool Auth_CompileSQL(void)
 {
@@ -501,9 +502,44 @@ static bool Auth_SyncMemberAPIs(void)
 	return ok;
 }
 
+/* 自动收录后再修复，确保新建的记录首次启动就生效。只改指定列，保留站点自定义授权。 */
+static bool Auth_RepairBuiltinFlags(void)
+{
+#define AUTH_REPAIR(condition, fields) { "SELECT count(*) FROM uris WHERE " condition, \
+	"UPDATE uris SET " fields " WHERE " condition " RETURNING " AUTH_URI_COLUMNS }
+	static const struct { const char *count, *update; } rules[] = {
+		AUTH_REPAIR("uri LIKE '/admin/trace%' AND needLog IS NOT 1", "needLog=1"),
+		AUTH_REPAIR("uri='/attachment' AND isBackend IS NOT 0", "isBackend=0"),
+		AUTH_REPAIR("uri IN ('/','/features','/plugins','/capabilities','/content-system','/docs',"
+			"'/docs/plugin','/docs/content','/docs/capability','/download','/demo') AND "
+			"(isBackend IS NOT 0 OR needAuth IS NOT 0)", "isBackend=0,needAuth=0")
+	};
+#undef AUTH_REPAIR
+	for (size_t i = 0; i < sizeof(rules)/sizeof(rules[0]); i++) {
+		sqlite3_stmt* stmt = NULL;
+		if (sqlite3_prepare_v2(G_DB, rules[i].count, -1, &stmt, NULL) != SQLITE_OK) return false;
+		int64 pending = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : -1;
+		sqlite3_finalize(stmt);
+		if (pending < 0) return false;
+		if (!pending) continue;
+		if (sqlite3_prepare_v2(G_DB, rules[i].update, -1, &stmt, NULL) != SQLITE_OK) return false;
+		int rc;
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+			const char* uri = (const char*)sqlite3_column_text(stmt, 2);
+			if (!uri) break;
+			RouteInfo* route = RouteHTTP_Registered(uri);
+			if (route) Auth_ApplyURI(route, stmt);
+			--pending;
+		}
+		sqlite3_finalize(stmt);
+		if (rc != SQLITE_DONE || pending) return false;
+	}
+	return true;
+}
+
 static bool Auth_SyncURIS(void)
 {
-	if (!DB_BeginWrite() || !DB_EndWrite(Auth_SyncMemberAPIs() && Auth_UpdateURIS())) {
+	if (!DB_BeginWrite() || !DB_EndWrite(Auth_SyncMemberAPIs() && Auth_UpdateURIS() && Auth_RepairBuiltinFlags())) {
 		printf("[xadmin] route synchronization failed\n");
 		return false;
 	}

@@ -183,10 +183,6 @@ bool StandalonePage_Init(void)
 	xrtFree(G_SitePagePath);
 	G_SitePagePath = sitePath;
 
-	/* Built-in public site routes retain their existing permission defaults. */
-	Notify_ExecSQLIgnore("UPDATE uris SET isBackend = 0, needAuth = 0 WHERE uri IN "
-		"('/', '/features', '/plugins', '/capabilities', '/content-system', '/docs', "
-		"'/docs/plugin', '/docs/content', '/docs/capability', '/download', '/demo')");
 	return true;
 }
 

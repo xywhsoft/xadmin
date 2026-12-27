@@ -154,6 +154,8 @@ def route_recovery():
         db.executescript("""
             INSERT INTO uris(uri,isBackend) VALUES(NULL,0),(NULL,1),('/obsolete-auto',1);
             INSERT INTO uris(uri,authID) VALUES('/admin/tool/reload/host',0);
+            DELETE FROM uris WHERE uri IN ('/admin/trace/route','/attachment','/features');
+            INSERT INTO uris(uri,authID,isBackend,needAuth,needLog) VALUES('/features',7,1,1,1);
             -- Keep these timestamps outside the separate v1 time-unit migration.
             UPDATE uris SET updateTime=1700000000000000 WHERE uri LIKE '/api/v1/attachment/%';
             UPDATE uris SET isBackend=1,needAuth=0 WHERE uri='/api/v1/attachment/upload';
@@ -174,6 +176,12 @@ def route_recovery():
         with server(site, port, ready_status=503):
             assert member_routes() == before
         db.execute("DROP TRIGGER skip_member")
+        db.execute("CREATE TRIGGER skip_site BEFORE UPDATE ON uris WHEN OLD.uri='/features' "
+                   "BEGIN SELECT RAISE(IGNORE); END")
+        with server(site, port, ready_status=503):
+            assert member_routes() == before
+            assert not db.execute("SELECT 1 FROM uris WHERE uri IN ('/attachment','/admin/trace/route')").fetchone()
+        db.execute("DROP TRIGGER skip_site")
         with server(site, port):
             assert db.execute("SELECT count(*) FROM uris WHERE uri IS NULL").fetchone() == (2,)
             assert not db.execute("SELECT 1 FROM uris WHERE uri='/obsolete-auto'").fetchone()
@@ -181,7 +189,20 @@ def route_recovery():
             assert db.execute("SELECT authID FROM uris WHERE uri='/admin/tool/reload/host'").fetchone() == (0,)
             current = member_routes()
             assert len(current) == 10 and all(row[1:6] == (1, 0, 1, 0, 0) for row in current)
+            assert db.execute("SELECT isBackend FROM uris WHERE uri='/attachment'").fetchone() == (0,)
+            assert db.execute("SELECT authID,isBackend,needAuth,needLog FROM uris WHERE uri='/features'").fetchone() == (7,0,0,1)
+            assert request(port, 'GET', '/features')[0] == 200
+            _, h, _ = request(port, 'POST', '/admin/login', {'username':USER, 'password':client_hash(USER, PASSWORD)})
+            assert request(port, 'GET', '/admin/trace/route', cookie=h['Set-Cookie'].split(';')[0])[0] == 200
+            assert db.execute("SELECT count(*) FROM logs WHERE uri='/admin/trace/route'").fetchone() == (1,)
+        db.executescript("""
+            UPDATE uris SET isBackend=1,authID=12,needAuth=0,needLog=1 WHERE uri='/attachment';
+            CREATE TRIGGER unchanged BEFORE UPDATE OF isBackend,needLog ON uris
+              WHEN OLD.uri='/features' OR OLD.uri LIKE '/admin/trace%'
+              BEGIN SELECT RAISE(ABORT,'unexpected update'); END;
+        """)
         with server(site, port):
+            assert db.execute("SELECT authID,isBackend,needAuth,needLog FROM uris WHERE uri='/attachment'").fetchone() == (12,0,0,1)
             assert member_routes() == current
             check_menu_tree(port, db)
     print('PASS route synchronization rollback, legacy rows and restart')
