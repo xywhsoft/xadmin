@@ -64,20 +64,27 @@ def main():
         s, _, b = r(PORT, 'GET', '/admin/sched/tasks?page=1&limit=10&search=probe-shell-2', cookie=ck)
         assert json.loads(b)['count'] == 1, b
 
-        # ---- 立即运行 shell 任务 → 运行日志出现 success ----
-        s, _, b = r(PORT, 'POST', '/admin/sched/task/run?id=%d' % shell_id, cookie=ck)
-        assert json.loads(b)['result'], b
-        ok = False
-        for _ in range(30):
-            time.sleep(0.4)
-            s, _, b = r(PORT, 'GET', '/admin/sched/logs?page=1&limit=5&taskId=%d' % shell_id, cookie=ck)
-            rows = json.loads(b)['data']
-            if rows and rows[0]['status'] in ('success', 'failed'):
-                assert rows[0]['status'] == 'success', rows[0]
-                assert rows[0]['triggerSource'] == 'manual'
-                ok = True
-                break
-        assert ok, 'shell run log missing'
+        def run_task(task_id, status='success', exit_code=0):
+            _, _, body = r(PORT, 'POST', f'/admin/sched/task/run?id={task_id}', cookie=ck)
+            assert json.loads(body)['result'], body
+            for _ in range(60):
+                time.sleep(.25)
+                _, _, body = r(PORT, 'GET', f'/admin/sched/logs/export?taskId={task_id}', cookie=ck)
+                rows = json.loads(body)
+                if rows and rows[0]['status'] != 'running':
+                    row = rows[0]
+                    assert row['triggerSource'] == 'manual'
+                    assert (row['status'], row['exitCode']) == (status, exit_code), (
+                        row['status'], row['exitCode'], row['durationMs'], row['message'], row['stderr'][-200:])
+                    return row
+            raise AssertionError(f'Task {task_id} did not finish')
+
+        assert 'updated' in run_task(shell_id)['stdout']
+        _, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
+            'name': 'probe-exit', 'execType': 'shell', 'shellType': shell, 'scheduleType': 'once',
+            'onceAt': time.time_ns() // 1000 + 3600000000, 'timeoutSec': 10,
+            'codeText': 'exit /b 17' if os.name == 'nt' else 'exit 17'}, cookie=ck)
+        run_task(json.loads(b)['id'], 'failed', 17)
 
         # ---- C 任务真跑（生成 runner → 独立 XS 子进程） ----
         cached = target / 'data/sched/cache/value_util.h'
@@ -85,26 +92,24 @@ def main():
         cached.write_bytes(stale)
         s, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
             'name': 'probe-c', 'execType': 'c', 'scheduleType': 'once', 'customText': '{"value":42}',
-            'onceAt': int(time.time() * 1000000) + 3600 * 1000000, 'timeoutSec': 30,
+            'onceAt': int(time.time() * 1000000) + 3600 * 1000000, 'timeoutSec': 10,
             'codeText': 'int TaskProc(TaskInfo* info) {\n'
                         '    if (ValueInt(info->custom_data, "value") != 42) return 1;\n'
+                        '    char block[4096]; memset(block, 65, sizeof(block));\n'
+                        '    for (int i = 0; i < 32; ++i) {\n'
+                        '        block[0]=65; fwrite(block, 1, sizeof(block), stdout);\n'
+                        '        block[0]=66; fwrite(block, 1, sizeof(block), stderr);\n'
+                        '    }\n'
                         '    snprintf(info->output, SCHED_OUTPUT_CAP, "c-task-%lld", (long long)info->task_id);\n'
                         '    return 0;\n'
                         '}\n'}, cookie=ck)
         ret = json.loads(b)
         assert ret['result'], b
         c_id = ret['id']
-        s, _, b = r(PORT, 'POST', '/admin/sched/task/run?id=%d' % c_id, cookie=ck)
-        assert json.loads(b)['result'], b
-        for _ in range(60):
-            time.sleep(0.5)
-            _, _, b = r(PORT, 'GET', f'/admin/sched/logs/export?taskId={c_id}', cookie=ck)
-            rows = json.loads(b)
-            if rows and rows[0]['status'] != 'running':
-                assert rows[0]['status'] == 'success' and f'c-task-{c_id}' in rows[0]['stdout'], rows[0]
-                break
-        else:
-            raise AssertionError('C task did not finish')
+        row = run_task(c_id)
+        assert row['stdout'].endswith('A' * (128 * 1024) + f'c-task-{c_id}')
+        assert row['stderr'] == ('B' + 'A' * 4095) * 32
+        print('PASS C task drained both pipes in', row['durationMs'], 'ms')
         assert cached.read_bytes() == stale
         assert not list(cached.parent.glob(f'task_{c_id}_*'))
 

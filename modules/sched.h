@@ -519,76 +519,26 @@ static bool Sched_LoadTaskSnapshotById(sqlite3* db, int64 id, SchedTaskSnapshot*
 
 /* ---- 进程执行器（原生 xrtProcess：捕获输出 + 超时击杀进程树） ---- */
 
-static bool Sched_RunProcessCommand(const char* commandLine, const char* workDir, int64 timeoutMs,
-	int* exitCode, int* timedOut, str* outStdout, str* outStderr, str* outMessage)
+static bool Sched_RunProcess(xprocessconfig* cfg, const char* workDir, int64 timeoutMs,
+	xprocessresult* result, str* message)
 {
-	xprocessconfig cfg;
-	xprocess* proc = NULL;
-	xprocessstatus status;
-	xbuffer* out = xrtBufferCreate();
-	xbuffer* err = xrtBufferCreate();
-	unsigned char buf[8192];
-	int64 n;
-	bool timedOutFlag = false;
-	bool ok = false;
-
-	if (timedOut) *timedOut = 0;
-	if (!xrtProcessShellConfigInit(&cfg, commandLine)) {
-		if (outMessage) *outMessage = xrtStrDup("Failed to build process config");
-		xrtBufferDestroy(out);
-		xrtBufferDestroy(err);
-		return false;
-	}
-	cfg.WorkDir = workDir && workDir[0] ? workDir : NULL;
-	cfg.HideWindow = true;
-	cfg.NewGroup = true;
-	cfg.Stdin.Mode = XPROCESS_IO_NULL;
-	cfg.Stdout.Mode = XPROCESS_IO_PIPE;
-	cfg.Stderr.Mode = XPROCESS_IO_PIPE;
-	proc = xrtProcessSpawn(&cfg);
-	if (!proc) {
-		if (outMessage) *outMessage = xrtStrDup("Failed to spawn process");
-		xrtBufferDestroy(out);
-		xrtBufferDestroy(err);
-		return false;
-	}
-	if (xrtProcessWaitFor(proc, timeoutMs) != XWAIT_OK) {
-		xrtProcessKillTree(proc);
-		xrtProcessWait(proc);
-		timedOutFlag = true;
-	}
-	while ((n = xrtProcessRead(proc, XPROCESS_STDOUT, buf, sizeof(buf))) > 0)
-		xrtBufferAppend(out, (xbytesview){buf, (size_t)n});
-	while ((n = xrtProcessRead(proc, XPROCESS_STDERR, buf, sizeof(buf))) > 0)
-		xrtBufferAppend(err, (xbytesview){buf, (size_t)n});
-	if (xrtProcessStatus(proc, &status)) {
-		if (exitCode) *exitCode = status.Kind == XPROCESS_EXIT_CODE ? status.Code : -1;
-		ok = !timedOutFlag && status.Kind == XPROCESS_EXIT_CODE;
-	}
-	{
-		xbytesview v = xrtBufferView(out);
-		char* text = xrtMalloc(v.Size + 1);
-		memcpy(text, v.Data ? v.Data : (cbytes)"", v.Size);
-		text[v.Size] = '\0';
-		if (outStdout) *outStdout = text; else xrtFree(text);
-	}
-	{
-		xbytesview v = xrtBufferView(err);
-		char* text = xrtMalloc(v.Size + 1);
-		memcpy(text, v.Data ? v.Data : (cbytes)"", v.Size);
-		text[v.Size] = '\0';
-		if (outStderr) *outStderr = text; else xrtFree(text);
-	}
-	if (timedOut) *timedOut = timedOutFlag ? 1 : 0;
-	if (timedOutFlag) {
-		if (outMessage) *outMessage = xrtFormat("Process timed out after %lld ms", (long long)timeoutMs);
-	} else if (!ok) {
-		if (outMessage) *outMessage = xrtStrDup("Process did not exit normally");
-	}
-	xrtProcessDestroy(proc);
-	xrtBufferDestroy(out);
-	xrtBufferDestroy(err);
-	return ok;
+	cfg->WorkDir = workDir && workDir[0] ? workDir : NULL;
+	cfg->HideWindow = true;
+	cfg->Stdin.Mode = XPROCESS_IO_NULL;
+	xprocessrunoptions options;
+	xrtProcessRunOptionsInit(&options);
+	options.Timeout = timeoutMs;
+	options.StopGrace = 0;
+	/* 同时排空两个管道，达到 XRT 的单流捕获上限后继续读取。 */
+	options.Overflow = XPROCESS_OVERFLOW_KEEP_FIRST;
+	bool ran = xrtProcessRun(cfg, &options, result);
+	if (result->Wait == XWAIT_TIMEOUT)
+		*message = xrtFormat("Process timed out after %lld ms", (long long)timeoutMs);
+	else if (!ran || result->Wait != XWAIT_OK || result->Status.Kind != XPROCESS_EXIT_CODE)
+		*message = xrtStrDup("Process did not exit normally");
+	else if (result->StdoutTruncated || result->StderrTruncated)
+		*message = xrtStrDup("Process output truncated at the capture limit");
+	return ran && xrtProcessResultSuccess(result);
 }
 
 /* 同一任务可以在同一时钟刻度并发执行，每个已提交的运行日志有独立 ID。 */
@@ -602,7 +552,7 @@ static str Sched_TaskPath(int64 taskId, int64 runId, const char* suffix)
 /* ---- shell 执行器 ---- */
 
 static bool Sched_RunShellTask(const SchedTaskSnapshot* task, int64 runId,
-	int* exitCode, int* timedOut, str* outStdout, str* outStderr, str* outMessage)
+	xprocessresult* result, str* outMessage)
 {
 	const char* ext;
 	char* scriptPath;
@@ -633,8 +583,9 @@ static bool Sched_RunShellTask(const SchedTaskSnapshot* task, int64 runId,
 #else
 	commandLine = xrtFormat("sh \"%s\"", scriptPath);
 #endif
-	ok = Sched_RunProcessCommand(commandLine, Sched_GetWorkDir(task), Sched_GetTimeoutMs(task),
-		exitCode, timedOut, outStdout, outStderr, outMessage);
+	xprocessconfig cfg;
+	ok = commandLine && xrtProcessShellConfigInit(&cfg, commandLine) &&
+		Sched_RunProcess(&cfg, Sched_GetWorkDir(task), Sched_GetTimeoutMs(task), result, outMessage);
 	xrtFree(commandLine);
 	xrtFileDelete(scriptPath);
 	xrtFree(scriptPath);
@@ -676,7 +627,7 @@ static bool Sched_WriteRunnerConfig(const char* path, const char* runner, const 
 }
 
 static bool Sched_RunCTask(const SchedTaskSnapshot* task, int64 runId, const char* triggerSource,
-	int* exitCode, int* timedOut, str* outStdout, str* outStderr, str* outMessage)
+	xprocessresult* result, str* outMessage)
 {
 	if (!G_SchedCachePath || !G_SchedXSPath || !xrtFileExists(G_SchedXSPath)) {
 		if (outMessage) *outMessage = xrtStrDup("Scheduler xs runtime is missing");
@@ -701,10 +652,13 @@ static bool Sched_RunCTask(const SchedTaskSnapshot* task, int64 runId, const cha
 	} else if (!Sched_WriteRunnerConfig(config, runner, param)) {
 		if (outMessage) *outMessage = xrtStrDup("Failed to write C task runner config");
 	} else {
-		str command = xrtFormat("\"%s\" \"%s\"", G_SchedXSPath, config);
-		ok = command && Sched_RunProcessCommand(command, AppPath, Sched_GetTimeoutMs(task),
-			exitCode, timedOut, outStdout, outStderr, outMessage);
-		xrtFree(command);
+		xprocessconfig cfg;
+		const char* args[] = {config};
+		xrtProcessConfigInit(&cfg);
+		cfg.Program = G_SchedXSPath;
+		cfg.Args = args;
+		cfg.ArgCount = 1;
+		ok = Sched_RunProcess(&cfg, AppPath, Sched_GetTimeoutMs(task), result, outMessage);
 	}
 	if (runner) xrtFileDelete(runner);
 	if (param) xrtFileDelete(param);
@@ -780,7 +734,7 @@ static bool Sched_FinishTask(SchedWorkerContext* ctx, int64 finish, const char* 
 }
 
 static bool Sched_FinishLog(SchedWorkerContext* ctx, int64 finish, const char* status, int exitCode,
-	const char* output, const char* error, const char* message)
+	const xprocessresult* output, const char* message)
 {
 	sqlite3_stmt* stmt = NULL;
 	bool ok = sqlite3_prepare_v2(ctx->db, "UPDATE sched_run_log SET finishTime=?,durationMs=?,status=?,exitCode=?,"
@@ -789,8 +743,10 @@ static bool Sched_FinishLog(SchedWorkerContext* ctx, int64 finish, const char* s
 		sqlite3_bind_int64(stmt, 2, (finish - ctx->start) / 1000) == SQLITE_OK &&
 		sqlite3_bind_text(stmt, 3, status, -1, SQLITE_STATIC) == SQLITE_OK &&
 		sqlite3_bind_int(stmt, 4, exitCode) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, 5, Sched_CStrOrEmpty(output), -1, SQLITE_STATIC) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, 6, Sched_CStrOrEmpty(error), -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, output && output->Stdout ? (cstr)output->Stdout : "",
+			output ? (int)output->StdoutSize : 0, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 6, output && output->Stderr ? (cstr)output->Stderr : "",
+			output ? (int)output->StderrSize : 0, SQLITE_STATIC) == SQLITE_OK &&
 		sqlite3_bind_text(stmt, 7, Sched_CStrOrEmpty(message), -1, SQLITE_STATIC) == SQLITE_OK &&
 		sqlite3_bind_int64(stmt, 8, ctx->runLogId) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE &&
 		sqlite3_changes(ctx->db) == 1;
@@ -806,27 +762,27 @@ static int32 Sched_WorkerProc(ptr param)
 	sqlite3* db = ctx->db;
 	xrtMutexUnlock(G_SchedLock);
 	int exitCode = -1;
-	int timedOutFlag = 0;
 	const char* finalStatus;
-	str stdoutText = NULL;
-	str stderrText = NULL;
+	xprocessresult output = {0};
 	str message = NULL;
 	bool result = false;
 
 	if (!db) goto done;
 	if (Sched_TextEquals(ctx->task.sExecType, "shell"))
-		result = Sched_RunShellTask(&ctx->task, ctx->runLogId, &exitCode, &timedOutFlag, &stdoutText, &stderrText, &message);
+		result = Sched_RunShellTask(&ctx->task, ctx->runLogId, &output, &message);
 	else if (Sched_TextEquals(ctx->task.sExecType, "builtin")) {
 		result = Sched_TextEquals(ctx->task.sCodeText, SCHED_LOG_CLEANUP_KEY) && Logs_RunScheduledCleanup(db, &message);
 		exitCode = result ? 0 : 1;
 	}
 	else
-		result = Sched_RunCTask(&ctx->task, ctx->runLogId, ctx->sTriggerSource, &exitCode, &timedOutFlag, &stdoutText, &stderrText, &message);
+		result = Sched_RunCTask(&ctx->task, ctx->runLogId, ctx->sTriggerSource, &output, &message);
 
 	int64 finish = XAdmin_UnixNowUs();
-	finalStatus = timedOutFlag ? "timeout" : (result && exitCode == 0 ? "success" : "failed");
+	if (output.Status.Kind == XPROCESS_EXIT_CODE) exitCode = output.Status.Code;
+	finalStatus = output.Wait == XWAIT_TIMEOUT ? "timeout" : (result ? "success" : "failed");
 	bool ok = sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
-	bool logged = ok && Sched_FinishLog(ctx, finish, finalStatus, exitCode, stdoutText, stderrText, message);
+	bool logged = ok && Sched_FinishLog(ctx, finish, finalStatus, exitCode, &output, message);
+	xrtProcessResultUnit(&output);
 	if (ok && !logged) {
 		/* 日志可能已被清理或写入被拒绝。先撤销触发器副作用，再独立释放运行名额。 */
 		sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
@@ -838,12 +794,10 @@ static int32 Sched_WorkerProc(ptr param)
 		printf("[sched][error] could not record completion of task %lld\n", (long long)ctx->task.id);
 	} else if (!logged) {
 		str reason = xrtFormat("Task result: %s. Could not store full run log.", finalStatus);
-		if (!Sched_FinishLog(ctx, finish, "interrupted", exitCode, NULL, NULL, reason))
+		if (!Sched_FinishLog(ctx, finish, "interrupted", exitCode, NULL, reason))
 			printf("[sched] run log %lld removed or unavailable\n", (long long)ctx->runLogId);
 		xrtFree(reason);
 	}
-	xrtFree(stdoutText);
-	xrtFree(stderrText);
 	xrtFree(message);
 	sqlite3_close(db);
 done:
