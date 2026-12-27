@@ -194,6 +194,8 @@ def main():
         lst = json.loads(b)
         assert lst['code'] == 0 and lst['count'] == 1 and lst['data'][0]['title'] == '探针标题', b
         rid = lst['data'][0]['id']
+        s, _, b = r(port, 'GET', f'/api/v1/notify/detail?id={rid:063d}9999', extra_headers=bearer)
+        assert json.loads(b)['code'] == 404, b
         s, _, b = r(port, 'GET', '/api/v1/notify/detail?id=%d' % rid, extra_headers=bearer)
         assert json.loads(b)['data']['content'] == '探针内容', b
         s, _, b = r(port, 'GET', '/api/v1/notify/detail?id=%d' % (rid + 9999), extra_headers=bearer)
@@ -275,6 +277,9 @@ def main():
         assert tasks('search=recipient%27s') == (1, [9101])
         assert tasks('search=absent') == (0, [])
         first = sql('SELECT id FROM mail_task WHERE memberId=?', (mid,))[0][0]
+        assert tasks(f'taskId={first:0127d}9999') == (0, [])
+        status, _, raw = r(port, 'POST', f'/admin/member/mail/delete?id={first:063d}9999', {}, cookie=ck)
+        assert status == 200 and not json.loads(raw)['result'], raw
         assert tasks(f'search=absent&taskId={first}') == (1, [mid])
         assert tasks('limit=100&page=21474838') == (2, [])
         assert tasks('limit=100&page=9223372036854775807') == (2, [])

@@ -69,6 +69,7 @@ def checks(site, port):
         features = request(port, 'GET', '/features')[2]
         page_id = api('POST', SAVE, base)['id']
         detail = api('GET', f'{PAGE}?id={page_id}')
+        api('GET', f'{PAGE}?id={page_id:031d}9999', ok=False)
         assert (detail['useTemplate'], detail['cacheSeconds'], detail['content']) == (1, 120, RAW)
         assert check_page(PRIMARY, RAW, 'text/plain; charset=utf-8')['X-Standalone'] == 'regression'
         assert request(port, 'GET', '/features')[::2] == (200, features)

@@ -52,9 +52,12 @@ static int XAdmin_StreamFinish(XS_RequestObject req, bool success);
 #define xsReqMethod(req) ((req)->method)
 #define xsReqMethodID(req) ((req)->raw->head->MethodCode)
 
-static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* out, size_t capacity, bool decode)
+/* SDK callers keep bounded copies. Host callers can take ownership of a
+ * longer value without scanning or decoding the parameter a second time. */
+static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* out, size_t capacity, bool decode, char** full)
 {
 	if (!out || !capacity) return -1;
+	if (full) *full = out;
 	out[0] = 0;
 	if (!text.Size) return -1;
 	const char* item = text.Data;
@@ -70,7 +73,7 @@ static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* o
 			size_t n = end - src;
 			/* 编码参数须先完整校验再截断，避免漏掉缓冲区以外的 %00。 */
 			bool encoded = decode && memchr(src, '%', n);
-			if (!encoded && n >= capacity) n = capacity - 1;
+			if (!encoded && !full && n >= capacity) n = capacity - 1;
 			char* value = n < capacity ? out : xrtStrDupN(src, n);
 			if (!value) return -1;
 			if (value == out) memcpy(out, src, n);
@@ -87,6 +90,11 @@ static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* o
 				return -1;
 			}
 			if (value != out) {
+				if (full) {
+					value[n] = 0;
+					*full = value;
+					return (int)n;
+				}
 				if (n >= capacity) n = capacity - 1;
 				memcpy(out, value, n);
 				xrtFree(value);
@@ -100,7 +108,16 @@ static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* o
 }
 static int xsReqQueryValue(XS_RequestObject req, const char* name, char* out, size_t capacity)
 {
-	return XA_ReadParam(xrtStrViewN(req->query, req->query_size), '&', name, out, capacity, true);
+	return XA_ReadParam(xrtStrViewN(req->query, req->query_size), '&', name, out, capacity, true, NULL);
+}
+static int64 XA_QueryInteger(XS_RequestObject req, const char* name)
+{
+	char local[32], *text;
+	int n = XA_ReadParam(xrtStrViewN(req->query, req->query_size), '&', name, local, sizeof(local), true, &text);
+	int64 value;
+	bool ok = n > 0 && xrtIntParse(xrtStrViewN(text, (size_t)n), 10, XNUMBER_PARSE_SPACE, &value);
+	if (text != local) xrtFree(text);
+	return ok ? value : 0;
 }
 static bool xsReqRouteValue(XS_RequestObject req, const char* name, xstrview* out)
 {
@@ -120,7 +137,7 @@ static int xsReqCookieValue(XS_RequestObject req, const char* name, char* out, s
 	for (i = 0; i < req->raw->head->FieldCount; i++) {
 		const xhttpfield* field = &req->raw->head->Fields[i];
 		if (xrtStrCaseEqual(field->Name, XRT_STR_LITERAL("Cookie"))) {
-			int found = XA_ReadParam(field->Value, ';', name, out, capacity, false);
+			int found = XA_ReadParam(field->Value, ';', name, out, capacity, false, NULL);
 			if (found >= 0) return found;
 		}
 	}

@@ -26,8 +26,7 @@ void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
 		char param[128], pattern[sizeof(param) + 2] = {0};
-		xsReqQueryValue(objReq, "taskId", param, sizeof(param));
-		int64 taskId = Util_ParseI64(param);
+		int64 taskId = XA_QueryInteger(objReq, "taskId");
 		if (taskId <= 0 && xsReqQueryValue(objReq, "search", param, sizeof(param)) > 0)
 			snprintf(pattern, sizeof(pattern), "%%%s%%", param);
 		TableQuery query = {
@@ -119,58 +118,35 @@ void Request_Member_Mail_RunPending(XS_ServerObject objServer, XS_HostObject obj
 		G_MailRunning ? "邮件队列正在后台执行，请稍后刷新列表" : "已触发邮件队列执行，请稍后刷新列表");
 }
 
-// 手动重试
-void Request_Member_Mail_Retry(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+static void Mail_TaskAction(XS_RequestObject req, XS_ResponseObject resp, bool (*apply)(int64, str*))
 {
-	char param[64] = {0};
-	int64 taskId = 0;
-	str message = NULL;
-	bool ok;
-
-	(void)objServer; (void)objHost; (void)objSession;
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
+	if (xsReqMethodID(req) != XHTTP_METHOD_POST) {
+		LoadPage(resp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	if (xsReqQueryValue(objReq, "id", param, sizeof(param)) > 0)
-		taskId = Util_ParseI64(param);
+	int64 taskId = XA_QueryInteger(req, "id");
 	if (taskId <= 0) {
-		xvalue* form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-		if (form && xrtValueType(form) == XVALUE_OBJECT)
-			taskId = ValueInt(form, "id");
-		if (form) xrtValueRelease(form);
+		xvalue* form = JsonParseN(XAdmin_ReqBody(req), XAdmin_ReqBodyLen(req));
+		if (form && xrtValueType(form) == XVALUE_OBJECT) taskId = ValueInt(form, "id");
+		xrtValueRelease(form);
 	}
-	ok = Mail_RetryTask(taskId, &message);
-	xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": %s, \"message\": \"%s\"}",
+	str message = NULL;
+	bool ok = apply(taskId, &message);
+	xsHttpReplyFormat(resp, 200, HTTP_CT_JSON, "{\"result\": %s, \"message\": \"%s\"}",
 		ok ? "true" : "false", message ? message : "");
 	xrtFree(message);
 }
 
-// 删除任务
+void Request_Member_Mail_Retry(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+{
+	(void)objServer; (void)objHost; (void)objSession;
+	Mail_TaskAction(objReq, objResp, Mail_RetryTask);
+}
+
 void Request_Member_Mail_Delete(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char param[64] = {0};
-	int64 taskId = 0;
-	str message = NULL;
-	bool ok;
-
 	(void)objServer; (void)objHost; (void)objSession;
-	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		return;
-	}
-	if (xsReqQueryValue(objReq, "id", param, sizeof(param)) > 0)
-		taskId = Util_ParseI64(param);
-	if (taskId <= 0) {
-		xvalue* form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-		if (form && xrtValueType(form) == XVALUE_OBJECT)
-			taskId = ValueInt(form, "id");
-		if (form) xrtValueRelease(form);
-	}
-	ok = Mail_DeleteTask(taskId, &message);
-	xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": %s, \"message\": \"%s\"}",
-		ok ? "true" : "false", message ? message : "");
-	xrtFree(message);
+	Mail_TaskAction(objReq, objResp, Mail_DeleteTask);
 }
 
 // SMTP 连通测试

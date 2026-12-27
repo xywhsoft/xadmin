@@ -35,9 +35,7 @@ void Request_View_Member_User_Add(XS_ServerObject objServer, XS_HostObject objHo
 void Request_View_Member_User_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		
 		xvalue* tblInfo = ValueObject();
 		int bRow = false;
@@ -77,9 +75,7 @@ void Request_View_Member_User_Edit(XS_ServerObject objServer, XS_HostObject objH
 void Request_View_Member_User_Balance(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		
 		xvalue* tblInfo = ValueObject();
 		sqlite3_bind_int64(stmt_member_get, 1, id);
@@ -264,9 +260,7 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"前台用户更新成功！\"}", 0);
 		
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 0 ) {
 			xtime now = XAdmin_UnixNowUs();
 			sqlite3_bind_int64(stmt_member_del, 1, now);
@@ -371,9 +365,7 @@ void Request_View_Member_Group_Add(XS_ServerObject objServer, XS_HostObject objH
 void Request_View_Member_Group_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		xvalue* tblInfo = ValueObject();
 		xvalue* listAuth = xrtValueIntMap();
 		int bRow = false;
@@ -507,9 +499,7 @@ void Request_Member_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"用户组更新成功！\"}", 0);
 		MemberAuth_ReloadCache();
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
 			sqlite3_bind_int64(stmt_mgroup_sum, 1, id);
 			int64 userCount = 0;
@@ -544,7 +534,7 @@ void Request_View_Member_AuthGroup_Add(XS_ServerObject objServer, XS_HostObject 
 void Request_View_Member_AuthGroup_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sID[24]; xsReqQueryValue(objReq, "id", sID, sizeof(sID)); int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		xvalue* tblInfo = ValueObject();
 		int bRow = false;
 		sqlite3_bind_int64(stmt_magroup_get, 1, id);
@@ -615,7 +605,7 @@ void Request_Member_AuthGroup(XS_ServerObject objServer, XS_HostObject objHost, 
 		if (ReplyIfWriteFailed(objResp, written)) return;
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分类更新成功！\"}", 0); ReloadCache_MemberAuthGroup();
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
-		char sID[24]; xsReqQueryValue(objReq, "id", sID, sizeof(sID)); int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
 			xtime now = XAdmin_UnixNowUs();
 			sqlite3_bind_int64(stmt_magroup_mov, 1, now);
@@ -650,7 +640,7 @@ void Request_View_Member_Auth_Add(XS_ServerObject objServer, XS_HostObject objHo
 void Request_View_Member_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sID[24]; xsReqQueryValue(objReq, "id", sID, sizeof(sID)); int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		xvalue* tblInfo = ValueObject();
 		int bRow = false;
 		sqlite3_bind_int64(stmt_mauth_get, 1, id);
@@ -729,7 +719,7 @@ void Request_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分组更新成功！\"}", 0);
 		ReloadCache_MemberAuth(); ReloadCache_MemberAuthGroup();
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
-		char sID[24]; xsReqQueryValue(objReq, "id", sID, sizeof(sID)); int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
 			xtime now = XAdmin_UnixNowUs();
 			sqlite3_bind_int64(stmt_mauth_mov, 1, now);

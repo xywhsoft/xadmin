@@ -284,6 +284,11 @@ def main():
             admin('POST', preview, invalid, False)
         admin('POST', '/admin/sched/task/save', interval, False)
         once = admin('POST', '/admin/sched/task/save', task)['id']
+        padded = f'{once:023d}'
+        admin('GET', '/admin/sched/task?id=' + padded + '9000', result=False)
+        admin('POST', '/admin/sched/task/copy?id=' + padded + '%39999', result=False)
+        admin('DELETE', '/admin/sched/task/delete?id=' + padded + 'x', result=False)
+        assert admin('GET', f'/admin/sched/task?id=%20{once:064d}%20')['data']['id'] == once
         detail = admin('GET', f'/admin/sched/task?id={once}')['data']
         assert detail['enabled'] and detail['onceAtText'] == when
         admin('PUT', '/admin/sched/task/save', dict(task, id=once, name='review-edited'))

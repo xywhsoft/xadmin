@@ -75,10 +75,7 @@ static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 o
 /* 先判断页码范围再乘，超出范围返回 -1，避免偏移溢出。 */
 static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, int64 maxLimit, int64* pageSize)
 {
-	char pageText[24] = {0}, limitText[24] = {0};
-	xsReqQueryValue(req, "page", pageText, sizeof(pageText));
-	xsReqQueryValue(req, "limit", limitText, sizeof(limitText));
-	int64 page = Util_ParseI64(pageText), limit = Util_ParseI64(limitText);
+	int64 page = XA_QueryInteger(req, "page"), limit = XA_QueryInteger(req, "limit");
 	if (page < 1) page = 1;
 	if (limit < 1) limit = defaultLimit > 0 ? defaultLimit : 20;
 	if (maxLimit <= 0) maxLimit = 100;

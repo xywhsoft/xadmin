@@ -77,14 +77,11 @@ void Request_Content_Pages(XS_ServerObject s, XS_HostObject h, XS_RequestObject 
 // 独立页面详情
 void Request_Content_Page(XS_ServerObject s, XS_HostObject h, XS_RequestObject r, XS_ResponseObject w, xvalue* sess)
 {
-	char idText[32] = {0};
-	int64 id;
+	int64 id = XA_QueryInteger(r, "id");
 	sqlite3_stmt* stmt = NULL;
 	int rc;
 
 	(void)s; (void)h; (void)sess;
-	xsReqQueryValue(r, "id", idText, sizeof(idText));
-	id = Util_ParseI64(idText);
 	if (id <= 0) {
 		Standalone_ReplyError(w, "invalid page id");
 		return;

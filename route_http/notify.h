@@ -158,8 +158,6 @@ void API_Notify_UnreadCount(XS_ServerObject objServer, XS_HostObject objHost, XS
 
 void API_Notify_Detail(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char param[64];
-	int64 id = 0;
 	xvalue* row;
 	size_t size = 0;
 	char* json;
@@ -169,8 +167,7 @@ void API_Notify_Detail(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
 		return;
 	}
-	if (xsReqQueryValue(objReq, "id", param, sizeof(param)) > 0)
-		id = Util_ParseI64(param);
+	int64 id = XA_QueryInteger(objReq, "id");
 	if (id <= 0) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"code\":400,\"msg\":\"缺少有效的消息 ID\"}", 0);
 		return;

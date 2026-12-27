@@ -108,7 +108,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             search = f'{path}?search={value}&limit=1'
             _, page = call('GET', search)
             assert page['count'] == 1 and page['data'][0]['id'] == row_id, page
-            for number, limit in ((2, 1), (9223372036854775807, 100)):
+            for number, limit in ((2, 1), (9223372036854775807, 100), ('1'.zfill(23) + '0', 1)):
                 _, empty = call('GET', f'{path}?search={value}&limit={limit}&page={number}')
                 assert empty['count'] == 1 and empty['data'] == [], empty
             if table == 'role':
@@ -146,6 +146,9 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             sessions = [login(fields['username'], table == 'member') for _ in range(2)]
             call('POST', path + '/repwd', {**reset, 'id': 2147483647}, success=False)
         before = snapshot(table)
+        # A 23-byte prefix used to select the existing row and discard the suffix.
+        call('DELETE', path + f'?id={row_id:023d}%39invalid', success=False)
+        assert snapshot(table) == before, table
         for ignore in (False, True):
             with fail(table, ignore=ignore):
                 call('DELETE', path + '?id=' + str(row_id), success=False)

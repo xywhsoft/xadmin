@@ -47,9 +47,7 @@ void Request_View_Auth_User_Edit(XS_ServerObject objServer, XS_HostObject objHos
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		
 		// 获取参数
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		
 		// 读取数据库中的记录，构建模板数据
 		xvalue* tblInfo = ValueObject();
@@ -240,9 +238,7 @@ void Request_Auth_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 		// 删除用户（软删除）
 		// 从URL查询字符串中提取ID
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id <= 0 ) {
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的用户ID\"}", 0);
 			return;
@@ -400,9 +396,7 @@ void Request_View_Auth_Role_Edit(XS_ServerObject objServer, XS_HostObject objHos
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		
 		// 获取参数
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		
 		// 读取数据库中的记录，构建模板数据
 		xvalue* tblInfo = ValueObject();
@@ -600,9 +594,7 @@ void Request_Auth_Role(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		
 		// 删除角色（软删除）
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
 			
 			// 检查是否有关联的用户
@@ -681,9 +673,7 @@ void Request_View_Auth_Group_Edit(XS_ServerObject objServer, XS_HostObject objHo
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		
 		// 获取参数
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		
 		// 读取数据库中的记录，构建模板数据
 		xvalue* tblInfo = ValueObject();
@@ -821,9 +811,7 @@ void Request_Auth_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		
 		// 删除权限分类（软删除）
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
 			
 			// 有关联的URI权限，将他们移入未分组
@@ -901,9 +889,7 @@ void Request_View_Auth_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHos
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		
 		// 获取参数
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		
 		// 读取数据库中的记录，构建模板数据
 		xvalue* tblInfo = ValueObject();
@@ -1050,9 +1036,7 @@ void Request_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		
 		// 删除权限组（软删除）
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
 			
 			// 有关联的URI权限，将他们移入未分组
@@ -1106,9 +1090,7 @@ void Request_View_Auth_URIs_Edit(XS_ServerObject objServer, XS_HostObject objHos
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		
 		// 获取参数
-		char sID[24];
-		xsReqQueryValue(objReq, "id", sID, sizeof(sID));
-		int64 id = Util_ParseI64(sID);
+		int64 id = XA_QueryInteger(objReq, "id");
 		
 		// 读取数据库中的记录，构建模板数据
 		xvalue* tblInfo = ValueObject();

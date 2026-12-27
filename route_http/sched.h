@@ -172,8 +172,6 @@ void Request_Sched_Tasks(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 // 任务详情
 void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char idText[24] = {0};
-	int64 id;
 	sqlite3_stmt* stmt = NULL;
 	xvalue* row;
 
@@ -182,8 +180,7 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
-	id = Util_ParseI64(idText);
+	int64 id = XA_QueryInteger(objReq, "id");
 	if (id <= 0 || sqlite3_prepare_v2(G_DB, "SELECT " SCHED_CONFIG_COLUMNS
 		",enabled FROM sched_task WHERE id=? AND isDelete=0", -1, &stmt, NULL) != SQLITE_OK ||
 		sqlite3_bind_int64(stmt, 1, id) != SQLITE_OK || sqlite3_step(stmt) != SQLITE_ROW) {
@@ -230,7 +227,6 @@ void Request_Sched_Task_Save(XS_ServerObject objServer, XS_HostObject objHost, X
 // 任务删除
 void Request_Sched_Task_Delete(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char idText[24] = {0};
 	str message = NULL;
 
 	(void)objServer; (void)objHost; (void)objSession;
@@ -238,15 +234,14 @@ void Request_Sched_Task_Delete(XS_ServerObject objServer, XS_HostObject objHost,
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
-	bool ok = Sched_ChangeTasks(Util_ParseI64(idText), NULL, true, false, &message);
+	bool ok = Sched_ChangeTasks(XA_QueryInteger(objReq, "id"), NULL, true, false, &message);
 	Sched_ReplyMessage(objResp, ok, message);
 }
 
 // 任务启用/停用
 void Request_Sched_Task_Enable(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char idText[24] = {0}, on[8] = {0};
+	char on[8] = {0};
 	str message = NULL;
 
 	(void)objServer; (void)objHost; (void)objSession;
@@ -254,20 +249,18 @@ void Request_Sched_Task_Enable(XS_ServerObject objServer, XS_HostObject objHost,
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
 	xsReqQueryValue(objReq, "enabled", on, sizeof(on));
 	if (strcmp(on, "0") && strcmp(on, "1")) {
 		Sched_ReplyMessage(objResp, false, xrtStrDup("无效的任务启用状态"));
 		return;
 	}
-	bool ok = Sched_ChangeTasks(Util_ParseI64(idText), NULL, false, on[0] == '1', &message);
+	bool ok = Sched_ChangeTasks(XA_QueryInteger(objReq, "id"), NULL, false, on[0] == '1', &message);
 	Sched_ReplyMessage(objResp, ok, message);
 }
 
 // 立即运行
 void Request_Sched_Task_Run(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char idText[24] = {0};
 	str message = NULL;
 
 	(void)objServer; (void)objHost; (void)objSession;
@@ -275,17 +268,13 @@ void Request_Sched_Task_Run(XS_ServerObject objServer, XS_HostObject objHost, XS
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
-	if (Sched_RunNow(Util_ParseI64(idText), &message))
-		Sched_ReplyMessage(objResp, true, message);
-	else
-		Sched_ReplyMessage(objResp, false, message);
+	bool ok = Sched_RunNow(XA_QueryInteger(objReq, "id"), &message);
+	Sched_ReplyMessage(objResp, ok, message);
 }
 
 // 复制任务
 void Request_Sched_Task_Copy(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char idText[24] = {0};
 	str message = NULL;
 	int64 taskId = 0;
 
@@ -294,8 +283,7 @@ void Request_Sched_Task_Copy(XS_ServerObject objServer, XS_HostObject objHost, X
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	xsReqQueryValue(objReq, "id", idText, sizeof(idText));
-	bool ok = Sched_CopyTask(Util_ParseI64(idText), &message, &taskId);
+	bool ok = Sched_CopyTask(XA_QueryInteger(objReq, "id"), &message, &taskId);
 	Sched_ReplyTask(objResp, ok, message, taskId);
 }
 

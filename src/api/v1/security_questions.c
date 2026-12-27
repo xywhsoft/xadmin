@@ -133,7 +133,7 @@ static void XA_AdminSecurity(XS_ServerObject server,XS_HostObject host,XAdminReq
         else XA_Reply(req,405,"method not allowed",NULL,NULL);return;
     }
     if(method==XHTTP_METHOD_GET){
-        char query[32];xsReqQueryValue(req,"id",query,sizeof(query));int64 owner=Util_ParseI64(query);
+        int64 owner=XA_QueryInteger(req,"id");
         XAAccount account;XASecuritySnapshot snapshot;int found;
         if(owner<=0||!XA_AccountByID(owner,&account)){XA_Reply(req,404,"member not found",NULL,NULL);return;}
         found=XA_SecurityRead(owner,&snapshot);
