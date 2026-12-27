@@ -46,7 +46,7 @@ void Search_Stats(XS_ServerObject server, XS_HostObject host, XS_RequestObject r
 	if (ok) {
 		int64 contents = sqlite3_column_int64(stmt, 0), indexed = sqlite3_column_int64(stmt, 1), updated = sqlite3_column_int64(stmt, 2);
 		ok = ValueSetInt(data, "contentCount", contents) && ValueSetInt(data, "indexCount", indexed) &&
-			ValueSetInt(data, "missingCount", contents > indexed ? contents - indexed : 0) &&
+			ValueSetInt(data, "missingCount", sqlite3_column_int64(stmt, 4)) &&
 			ValueSetInt(data, "dirtyCount", sqlite3_column_int64(stmt, 3)) &&
 			ValueSetInt(data, "lastUpdate", updated) && Pack_SetTime(data, "lastUpdateText", updated) && ValueSetRef(reply, "data", data);
 	}

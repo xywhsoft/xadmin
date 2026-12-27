@@ -21,12 +21,17 @@ static const char* const SearchSql[SEARCH_STATEMENT_COUNT] = {
 		"RETURNING postings_dirty",
 	[SEARCH_DELETE_DOC] = "DELETE FROM content_search_index WHERE content_id=?1",
 	[SEARCH_DELETE_GRAMS] = "DELETE FROM content_search_gram WHERE content_id=?1",
+	[SEARCH_VERIFY_DELETE] = "SELECT 1 FROM content_search_gram WHERE content_id=?1 "
+		"UNION ALL SELECT 1 FROM content_search_index WHERE ?2 AND content_id=?1 LIMIT 1",
 	[SEARCH_INSERT_GRAM] = "INSERT INTO content_search_gram(gram,content_id,is_public) VALUES(?1,?2,?3)",
 	[SEARCH_CLEAN_DOC] = "UPDATE content_search_index SET postings_dirty=0 WHERE content_id=?1",
 	[SEARCH_PRUNE] = "DELETE FROM content_search_index WHERE NOT EXISTS(SELECT 1 FROM content_item "
 		"WHERE content_item.id=content_search_index.content_id AND content_item.delete_time=0)",
-	[SEARCH_STATS] = "SELECT (SELECT count(*) FROM content_item WHERE delete_time=0),count(*),coalesce(max(update_time),0),"
-		"coalesce(sum(postings_dirty),0) FROM content_search_index"
+	[SEARCH_STATS] = "SELECT live.total,docs.total,docs.updated,docs.dirty,live.missing FROM "
+		"(SELECT count(*) AS total,count(*)-count(idx.content_id) AS missing FROM content_item c "
+		"LEFT JOIN content_search_index idx ON idx.content_id=c.id WHERE c.delete_time=0) live CROSS JOIN "
+		"(SELECT count(*) AS total,coalesce(max(update_time),0) AS updated,coalesce(sum(postings_dirty),0) AS dirty "
+		"FROM content_search_index) docs"
 };
 
 bool Search_Configure(const xvalue* options)
@@ -121,6 +126,15 @@ static int Search_CompareGrams(const void* first, const void* second)
 	return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/* A missing index is valid during repair. An ignored delete or an incomplete cascade is not. */
+static bool Search_Remove(int64 id, bool document)
+{
+	sqlite3_stmt* remove = Search.stmt[document ? SEARCH_DELETE_DOC : SEARCH_DELETE_GRAMS];
+	sqlite3_stmt* verify = Search.stmt[SEARCH_VERIFY_DELETE];
+	return Pack_Done(remove, Pack_BindInt(remove, 1, id)) &&
+		Pack_Done(verify, Pack_BindInt(verify, 1, id) && Pack_BindInt(verify, 2, document));
+}
+
 static bool Search_WriteGrams(sqlite3_stmt* source, int64 id)
 {
 	Search.grams.Count = 0;
@@ -130,8 +144,7 @@ static bool Search_WriteGrams(sqlite3_stmt* source, int64 id)
 		const char* publicText = (const char*)sqlite3_column_text(source, i + 3);
 		ok = Search_CollectGrams(main, !publicText) && Search_CollectGrams(publicText, true);
 	}
-	sqlite3_stmt* remove = Search.stmt[SEARCH_DELETE_GRAMS];
-	if (!ok || !Pack_Done(remove, Pack_BindInt(remove, 1, id))) return false;
+	if (!ok || !Search_Remove(id, false)) return false;
 	uint32* entries = (uint32*)Search.grams.Data;
 	size_t count = Search.grams.Count;
 	if (count > 1) qsort(entries, count, sizeof(*entries), Search_CompareGrams);
@@ -193,9 +206,8 @@ bool Search_SyncItem(sqlite3* db, int64 id)
 const char* Search_AfterWrite(sqlite3* db, const ContentMutation* mutation)
 {
 	if (db != Search.db) return "search database unavailable";
-	sqlite3_stmt* remove = Search.stmt[SEARCH_DELETE_DOC];
 	bool ok = mutation->kind == CONTENT_SAVE_ITEM ? Search_SyncItem(db, mutation->id) :
-		Pack_Done(remove, Pack_BindInt(remove, 1, mutation->id));
+		Search_Remove(mutation->id, true);
 	return ok ? NULL : "could not update search index";
 }
 

@@ -174,6 +174,27 @@ def main():
 
         assert a in ids(query('public passage'))
         old_grams = posted_grams(a)
+        # A stale index row can mask a missing document when only table totals are compared.
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('UPDATE content_search_index SET content_id=-1 WHERE content_id=?', (a,))
+        stale = stats()
+        assert stale['contentCount'] == stale['indexCount'] and stale['missingCount'] == 1, stale
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('UPDATE content_search_index SET content_id=? WHERE content_id=-1', (a,))
+            db.execute(f"CREATE TRIGGER keep_old_gram BEFORE DELETE ON content_search_gram "
+                       f"WHEN old.content_id={a} AND old.gram={int.from_bytes(b'ubl', 'big')} BEGIN SELECT RAISE(IGNORE); END")
+        save('Replacement', id=a, category=category, summary='updated', content='different', ok=False)
+        assert posted_grams(a) == old_grams and ids(query('public passage')) == [a]
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('DROP TRIGGER keep_old_gram')
+        for table in ('content_search_index', 'content_search_gram'):
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute(f"CREATE TRIGGER skip_remove BEFORE DELETE ON {table} WHEN old.content_id={a} "
+                           "BEGIN SELECT RAISE(IGNORE); END")
+            api('POST', admin + '/delete', {'id': a}, ok=False)
+            assert posted_grams(a) == old_grams and ids(query('public passage')) == [a]
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('DROP TRIGGER skip_remove')
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("CREATE TRIGGER skip_index BEFORE INSERT ON content_search_index BEGIN SELECT RAISE(IGNORE); END")
         save('Missing document', ok=False)
