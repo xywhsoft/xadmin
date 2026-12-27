@@ -49,6 +49,8 @@ def check_worker():
         db.executemany("INSERT INTO mail_task(id,toEmail,subject,textBody,htmlBody,maxRetryCount) "
                        "VALUES(?,'test@example.invalid',?,'text','html',3)",
                        enumerate(('wait', 'retry', 'skip', 'no-log', 'success'), 1))
+        # Mix both sides of the zero-time range. Delivery still follows task ID.
+        db.executemany('UPDATE mail_task SET nextRetryAt=? WHERE id=?', [(1, 2), (-1, 5)])
         db.execute("CREATE TRIGGER reject_log BEFORE INSERT ON mail_log WHEN NEW.taskId=4 "
                    "BEGIN SELECT RAISE(ROLLBACK,'fixture'); END")
         db.execute("INSERT INTO mail_task(id,nextRetryAt) VALUES(6,9223372036854775000)")

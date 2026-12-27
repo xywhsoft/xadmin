@@ -372,9 +372,13 @@ static void Mail_RunBatch(const xvalue* cfg, sqlite3* db, int64 limit, bool igno
 	int64 ids[MAIL_BATCH_MAX];
 	int count = 0, rc;
 	if (limit < 1 || limit > MAIL_BATCH_MAX) return;
+	/* 新任务的 nextRetryAt=0，沿到期索引按行号取满即停。与两侧的重试记录按 ID 归并。 */
 	if (sqlite3_prepare_v2(db, ignoreRetryAt
 			? "SELECT id FROM mail_task WHERE status='pending' ORDER BY id LIMIT ?1"
-			: "SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt<=?2 ORDER BY id LIMIT ?1",
+			: "SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt=0 AND ?2>=0 "
+			  "UNION ALL SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt>0 AND nextRetryAt<=?2 "
+			  "UNION ALL SELECT id FROM mail_task WHERE status='pending' AND nextRetryAt<0 AND nextRetryAt<=?2 "
+			  "ORDER BY id LIMIT ?1",
 		-1, &stmt, NULL) != SQLITE_OK) goto db_error;
 	sqlite3_bind_int64(stmt, 1, limit);
 	if (!ignoreRetryAt) sqlite3_bind_int64(stmt, 2, now);
