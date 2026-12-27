@@ -106,6 +106,21 @@ def check_worker():
         wait_for("SELECT 1 FROM mail_task WHERE id=6 AND status='success'")
         assert db.execute("SELECT taskId FROM mail_log WHERE status='success' ORDER BY id").fetchall() == [
             (1,), (5,), (7,), (2,), (6,)]
+        # A zero setting disables retries, and changing it cannot alter earlier tasks.
+        db.execute("INSERT INTO member(id,username,email,status,isDelete) VALUES(901,'queue','test@example.invalid',1,0)")
+        db.commit()
+        for retries in (0, 1):
+            for url, form in [('/admin/form', {'source': 'option', 'file': 'global.json',
+                                               'data': {'mail_retry_count': retries}}),
+                              ('/admin/member/mail', {'sendType': 'users', 'memberIds': '901',
+                                                      'subject': 'retry', 'content': 'local'})]:
+                assert json.loads(smoke.request(port, 'POST', url, form, cookie)[2])['result']
+        for attempt, expected in [(1, 'pending'), (2, 'fail')]:
+            assert json.loads(smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)[2])['result']
+            wait_for(f"SELECT 1 FROM mail_task WHERE memberId=901 AND maxRetryCount=2 AND retryCount={attempt}")
+            assert db.execute('SELECT status,retryCount FROM mail_task WHERE memberId=901 ORDER BY id').fetchall() == [
+                ('fail', 1), (expected, attempt)]
+        print('PASS configured zero and one retry, including the initial delivery and per-task limits')
         # A slow test send must let the same admin keep using the site.
         hold.touch()
         probe.touch()

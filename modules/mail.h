@@ -413,7 +413,7 @@ static void Mail_RunBatch(const xvalue* cfg, sqlite3* db, int64 limit, bool igno
 			if (!fields[n]) break;
 		}
 		int64 retryCount = sqlite3_column_int64(stmt, 4);
-		int64 maxRetry = sqlite3_column_int64(stmt, 5);
+		int64 maxAttempts = sqlite3_column_int64(stmt, 5);
 		sqlite3_reset(stmt);
 		int64 claimedAt = XAdmin_UnixNowUs();
 		bool claimed = n == 4 && Mail_ClaimTask(db, taskId, claimedAt, now, ignoreRetryAt);
@@ -425,10 +425,11 @@ static void Mail_RunBatch(const xvalue* cfg, sqlite3* db, int64 limit, bool igno
 			Mail_UpdateTaskResult(db, taskId, claimedAt, "success", retryCount, 0, XAdmin_UnixNowUs(), "");
 			(*success)++;
 		} else {
-			bool willRetry = (retryCount + 1 < (maxRetry > 0 ? maxRetry : 3));
+			if (retryCount < INT64_MAX) ++retryCount;
+			bool willRetry = retryCount < (maxAttempts > 0 ? maxAttempts : 3);
 			int64 nextRetryAt = willRetry ? (XAdmin_UnixNowUs() + retryInterval * 1000000) : 0;
 			Mail_UpdateTaskResult(db, taskId, claimedAt, willRetry ? "pending" : "fail",
-				retryCount + 1, nextRetryAt, 0, sendError);
+				retryCount, nextRetryAt, 0, sendError);
 			if (!*fail) printf("[mail_queue] first error: %s\n", sendError);
 			(*fail)++;
 		}
@@ -531,7 +532,11 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 	const xvalue* cfg = Mail_GlobalOption();
 	sqlite3_stmt* recipients = NULL;
 	sqlite3_stmt* stmt = NULL;
-	int64 maxRetry = Mail_GetInt(cfg, "mail_max_retry", 3);
+	/* maxRetryCount 历来保存总尝试次数。配置只计首次投递之后的重试，0 也有效。 */
+	int64 retries, maxAttempts = Mail_GetInt(cfg, "mail_max_retry", 3);
+	xvalue* setting = ValueGet(cfg, "mail_retry_count");
+	if (setting && xrtValueGetInt(setting, &retries) && retries >= 0)
+		maxAttempts = 1 + (retries > 20 ? 20 : retries);
 	int64 made = 0, skip = 0;
 	bool ok = false;
 
@@ -558,7 +563,7 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 		-1, 0, &stmt, NULL) != SQLITE_OK) goto cleanup;
 	sqlite3_bind_text(stmt, 3, subject, -1, SQLITE_STATIC);
 	sqlite3_bind_text(stmt, 4, content, -1, SQLITE_STATIC);
-	sqlite3_bind_int64(stmt, 5, maxRetry);
+	sqlite3_bind_int64(stmt, 5, maxAttempts);
 	int rc;
 	while ((rc = sqlite3_step(recipients)) == SQLITE_ROW) {
 		const char* email = (const char*)sqlite3_column_text(recipients, 1);
