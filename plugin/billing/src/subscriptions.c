@@ -41,18 +41,25 @@ static int Billing_Subscribe(int64_t owner,const char* plan,const char* key,cons
         sqlite3_finalize(s);return Billing_End(true)?(same?0:XBILL_CONFLICT):XBILL_UNAVAILABLE;}
     sqlite3_finalize(s);if(rc!=SQLITE_DONE){Billing_End(false);return XBILL_UNAVAILABLE;}
     int64_t now=(int64_t)time(NULL),starts=now;
-    s=XP_SQL(G_DB,"SELECT COALESCE(MAX(expires_at),0) FROM subscription WHERE member_id=? AND plan_id=? AND expires_at>? AND cancelled_at IS NULL");
-    if(s){sqlite3_bind_int64(s,1,owner);XP_Bind(s,2,plan);sqlite3_bind_int64(s,3,now);}
-    bool ok=s && sqlite3_step(s)==SQLITE_ROW;if(ok && sqlite3_column_int64(s,0)>starts)starts=sqlite3_column_int64(s,0);sqlite3_finalize(s);
+    s=XP_SQL(G_DB,"SELECT MAX(expires_at) FILTER(WHERE plan_id=?2),COUNT(*) FILTER(WHERE plan_id<>?2) "
+        "FROM subscription WHERE member_id=?1 AND cancelled_at IS NULL");
+    if(s)sqlite3_bind_int64(s,1,owner);XP_Bind(s,2,plan);
+    if(!s || sqlite3_step(s)!=SQLITE_ROW){sqlite3_finalize(s);Billing_End(false);return XBILL_UNAVAILABLE;}
+    if(sqlite3_column_int64(s,0)>starts)starts=sqlite3_column_int64(s,0);
+    int64_t replacements=sqlite3_column_int64(s,1);sqlite3_finalize(s);
     /* Same-plan renewal starts after its predecessor and does not grant the
      * current period twice. A replacement cancels future grants, not credit
      * already earned under the previous membership. */
-    s=ok?XP_SQL(G_DB,"UPDATE subscription SET cancelled_at=? WHERE member_id=? AND plan_id<>? AND cancelled_at IS NULL"):NULL;
-    if(s){sqlite3_bind_int64(s,1,now);sqlite3_bind_int64(s,2,owner);}XP_Bind(s,3,plan);ok=ok && XP_Done(s);
-    s=ok?XP_SQL(G_DB,"INSERT INTO subscription(member_id,plan_id,title,starts_at,expires_at,discount_bps,concurrency_limit,model_ids,operation_id,period_seconds,credit_amount,next_grant_at,actor) SELECT ?,id,title,?,?+duration_seconds,discount_bps,concurrency_limit,model_ids,?,period_seconds,credit_amount,?,? FROM plan WHERE id=? AND enabled=1"):NULL;
-    if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int64(s,2,starts);sqlite3_bind_int64(s,3,starts);sqlite3_bind_int64(s,5,starts);}
-    XP_Bind(s,4,key);XP_Bind(s,6,actor);XP_Bind(s,7,plan);ok=ok && Billing_WriteOne(s);
-    return Billing_End(ok)?0:XBILL_CONFLICT;
+    if(replacements){
+        s=XP_SQL(G_DB,"UPDATE subscription SET cancelled_at=? WHERE member_id=? AND plan_id<>? AND cancelled_at IS NULL");
+        if(s){sqlite3_bind_int64(s,1,now);sqlite3_bind_int64(s,2,owner);}XP_Bind(s,3,plan);
+        if(!XP_Done(s) || sqlite3_changes(G_DB)!=replacements){Billing_End(false);return XBILL_UNAVAILABLE;}
+    }
+    s=XP_SQL(G_DB,"INSERT INTO subscription(member_id,plan_id,title,starts_at,expires_at,discount_bps,concurrency_limit,model_ids,operation_id,period_seconds,credit_amount,next_grant_at,actor) "
+        "SELECT ?1,id,title,?2,?2+duration_seconds,discount_bps,concurrency_limit,model_ids,?3,period_seconds,credit_amount,?2,?4 FROM plan WHERE id=?5 AND enabled=1");
+    if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int64(s,2,starts);}
+    XP_Bind(s,3,key);XP_Bind(s,4,actor);XP_Bind(s,5,plan);
+    return Billing_End(Billing_WriteOne(s))?0:XBILL_CONFLICT;
 }
 static bool Billing_Periods(int64_t member)
 {

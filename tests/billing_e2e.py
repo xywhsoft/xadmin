@@ -212,6 +212,16 @@ def main():
             assert account()['credit_micros']==1000000, 'renewal must grant exactly once'
         assert sql(db,'SELECT next_grant_at FROM subscription WHERE id=?',(current,))==[(now-1,)]
         assert sql(db,"SELECT next_grant_at=expires_at FROM subscription WHERE operation_id='subscribe.2'")==[(1,)]
+        # A replacement must cancel both the active plan and its queued renewal.
+        mutate('/admin/billing/subscribe',dict(sub,operation_id='subscribe.3'))
+        mutate('/admin/billing/plan',dict(plan,id='alternative',credit_micros=100000))
+        replace=dict(sub,plan_id='alternative',operation_id='subscribe.4')
+        with ignored("UPDATE OF cancelled_at ON subscription WHEN OLD.operation_id='subscribe.3'"):
+            mutate('/admin/billing/subscribe',replace,status=503)
+        mutate('/admin/billing/subscribe',replace)
+        mutate('/admin/billing/subscribe',replace)
+        assert sql(db,'SELECT plan_id FROM subscription WHERE member_id=? AND cancelled_at IS NULL',(owner,))==[('alternative',)]
+        assert account()['credit_micros']==1100000
         manage('disable','billing')
         call('GET','/api/v1/balance',headers=bearer,status=503)
         call('GET',history+'9223372036854775807',headers=bearer,status=503)
