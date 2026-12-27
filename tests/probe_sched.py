@@ -142,7 +142,7 @@ def main():
         s, _, b = r(PORT, 'POST', '/admin/sched/task/batch_delete', {'ids': [copy_id], 'op': 'delete'}, cookie=ck)
         assert json.loads(b)['result'], b
 
-        # ---- 调度线程自动触发（3 秒间隔任务，等 8 秒） ----
+        # Stop before exporting the task so the imported copy cannot start during teardown.
         s, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
             'name': 'probe-auto', 'execType': 'shell', 'shellType': shell,
             'scheduleType': 'interval', 'intervalValue': 3, 'intervalUnit': 'second',
@@ -150,11 +150,18 @@ def main():
         auto_id = json.loads(b)['id']
         s, _, b = r(PORT, 'POST', '/admin/sched/task/enable?id=%d&enabled=1' % auto_id, cookie=ck)
         assert json.loads(b)['result'], b
-        time.sleep(8)
-        s, _, b = r(PORT, 'GET', '/admin/sched/logs?page=1&limit=10&taskId=%d' % auto_id, cookie=ck)
-        runs = json.loads(b)['data']
-        assert len(runs) >= 2 and all(x['status'] in ('success', 'running') for x in runs), \
-            [x['status'] for x in runs]
+        stopped = False
+        for _ in range(40):
+            time.sleep(.5)
+            _, _, b = r(PORT, 'GET', f'/admin/sched/logs?page=1&limit=10&taskId={auto_id}', cookie=ck)
+            runs = json.loads(b)['data']
+            if len(runs) >= 2 and not stopped:
+                _, _, b = r(PORT, 'POST', f'/admin/sched/task/enable?id={auto_id}&enabled=0', cookie=ck)
+                assert json.loads(b)['result'], b
+                stopped = True
+            elif stopped and not any(x['status'] == 'running' for x in runs):
+                break
+        assert len(runs) >= 2 and all(x['status'] == 'success' for x in runs), [x['status'] for x in runs]
         assert all(x['triggerSource'] == 'scheduler' for x in runs), runs[0]
 
         # ---- 仪表盘 / 导出 / 导入 / 日志清空 ----
@@ -177,8 +184,6 @@ def main():
         s, _, b = r(PORT, 'GET', '/admin/sched/logs?page=1&limit=10', cookie=ck)
         assert json.loads(b)['count'] == 0, b
 
-        # 停用自动任务，避免 teardown 竞态
-        r(PORT, 'POST', '/admin/sched/task/enable?id=%d&enabled=0' % auto_id, cookie=ck)
         print('SCHED PROBE PASS')
 
 if __name__ == '__main__':
