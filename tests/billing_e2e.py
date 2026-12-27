@@ -59,6 +59,10 @@ def main():
         before=snapshot()
         mutate('/admin/billing/refund',body,status=503)
         assert snapshot()==before
+    def reject_settlement(key,amount,outcome='settled'):
+        before=snapshot()
+        operation('finalize',key,amount,outcome,status=409)
+        assert snapshot()==before
     @contextmanager
     def ignored(event):
         before=snapshot()
@@ -97,6 +101,13 @@ def main():
             operation('finalize','request.1',outcome='pending',status=503)
         with ignored('UPDATE ON allocation'):
             operation('finalize','request.1',3,status=503)
+        # A partial charge fitting the surviving detail cannot prove the whole hold is releasable.
+        sql(db,"UPDATE allocation SET amount=999999 WHERE request_id='request.1'")
+        reject_settlement('request.1',3)
+        reject_settlement('request.1',0,'released')
+        sql(db,"UPDATE allocation SET amount=1000000,charged=1 WHERE request_id='request.1'")
+        reject_settlement('request.1',0,'released')
+        sql(db,"UPDATE allocation SET charged=0 WHERE request_id='request.1'")
         operation('finalize','request.1',3)
         operation('finalize','request.1',3)
         operation('finalize','request.1',4,status=409)
@@ -116,11 +127,17 @@ def main():
         mutate('/admin/billing/grant',dict(grant,amount_micros=2000000),status=409)
         operation('reserve','request.3',1500000)
         assert account()['credit_reserved_micros']==1000000 and account()['cash_reserved_micros']==500000
+        sql(db,'INSERT INTO account(member_id) VALUES(?)',(owner+100,))
+        sql(db,"UPDATE credit SET member_id=? WHERE operation_id='grant.1'",(owner+100,))
+        reject_settlement('request.3',1100000)
+        sql(db,"UPDATE credit SET member_id=? WHERE operation_id='grant.1'",(owner,))
+        sql(db,"UPDATE allocation SET amount=500001 WHERE request_id='request.3' AND credit_id=0")
+        reject_settlement('request.3',1100000)
+        sql(db,"UPDATE allocation SET amount=500000 WHERE request_id='request.3' AND credit_id=0")
         operation('finalize','request.3',1100000)
         assert account()['cash_micros']==2130000 and account()['credit_micros']==0
         sql(db,'UPDATE credit SET expires_at=? WHERE operation_id=?',(int(time.time())-1,'grant.1'))
         expired={'request_id':'request.3','operation_id':'refund.3','reason':'Credit expired'}
-        sql(db,'INSERT INTO account(member_id) VALUES(?)',(owner+100,))
         sql(db,"UPDATE credit SET member_id=? WHERE operation_id='grant.1'",(owner+100,))
         reject_refund(expired)
         sql(db,"UPDATE credit SET member_id=? WHERE operation_id='grant.1'",(owner,))
@@ -191,13 +208,23 @@ def main():
         rows=call('GET',history+'2',headers=bearer)[0]
         assert len(rows)==2 and [(r['id'],r['amount_micros']) for r in rows]==expected
         assert call('GET',history+'9223372036854775807',headers=bearer)[0]==[]
+        # Simulate an old hold with a missing detail. Other members still recover on startup.
+        operation('reserve','request.broken',50000)
         # Restart with the previous index and verify the migration preserves ledger contents.
         process.terminate();process.wait(timeout=10)
+        sql(db,"UPDATE reservation SET expires_at=1 WHERE request_id='request.broken'")
+        sql(db,"UPDATE allocation SET amount=0 WHERE request_id='request.broken'")
         sql(db,'CREATE INDEX IF NOT EXISTS ledger_member ON ledger(member_id,created_at)')
         sql(db,'DROP INDEX IF EXISTS ledger_owner')
         sql(db,'DROP INDEX reservation_member_due')
         process=launch();ready();admin=login()
         assert pending_peers()==0 and pending_holds()==0
+        call('GET','/api/v1/billing/account',headers=bearer,status=503)
+        assert sql(db,"SELECT state FROM reservation WHERE request_id='request.broken'")==[('reserved',)]
+        assert sql(db,"SELECT count(*) FROM receipt_change WHERE request_id='request.broken'")==[(0,)]
+        sql(db,"UPDATE allocation SET amount=50000 WHERE request_id='request.broken'")
+        assert account()['credit_reserved_micros']==0
+        assert sql(db,"SELECT state FROM reservation WHERE request_id='request.broken'")==[('released',)]
         assert 'reservation_member_due' in {r[1] for r in sql(db,'PRAGMA index_list(reservation)')}
         assert sql(db,'SELECT SUM(balance) FROM credit WHERE member_id>=?',(owner+1000,))==[(101,)]
         assert call('GET',history+'2',headers=bearer)[0]==rows

@@ -113,21 +113,30 @@ static int Billing_Finalize(const XBillingSettlement* r)
         XP_Bind(s,1,r->usage_json);XP_Bind(s,3,r->request_id);if(s)sqlite3_bind_int64(s,2,(int64_t)time(NULL)+G_PendingSeconds);
         return Billing_End(Billing_WriteOne(s))?0:XBILL_UNAVAILABLE;
     }
-    s=XP_SQL(G_DB,"SELECT credit_id,amount FROM allocation LEFT JOIN credit ON credit.id=allocation.credit_id WHERE request_id=? ORDER BY CASE WHEN credit_id=0 THEN 1 ELSE 0 END,CASE WHEN credit.expires_at=0 THEN 9223372036854775807 ELSE credit.expires_at END,credit_id");XP_Bind(s,1,r->request_id);
-    xvalue* allocations=XP_Rows(s);ok=allocations!=NULL;int64_t remaining=r->amount;uint32 i;
+    s=XP_SQL(G_DB,"SELECT credit_id,amount,charged,credit.member_id FROM allocation LEFT JOIN credit ON credit.id=allocation.credit_id "
+        "WHERE request_id=? ORDER BY credit_id=0,CASE WHEN credit.expires_at=0 THEN 9223372036854775807 ELSE credit.expires_at END,credit_id");
+    XP_Bind(s,1,r->request_id);
+    xvalue* allocations=XP_Rows(s);ok=allocations!=NULL;int64_t remaining=r->amount,unreleased=hold.reserved;uint32 i;
     for(i=0;ok && i<ValueCount(allocations);i++){
         xvalue* allocation=xrtValueArrayGet(allocations,i);int64_t id=ValueInt(allocation,"credit_id"),held=ValueInt(allocation,"amount"),charge=held<remaining?held:remaining;
+        if(held<=0 || held>unreleased || ValueInt(allocation,"charged") || (id && ValueInt(allocation,"member_id")!=hold.member_id)){
+            status=XBILL_CONFLICT;break;
+        }
+        unreleased-=held;
         if(id){s=XP_SQL(G_DB,"UPDATE credit SET reserved=reserved-?,balance=balance-? WHERE id=?");
             if(s){sqlite3_bind_int64(s,1,held);sqlite3_bind_int64(s,2,charge);sqlite3_bind_int64(s,3,id);}}
         else{s=XP_SQL(G_DB,"UPDATE account SET reserved=reserved-?,cash=cash-? WHERE member_id=?");
             if(s){sqlite3_bind_int64(s,1,held);sqlite3_bind_int64(s,2,charge);sqlite3_bind_int64(s,3,hold.member_id);}}
         ok=Billing_WriteOne(s);
-        s=ok?XP_SQL(G_DB,"UPDATE allocation SET charged=? WHERE request_id=? AND credit_id=?"):NULL;
-        if(s){sqlite3_bind_int64(s,1,charge);sqlite3_bind_int64(s,3,id);}XP_Bind(s,2,r->request_id);ok=ok && Billing_WriteOne(s);
-        if(ok && charge){char key[140];snprintf(key,sizeof(key),"charge.%s.%lld",r->request_id,(long long)id);
-            ok=Billing_Ledger(hold.member_id,key,"consume",-charge,id?"credit":"cash",r->request_id,"Usage settlement","service");}
+        if(ok && charge){
+            s=XP_SQL(G_DB,"UPDATE allocation SET charged=? WHERE request_id=? AND credit_id=?");
+            if(s){sqlite3_bind_int64(s,1,charge);sqlite3_bind_int64(s,3,id);}XP_Bind(s,2,r->request_id);
+            char key[140];snprintf(key,sizeof(key),"charge.%s.%lld",r->request_id,(long long)id);
+            ok=Billing_WriteOne(s) && Billing_Ledger(hold.member_id,key,"consume",-charge,id?"credit":"cash",r->request_id,"Usage settlement","service");}
         remaining-=charge;
-    }xrtValueRelease(allocations);ok=ok && remaining==0;
+    }xrtValueRelease(allocations);
+    /* Even a zero-cost release must account for the entire original hold. */
+    if(ok && (status || unreleased || remaining)){Billing_End(false);return XBILL_CONFLICT;}
     s=ok?XP_SQL(G_DB,"UPDATE reservation SET state=?,charged=?,usage_json=?,finished_at=? WHERE request_id=? AND state IN('reserved','pending')"):NULL;
     XP_Bind(s,1,r->outcome);XP_Bind(s,3,r->usage_json);XP_Bind(s,5,r->request_id);
     if(s){sqlite3_bind_int64(s,2,r->amount);sqlite3_bind_int64(s,4,(int64_t)time(NULL));}ok=ok && Billing_WriteOne(s);
@@ -175,7 +184,12 @@ static bool Billing_ReleaseHolds(int64_t owner)
     xvalue* rows=XP_Rows(s);if(!rows)return false;bool ok=true;uint32 i,count=ValueCount(rows);
     for(i=0;ok && i<count && i<100;i++){
         XBillingSettlement settlement={sizeof(settlement),ValueText(xrtValueArrayGet(rows,i),"request_id"),0,"{\"usage_source\":\"unresolved\",\"resolution\":\"platform_absorbed\"}","released"};
-        ok=Billing_Finalize(&settlement)==0;
+        int status=Billing_Finalize(&settlement);
+        if(!owner && status==XBILL_CONFLICT){
+            printf("[billing] inconsistent hold %s left frozen for reconciliation\n",settlement.request_id);
+            continue;
+        }
+        ok=status==0;
     }xrtValueRelease(rows);return ok && i==count;
 }
 static bool Billing_Maintain(int64_t owner)
