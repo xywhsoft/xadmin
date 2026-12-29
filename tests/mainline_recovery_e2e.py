@@ -415,6 +415,12 @@ def main():
         entry, = json.loads(raw)
         assert code == 200 and entry['stdout'] == out and entry['stderr'] == err
         assert entry['exitCode'] == -1 and entry['taskName'] == entry['message'] == ''
+        assert 'stdoutEncoding' not in entry and 'stderrEncoding' not in entry
+        sql("UPDATE sched_run_log SET stderrText=CAST(x'E7AC' AS TEXT) WHERE taskId=?", (once,))
+        code, _, raw = request(port, 'GET', logs + '/export', cookie=cookie)
+        entry, = json.loads(raw)
+        assert code == 200 and entry['stdout'] == out and 'stdoutEncoding' not in entry
+        assert (entry['stderrEncoding'], entry['stderr']) == ('base64', '56w=')
         admin('POST', logs + '/clear', {})
 
         now = int(time.time())

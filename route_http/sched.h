@@ -621,29 +621,21 @@ void Request_Sched_Logs_Clear(XS_ServerObject objServer, XS_HostObject objHost, 
 	Sched_ReplyMessage(objResp, ok, ok ? xrtFormat("已清空 %d 条运行日志", affected) : xrtStrDup("清空失败"));
 }
 
-/* 进程输出可能含 NUL，使用 SQLite 提供的实际字节数。 */
-static bool Sched_ExportText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col)
-{
-	const char* text = (const char*)sqlite3_column_text(stmt, col);
-	if (!text && sqlite3_column_type(stmt, col) != SQLITE_NULL) return false;
-	return ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text ? text : "", sqlite3_column_bytes(stmt, col))));
-}
-
 static xvalue* Sched_ExportLogRow(sqlite3_stmt* stmt)
 {
 	xvalue* row = ValueObject();
 	if (row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
 		ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1)) &&
-		Sched_ExportText(row, "taskName", stmt, 2) &&
-		Sched_ExportText(row, "triggerSource", stmt, 3) &&
+		Table_LogText(row, "taskName", stmt, 2) &&
+		Table_LogText(row, "triggerSource", stmt, 3) &&
 		ValueSetInt(row, "startTime", sqlite3_column_int64(stmt, 4)) &&
 		ValueSetInt(row, "finishTime", sqlite3_column_int64(stmt, 5)) &&
 		ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6)) &&
-		Sched_ExportText(row, "status", stmt, 7) &&
+		Table_LogText(row, "status", stmt, 7) &&
 		ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8)) &&
-		Sched_ExportText(row, "stdout", stmt, 9) &&
-		Sched_ExportText(row, "stderr", stmt, 10) &&
-		Sched_ExportText(row, "message", stmt, 11)) return row;
+		Table_LogText(row, "stdout", stmt, 9) &&
+		Table_LogText(row, "stderr", stmt, 10) &&
+		Table_LogText(row, "message", stmt, 11)) return row;
 	xrtValueRelease(row);
 	return NULL;
 }

@@ -13,6 +13,22 @@ typedef struct TableQuery {
 	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
 } TableQuery;
 
+/* 请求体和进程输出按字节保存。仅非 UTF-8 值改用 Base64，并在同一行标明编码。 */
+static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col)
+{
+	const char* text = (const char*)sqlite3_column_text(stmt, col);
+	if (!text && sqlite3_column_type(stmt, col) != SQLITE_NULL) return false;
+	xstrview raw = xrtStrViewN(text ? text : "", sqlite3_column_bytes(stmt, col));
+	if (xrtUtf8Valid(raw, NULL)) return ValueSetOwn(row, key, xrtValueString(raw));
+	char* encoded = xrtBase64EncodeNew(raw.Data, raw.Size, NULL);
+	char* field = xrtFormat("%sEncoding", key);
+	bool ok = encoded && field && ValueSetText(row, field, "base64") &&
+		ValueSetOwn(row, key, xrtValueStringTakeTerminated(&encoded, strlen(encoded)));
+	xrtFree(field);
+	xrtFree(encoded);
+	return ok;
+}
+
 /* data 由调用方持有，失败时不发布空结果。 */
 static void Table_ReplyData(XS_ResponseObject resp, const xvalue* data, const char* errorJson)
 {

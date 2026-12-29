@@ -27,7 +27,7 @@ static void Logs_FillRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "uri", (str)sqlite3_column_text(stmt, 3));
 	ValueSetText(row, "method", (str)sqlite3_column_text(stmt, 4));
 	ValueSetText(row, "param", (str)sqlite3_column_text(stmt, 5));
-	ValueSetText(row, "body", (str)sqlite3_column_text(stmt, 6));
+	Table_LogText(row, "body", stmt, 6);
 	xtime iTime = sqlite3_column_int64(stmt, 7);
 	ValueSetOwnedText(row, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
 }
