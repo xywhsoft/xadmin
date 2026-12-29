@@ -17,7 +17,8 @@ static void ProbePost(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, 
 static void ProbeReplacement(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)s; (void)h; (void)req; (void)session;
-	xsHttpReplyAuto(resp, 200, HTTP_CT_TEXT, "replacement", 0);
+	xsHttpReplyAuto(resp, 200, "Content-Type: ignored\r\nContent-Length: 99\r\nX-Empty:\r\n"
+		"content-type:\ttext/plain; charset=utf-8\r\nX-Last:  test:value", "replacement", 0);
 }
 static void ProbeExpire(XS_ServerObject s, XS_HostObject h, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {

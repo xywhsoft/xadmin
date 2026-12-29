@@ -159,31 +159,32 @@ static int xsReqCookieValue(XS_RequestObject req, const char* name, char* out, s
 static int xsHttpReplyAuto(XS_ResponseObject req, int code, const char* headers, const void* body, size_t size)
 {
 	xhttpfield fields[13]; size_t count = 0;
-	char* copy = xrtStrDup(headers ? headers : "");
-	char* line = copy; const char* content_type = NULL;
+	xstrview content_type = {0};
 	bool ok;
-	if (!req || req->replied || !copy) { xrtFree(copy); return -1; }
+	if (!req || req->replied) return -1;
 	if (!size && body) size = strlen((const char*)body);
-	while (line && *line) {
-		char* end = strstr(line, "\r\n");
-		char* colon;
-		if (end) *end = 0;
-		colon = strchr(line, ':');
+	/* Both send paths format the header block before releasing the request lock. */
+	for (const char* line = headers; line && *line;) {
+		const char* next = strstr(line, "\r\n");
+		const char* end = next ? next : line + strlen(line);
+		const char* colon = memchr(line, ':', end - line);
 		if (colon) {
-			char* value = colon + 1; *colon = 0;
-			while (*value == ' ' || *value == '\t') value++;
-			if (xrtStrCaseEqual(xrtStrView(line), XRT_STR_LITERAL("Content-Type"))) content_type = value;
-			else if (!xrtStrCaseEqual(xrtStrView(line), XRT_STR_LITERAL("Content-Length")) &&
-				!(req->deferred && (xrtStrCaseEqual(xrtStrView(line), XRT_STR_LITERAL("Connection")) ||
-				 xrtStrCaseEqual(xrtStrView(line), XRT_STR_LITERAL("Transfer-Encoding"))))) {
-				if (count == 10) { xrtFree(copy); return -1; }
-				fields[count++] = (xhttpfield){xrtStrView(line), xrtStrView(value)};
+			xstrview name = xrtStrViewN(line, colon - line);
+			const char* start = colon + 1;
+			while (start < end && (*start == ' ' || *start == '\t')) ++start;
+			xstrview value = xrtStrViewN(start, end - start);
+			if (xrtStrCaseEqual(name, XRT_STR_LITERAL("Content-Type"))) content_type = value;
+			else if (!xrtStrCaseEqual(name, XRT_STR_LITERAL("Content-Length")) &&
+				!(req->deferred && (xrtStrCaseEqual(name, XRT_STR_LITERAL("Connection")) ||
+				 xrtStrCaseEqual(name, XRT_STR_LITERAL("Transfer-Encoding"))))) {
+				if (count == 10) return -1;
+				fields[count++] = (xhttpfield){name, value};
 			}
 		}
-		line = end ? end + 2 : NULL;
+		line = next ? next + 2 : NULL;
 	}
 	if (req->deferred) {
-		if (content_type) fields[count++] = (xhttpfield){XRT_STR_LITERAL("Content-Type"),xrtStrView(content_type)};
+		if (content_type.Data) fields[count++] = (xhttpfield){XRT_STR_LITERAL("Content-Type"),content_type};
 		xstrview origin = XA_CORSOrigin(req->raw);
 		if (origin.Size) {
 			fields[count++] = (xhttpfield){XRT_STR_LITERAL("Access-Control-Allow-Origin"),origin};
@@ -199,7 +200,6 @@ static int xsHttpReplyAuto(XS_ResponseObject req, int code, const char* headers,
 		req->replied = true;
 		req->reply_failed = !ok;
 	}
-	xrtFree(copy);
 	return ok ? 0 : -1;
 }
 /* 分发期间完成授权和打开。成功时接管文件句柄并复制响应头，锁外读取。 */

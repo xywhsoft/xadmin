@@ -269,8 +269,12 @@ def checks(port, target, protected=False, functional_only=False):
         ('GET', '/__test/method', b'replacement'), ('POST', '/__test/method', b'post'),
         ('GET', '/__test/item/new', b'get:static'), ('GET', '/__test/item/42?ignored=yes', b'get:42'),
         ('POST', '/__test/item/42', b'replacement')):
-        status, _, body = request(port, method, path)
+        status, headers, body = request(port, method, path)
         assert status == 200 and body == expected, (method, path, status, body)
+        if expected == b'replacement':
+            assert headers['Content-Type'] == 'text/plain; charset=utf-8'
+            assert headers['Content-Length'] == str(len(expected))
+            assert headers['X-Empty'] == '' and headers['X-Last'] == 'test:value'
     status, headers, _ = request(port, 'DELETE', '/__test/item/42')
     assert status == 405 and headers.get('Allow') == 'GET, POST', (status, headers)
     assert request(port, 'HEAD', '/__test/item/42')[0] == 405

@@ -34,7 +34,7 @@ static bool ReplyText(XS_HttpReq* req, uint16 status, const char* text);
 static bool ReplyRawHeaders(
 	XS_HttpReq* pReq,
 	uint16 iStatus,
-	const char* sContentType,
+	xstrview contentType,
 	const void* pBody,
 	size_t iBodySize,
 	const xhttpfield* arrExtra,
@@ -61,9 +61,9 @@ static bool ReplyRawHeaders(
 	arrField[iFieldCount].Name = XRT_STR_LITERAL("Content-Length");
 	arrField[iFieldCount].Value = xrtStrView(arrLength);
 	iFieldCount++;
-	if ( sContentType != NULL ) {
+	if (contentType.Data) {
 		arrField[iFieldCount].Name = XRT_STR_LITERAL("Content-Type");
-		arrField[iFieldCount].Value = xrtStrView(sContentType);
+		arrField[iFieldCount].Value = contentType;
 		iFieldCount++;
 	}
 	for ( i = 0; i < iExtraCount; i++ ) {
@@ -113,7 +113,7 @@ static bool ReplyRawHeaders(
 
 static bool ReplyText(XS_HttpReq* req, uint16 status, const char* text)
 {
-	return ReplyRawHeaders(req, status, "text/plain; charset=utf-8", text, strlen(text), NULL, 0, NULL, NULL);
+	return ReplyRawHeaders(req, status, XRT_STR_LITERAL("text/plain; charset=utf-8"), text, strlen(text), NULL, 0, NULL, NULL);
 }
 
 /* XS 已缓存并校验完整请求，后面可能紧跟下一条请求。一个窗口内可连续
