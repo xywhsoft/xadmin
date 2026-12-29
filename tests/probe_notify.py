@@ -108,6 +108,11 @@ def check_worker():
     # Observe the new worker deferring a real batch without relying on reload timing.
     deferred = target / 'temp/deferred'
     source = source.replace('if (!locked) {', f'if (!locked) {{ xrtFileDelete("{deferred.as_posix()}");', 1)
+    # Release each competing transaction only after a real result write timed out.
+    blocked = target / 'temp/blocked'
+    retry = 'begin = "BEGIN EXCLUSIVE";'
+    assert source.count(retry) == 1
+    source = source.replace(retry, retry + f' xrtFileDelete("{blocked.as_posix()}");')
     mail.write_text(source, encoding='utf-8')
     enable_mail(target, concurrency=1)  # These first delivery and retry checks require serial order.
     with closing(sqlite3.connect(target / 'data/db/main.db')) as db, db:
@@ -144,6 +149,20 @@ def check_worker():
                 time.sleep(.02)
             raise AssertionError(result)
 
+        def release_delivery(begin):
+            blocked.touch()
+            db.execute(begin)
+            try:
+                assert db.execute("SELECT 1 FROM mail_task WHERE status='sending'").fetchone()
+                hold.unlink()
+                for _ in range(250):
+                    if not blocked.exists():
+                        return
+                    time.sleep(.02)
+                raise AssertionError(begin)
+            finally:
+                db.rollback()
+
         wait_for("SELECT 1 FROM mail_task WHERE id=1 AND status='sending'")
         assert status()['running']
         _, _, data = smoke.request(port, 'POST', '/admin/form', {'source': 'option', 'file': 'global.json',
@@ -152,7 +171,7 @@ def check_worker():
         db.execute('DELETE FROM mail_task WHERE id=3')
         db.commit()  # the waiting delivery must not hold a read transaction
         assert db.execute('SELECT status FROM mail_task WHERE id=1').fetchone() == ('sending',)
-        hold.unlink()
+        release_delivery('BEGIN IMMEDIATE')
         wait_for("SELECT 1 FROM mail_task WHERE id=5 AND status='success'")
         assert db.execute('SELECT status FROM mail_task WHERE id=8').fetchone() == ('sending',)
         db.execute('DELETE FROM mail_task WHERE id=8')
@@ -216,8 +235,9 @@ def check_worker():
             assert status()['running'] and status()['pendingCount'] == 5
             assert db.execute("SELECT id FROM mail_task WHERE status='sending' ORDER BY id").fetchall() == [
                 (100,), (101,), (102,)]
+            release_delivery('BEGIN')
         finally:
-            hold.unlink()
+            hold.unlink(missing_ok=True)
         wait_for("SELECT 1 WHERE (SELECT COUNT(*) FROM mail_log WHERE taskId>=100)=7")
         result = finished()
         assert (result['concurrency'], result['lastConcurrency'], result['lastSuccess'], result['lastFail']) == (1, 3, 6, 1)

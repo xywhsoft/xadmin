@@ -300,8 +300,8 @@ static xthread* G_MailThread;
 static void Mail_UpdateTaskResult(sqlite3* db, int64 taskId, int64 claimedAt, const char* status,
 	int64 retryCount, int64 nextRetryAt, int64 sendTime, const char* errorMessage)
 {
-	sqlite3_stmt* result = NULL, * log = NULL;
-	bool saved = sqlite3_prepare_v2(db,
+	sqlite3_stmt *result = NULL, *log = NULL;
+	bool bound = sqlite3_prepare_v2(db,
 		"UPDATE mail_task SET status=?,retryCount=?,nextRetryAt=?,sendTime=?,errorMessage=?,updateTime=? "
 		"WHERE id=? AND status='sending' AND updateTime=?", -1, &result, NULL) == SQLITE_OK &&
 		sqlite3_bind_text(result, 1, status, -1, SQLITE_STATIC) == SQLITE_OK &&
@@ -311,28 +311,49 @@ static void Mail_UpdateTaskResult(sqlite3* db, int64 taskId, int64 claimedAt, co
 		sqlite3_bind_text(result, 5, errorMessage, -1, SQLITE_STATIC) == SQLITE_OK &&
 		sqlite3_bind_int64(result, 6, XAdmin_UnixNowUs()) == SQLITE_OK &&
 		sqlite3_bind_int64(result, 7, taskId) == SQLITE_OK &&
-		sqlite3_bind_int64(result, 8, claimedAt) == SQLITE_OK &&
-		sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
-	if (saved) {
-		saved = sqlite3_step(result) == SQLITE_DONE && sqlite3_changes(db) == 1;
-		bool logged = saved && sqlite3_prepare_v2(db,
-			"INSERT INTO mail_log(taskId,memberId,toEmail,status,responseText,errorMessage,createTime) "
-			"SELECT id,memberId,toEmail,status,'',errorMessage,updateTime FROM mail_task WHERE id=?",
-			-1, &log, NULL) == SQLITE_OK && sqlite3_bind_int64(log, 1, taskId) == SQLITE_OK &&
-			sqlite3_step(log) == SQLITE_DONE && sqlite3_changes(db) == 1;
-		sqlite3_finalize(log);
-		if (!saved || sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
-			sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
-			if (saved) {
-				sqlite3_reset(result);
-				saved = sqlite3_step(result) == SQLITE_DONE && sqlite3_changes(db) == 1;
+		sqlite3_bind_int64(result, 8, claimedAt) == SQLITE_OK;
+	bool withLog = bound && sqlite3_prepare_v2(db,
+		"INSERT INTO mail_log(taskId,memberId,toEmail,status,responseText,errorMessage,createTime) "
+		"SELECT id,memberId,toEmail,status,'',errorMessage,updateTime FROM mail_task WHERE id=?",
+		-1, &log, NULL) == SQLITE_OK && sqlite3_bind_int64(log, 1, taskId) == SQLITE_OK;
+	bool saved = false, stopping = false;
+	const char* begin = "BEGIN IMMEDIATE";
+	/* 提交等待旧读者时会挡住新读者。缩短本次写回的等待，退出后恢复队列连接的默认值。 */
+	sqlite3_busy_timeout(db, 50);
+	while (bound) {
+		int rc = sqlite3_exec(db, begin, NULL, NULL, NULL);
+		if (rc == SQLITE_OK) {
+			rc = sqlite3_step(result);
+			bool updated = rc == SQLITE_DONE && sqlite3_changes(db) == 1;
+			sqlite3_reset(result);
+			bool logFailed = false;
+			if (updated && withLog) {
+				rc = sqlite3_step(log);
+				logFailed = rc != SQLITE_DONE || sqlite3_changes(db) != 1;
+				sqlite3_reset(log);
 			}
-			logged = false;
+			if (updated && !logFailed) {
+				rc = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
+				if (rc == SQLITE_OK) { saved = true; break; }
+				if (sqlite3_get_autocommit(db)) break;
+				logFailed = withLog;
+			}
+			if (!sqlite3_get_autocommit(db) && sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL) != SQLITE_OK) break;
+			if (logFailed && rc != SQLITE_BUSY) { withLog = false; continue; }
 		}
-		if (saved && !logged) printf("[mail_queue] log write failed for task %lld\n", (long long)taskId);
+		/* 已投递的邮件不能因锁超时变回待发。先让出写锁，再等待读者退出，仅重试写回。 */
+		if (rc != SQLITE_BUSY || !sqlite3_get_autocommit(db) || stopping) break;
+		/* 热重载交接前保留一次常规等待，不无限拖住卸载。 */
+		stopping = xrtAtomic32Load(&G_MailStop, XMEMORY_ACQUIRE);
+		if (stopping) sqlite3_busy_timeout(db, 5000);
+		begin = "BEGIN EXCLUSIVE";
+		xrtSleep(50);
 	}
+	sqlite3_busy_timeout(db, 5000);
+	sqlite3_finalize(log);
 	sqlite3_finalize(result);
 	if (!saved) printf("[mail_queue] result not saved for task %lld\n", (long long)taskId);
+	else if (!withLog) printf("[mail_queue] log write failed for task %lld\n", (long long)taskId);
 }
 
 /* 卡死恢复：sending 超过超时×2 视为进程中断，复位为 pending */
