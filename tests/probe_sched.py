@@ -45,8 +45,10 @@ def check_recovery(site, port):
         assert original.count(copy) == 1
         route = site / 'route_http/sched.h'
         handler = route.read_bytes()
+        table = site / 'route_http/table.h'
+        paging = table.read_bytes()
         config = b'xrtJsonWriteConfigInit(&config);'
-        assert handler.count(config) == 1
+        assert handler.count(config) == paging.count(config) == 1
         try:
             # Shorten the worker lock wait only in this fixture.
             timeout = b'sqlite3_busy_timeout(db, 5000);'
@@ -54,6 +56,7 @@ def check_recovery(site, port):
             fixture = original.replace(timeout, b'sqlite3_busy_timeout(db, 60);')
             source.write_bytes(fixture.replace(copy, b'if (s && !strcmp(s, "echo lost")) return NULL; ' + copy))
             route.write_bytes(handler.replace(config, config + b' config.MaxOutputBytes = 2048;'))
+            table.write_bytes(paging.replace(config, b'{ ' + config + b' config.MaxOutputBytes = 2048; }'))
             with server(site, port):
                 assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
                 print('PASS scheduler schema and interrupted run recovery roll back together')
@@ -75,11 +78,22 @@ def check_recovery(site, port):
                 code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)
                 assert code == 200 and [row['taskId'] for row in json.loads(body)] == [0]
                 print('PASS oversized exports release the cursor and return no partial attachment')
+                # Each audit body fits by itself. The second would exceed the page budget.
+                with db:
+                    db.executemany("INSERT INTO logs(uri,body) VALUES('/large-log',?)", [('x' * 1100,), ('y' * 1100,)])
+                logs = '/admin/logs?search=/large-log&limit='
+                code, _, body = smoke.request(port, 'GET', logs + '2', cookie=cookie)
+                assert code == 500 and not json.loads(body)['result'] and 'data' not in json.loads(body)
+                code, _, body = smoke.request(port, 'GET', logs + '1', cookie=cookie)
+                page = json.loads(body)
+                assert code == 200 and page['count'] == 2 and page['data'][0]['body'] == 'y' * 1100
+                print('PASS oversized audit pages discard partial results and release the cursor')
                 for lock in ('writer', 'reader'):
                     check_worker(site, port, cookie, lock)
         finally:
             source.write_bytes(original)
             route.write_bytes(handler)
+            table.write_bytes(paging)
         print('PASS scheduler refuses to run a partial task snapshot')
 
 

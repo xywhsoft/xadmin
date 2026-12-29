@@ -19,17 +19,20 @@ void Request_View_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 
 
-static void Logs_FillRow(xvalue* row, sqlite3_stmt* stmt)
+static bool Logs_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
 {
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "user", (str)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "ip", (str)sqlite3_column_text(stmt, 2));
-	ValueSetText(row, "uri", (str)sqlite3_column_text(stmt, 3));
-	ValueSetText(row, "method", (str)sqlite3_column_text(stmt, 4));
-	ValueSetText(row, "param", (str)sqlite3_column_text(stmt, 5));
-	Table_LogText(row, "body", stmt, 6);
-	xtime iTime = sqlite3_column_int64(stmt, 7);
-	ValueSetOwnedText(row, "createTime", TimeText(iTime, TIME_TEXT_DATETIME));
+	/* 转义或 Base64 只会增加正文长度，实际输出上限仍由 JSON 编码器检查。 */
+	size_t bytes = sqlite3_column_bytes(stmt, 6);
+	if (bytes >= *remaining) return false;
+	*remaining -= bytes;
+	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
+		ValueSetText(row, "user", (str)sqlite3_column_text(stmt, 1)) &&
+		ValueSetText(row, "ip", (str)sqlite3_column_text(stmt, 2)) &&
+		ValueSetText(row, "uri", (str)sqlite3_column_text(stmt, 3)) &&
+		ValueSetText(row, "method", (str)sqlite3_column_text(stmt, 4)) &&
+		ValueSetText(row, "param", (str)sqlite3_column_text(stmt, 5)) &&
+		Table_LogText(row, "body", stmt, 6) &&
+		ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
 }
 
 static bool Logs_ListInfo(xvalue* result)
@@ -41,7 +44,8 @@ static bool Logs_ListInfo(xvalue* result)
 void Request_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &logList, "日志数据获取成功！", Logs_FillRow, NULL, Logs_ListInfo);
+		Table_List(objReq, objResp, &logList, (TableQuery){.readLargeRow=Logs_FillRow,
+			.message="日志数据获取成功！", .extra=Logs_ListInfo});
 	} else {
 		
 		// 其他请求方法返回 404 页面

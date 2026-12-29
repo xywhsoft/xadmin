@@ -12,6 +12,7 @@ typedef struct TableQuery {
 	bool (*extra)(xvalue*);
 	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
 	const char* lookupTable; /* 可选，先分页取 ID，再按主键读取大字段。 */
+	bool (*readLargeRow)(xvalue*, sqlite3_stmt*, size_t*); /* 大字段按页累计，失败时丢弃整页。 */
 } TableQuery;
 
 /* 请求体和进程输出按字节保存。仅非 UTF-8 值改用 Base64，并在同一行标明编码。 */
@@ -126,10 +127,17 @@ static xvalue* Table_Rows(const TableQuery* query, int64 limit, int64 offset)
 	xvalue* data = xrtValueArray();
 	sqlite3_stmt* stmt = Table_Prepare(query, limit, offset);
 	int rc = SQLITE_ERROR;
+	xjsonwriteconfig config;
+	if (query->readLargeRow) xrtJsonWriteConfigInit(&config);
 	while (stmt && data && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = xrtValueObject();
 		if (!row) break;
-		query->fill(row, stmt);
+		if (query->readLargeRow) {
+			if (!query->readLargeRow(row, stmt, &config.MaxOutputBytes)) {
+				xrtValueRelease(row);
+				break;
+			}
+		} else query->fill(row, stmt);
 		if (!ValueArrayOwn(data, row)) break;
 	}
 	Table_Close(query, stmt);
@@ -180,15 +188,13 @@ static void Table_SearchPage(XS_RequestObject req, XS_ResponseObject resp, Table
 }
 
 /* 预编译的后台列表。可选的范围参数排在搜索模式之前，LIKE 模式由前端传入。 */
-static void Table_List(XS_RequestObject req, XS_ResponseObject resp, DBList* list,
-	const char* message, void (*fill)(xvalue*, sqlite3_stmt*), const char* scope, bool (*extra)(xvalue*))
+static void Table_List(XS_RequestObject req, XS_ResponseObject resp, DBList* list, TableQuery query)
 {
 	char local[128], *search = Table_Filter(req, "search", local, sizeof(local));
 	if (!search) { Table_Error(resp); return; }
-	TableQuery query = {
-		NULL, NULL, NULL, fill, 0, {scope, search}, 10,
-		*search ? &list->matching : &list->all, message, extra
-	};
+	query.filters[1] = search;
+	query.defaultLimit = 10;
+	query.prepared = *search ? &list->matching : &list->all;
 	Table_Page(req, resp, &query);
 	if (search != local) xrtFree(search);
 }

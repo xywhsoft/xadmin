@@ -102,7 +102,7 @@ static void Auth_FillUser(xvalue* row, sqlite3_stmt* stmt)
 void Request_Auth_User(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &authUsers, "用户数据获取成功！", Auth_FillUser, NULL, NULL);
+		Table_List(objReq, objResp, &authUsers, (TableQuery){.fill=Auth_FillUser, .message="用户数据获取成功！"});
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		
 		// 添加用户
@@ -482,7 +482,7 @@ static void Auth_FillRole(xvalue* row, sqlite3_stmt* stmt)
 void Request_Auth_Role(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &authRoles, "角色数据获取成功！", Auth_FillRole, NULL, NULL);
+		Table_List(objReq, objResp, &authRoles, (TableQuery){.fill=Auth_FillRole, .message="角色数据获取成功！"});
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		
 		// 添加角色
@@ -756,7 +756,7 @@ static bool Auth_SavePermission(XS_RequestObject req, XS_ResponseObject resp,
 void Request_Auth_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &authGroups, "权限分类数据获取成功！", Auth_FillGroup, NULL, NULL);
+		Table_List(objReq, objResp, &authGroups, (TableQuery){.fill=Auth_FillGroup, .message="权限分类数据获取成功！"});
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		if (!Auth_SavePermission(objReq, objResp, stmt_group_add, stmt_group_put, "权限分类", false, NULL)) return;
 		ReloadCache_Auth_Group();
@@ -896,7 +896,7 @@ static void Auth_FillAuth(xvalue* row, sqlite3_stmt* stmt)
 void Request_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &authPermissions, "权限分组数据获取成功！", Auth_FillAuth, NULL, NULL);
+		Table_List(objReq, objResp, &authPermissions, (TableQuery){.fill=Auth_FillAuth, .message="权限分组数据获取成功！"});
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		if (!Auth_SavePermission(objReq, objResp, stmt_auth_add, stmt_auth_put, "权限组", true, NULL)) return;
 		ReloadCache_Auth_Auth();
@@ -1059,7 +1059,8 @@ void Request_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 			list.all.total = authPluginTotal;
 			list.matching.total = authPluginMatching;
 		}
-		Table_List(objReq, objResp, &list, "接口数据获取成功！", Auth_FillURIs, *plugin ? plugin : "__all__", Auth_URIPlugins);
+		Table_List(objReq, objResp, &list, (TableQuery){.fill=Auth_FillURIs, .message="接口数据获取成功！",
+			.filters={*plugin ? plugin : "__all__"}, .extra=Auth_URIPlugins});
 		if (plugin != local) xrtFree(plugin);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
 		
