@@ -24,6 +24,18 @@ def main():
         assert status == 200 and result['result'] is ok, (path, status, result)
         return result.get('data')
 
+    def ignored_write(event, data, path='content/save'):
+        def snapshot():
+            return [sql(f'SELECT * FROM {table} ORDER BY id') for table in
+                    ('content_model', 'content_model_revision', 'content_model_pack')]
+        before = snapshot()
+        sql(f'CREATE TRIGGER skip_write BEFORE {event} BEGIN SELECT RAISE(IGNORE); END')
+        try:
+            call(path, data, False)
+            assert snapshot() == before, event
+        finally:
+            sql('DROP TRIGGER skip_write')
+
     # Failed schema/menu writes must leave no partial tables or rewritten legacy links.
     sql("CREATE TABLE content_schema_version(module TEXT PRIMARY KEY,version INTEGER,description TEXT,update_time INTEGER)")
     sql("CREATE TRIGGER reject_schema BEFORE INSERT ON content_schema_version BEGIN SELECT RAISE(IGNORE); END")
@@ -91,6 +103,7 @@ def main():
         call('content/save', bad, False)
         model_id = 2**32 + 1
         sql(f"INSERT INTO sqlite_sequence(name,seq) VALUES('content_model',{model_id-1})")
+        ignored_write('INSERT ON content_model', spec)
         saved = call('content/save', dict(spec=spec, expectedRevision=0))
         assert saved['revision'] == 1 and saved['id'] == model_id
         listing = call('content/types?limit=1')
@@ -111,6 +124,9 @@ def main():
         call('content/generate', dict(xid=xid, expectedRevision=2), False)
         assert not (site / 'plugin' / xid).exists()
         changed = dict(spec, title='Library')
+        for event in ('UPDATE ON content_model', 'INSERT ON content_model_revision', 'INSERT ON content_model_pack'):
+            ignored_write(event, changed)
+        ignored_write('DELETE ON content_model_pack', dict(changed, capabilities=[]))
         with closing(sqlite3.connect(database)) as reader:
             reader.execute('BEGIN')
             reader.execute('SELECT * FROM content_model').fetchall()
@@ -160,6 +176,7 @@ def main():
         call('content/delete', {'xid': xid, 'expectedRevision': 5}, False)
         assert sql('SELECT status FROM content_model') == [('active',)]
         sql('DROP TRIGGER reject_cleanup')
+        ignored_write('DELETE ON content_model_pack', dict(xid=xid, expectedRevision=5), 'content/delete')
         # An unrelated model shares the low 32 bits and the expected revision.
         sql("INSERT INTO content_model(id,xid,name,title,current_revision,spec_json,create_time,update_time) "
             "VALUES(1,'qa.other','Other','Other',5,'{}',1,1)")

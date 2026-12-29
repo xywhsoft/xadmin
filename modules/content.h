@@ -831,16 +831,23 @@ static int Content_CountFields(xvalue* spec)
 	return 0;
 }
 
+/* 同一事务内确认旧关联已清空。触发器可以跳过删除而不返回 SQL 错误。 */
+static bool Content_ClearModelPacks(int64 modelId)
+{
+	sqlite3_stmt* stmt = XA_SQL("DELETE FROM content_model_pack WHERE model_id=?");
+	if (!stmt || sqlite3_bind_int64(stmt, 1, modelId) != SQLITE_OK) { sqlite3_finalize(stmt); return false; }
+	if (!XA_Done(stmt, false)) return false;
+	stmt = XA_SQL("SELECT 1 FROM content_model_pack WHERE model_id=?");
+	bool ok = DB_ProbeID(stmt, modelId) == SQLITE_DONE;
+	sqlite3_finalize(stmt);
+	return ok;
+}
+
 static bool Content_SyncModelCapabilities(int64 modelId, xvalue* spec, int64 now)
 {
 	sqlite3_stmt* stmt = NULL;
 	xvalue* capabilities;
-	if (!G_DB || modelId <= 0) return false;
-	if (sqlite3_prepare_v2(G_DB, "DELETE FROM content_model_pack WHERE model_id=?", -1, &stmt, NULL) != SQLITE_OK)
-		return false;
-	sqlite3_bind_int64(stmt, 1, modelId);
-	if (sqlite3_step(stmt) != SQLITE_DONE) { sqlite3_finalize(stmt); return false; }
-	sqlite3_finalize(stmt);
+	if (!G_DB || modelId <= 0 || !Content_ClearModelPacks(modelId)) return false;
 	if (!spec || xrtValueType(spec) != XVALUE_OBJECT) return true;
 	capabilities = ValueGet(spec, "capabilities");
 	if (!capabilities || xrtValueType(capabilities) != XVALUE_ARRAY) return true;
@@ -864,7 +871,7 @@ static bool Content_SyncModelCapabilities(int64 modelId, xvalue* spec, int64 now
 				configJson = config ? xrtJsonStringify(config, false, &size) : xrtStrDup("{}");
 				mountJson = mount ? xrtJsonStringify(mount, false, &size) : xrtStrDup("{}");
 			}
-			if (sqlite3_prepare_v2(G_DB, "INSERT INTO content_model_pack (model_id,pack_id,enabled,instance_options_json,mount_json,sort,create_time,update_time) VALUES (?,?,1,?,?,?,?,?)", -1, &stmt, NULL) != SQLITE_OK) {
+			if (!configJson || !mountJson || sqlite3_prepare_v2(G_DB, "INSERT INTO content_model_pack (model_id,pack_id,enabled,instance_options_json,mount_json,sort,create_time,update_time) VALUES (?,?,1,?,?,?,?,?)", -1, &stmt, NULL) != SQLITE_OK) {
 				xrtFree(configJson); xrtFree(mountJson);
 				return false;
 			}
@@ -875,13 +882,9 @@ static bool Content_SyncModelCapabilities(int64 modelId, xvalue* spec, int64 now
 			sqlite3_bind_int(stmt, 5, (int)i);
 			sqlite3_bind_int64(stmt, 6, now);
 			sqlite3_bind_int64(stmt, 7, now);
-			if (sqlite3_step(stmt) != SQLITE_DONE) {
-				sqlite3_finalize(stmt);
-				xrtFree(configJson); xrtFree(mountJson);
-				return false;
-			}
-			sqlite3_finalize(stmt);
+			bool written = XA_Done(stmt, true);
 			xrtFree(configJson); xrtFree(mountJson);
+			if (!written) return false;
 		}
 	}
 	return true;
@@ -1011,12 +1014,7 @@ static bool Content_DeleteModelByXid(const char* xid, int64 expected, str* error
 		if (error) *error = xrtStrDup("模型修订已变化或缺少修订号，请刷新后再删除");
 		return false;
 	}
-	ok = sqlite3_prepare_v2(G_DB, "DELETE FROM content_model_pack WHERE model_id=?", -1, &stmt, NULL) == SQLITE_OK;
-	if (ok) {
-		ok = sqlite3_bind_int64(stmt, 1, modelId) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
-		sqlite3_finalize(stmt);
-	}
-	if (!ok || !ContentDB_Commit()) {
+	if (!Content_ClearModelPacks(modelId) || !ContentDB_Commit()) {
 		if (!sqlite3_get_autocommit(G_DB)) ContentDB_Rollback();
 		if (error) *error = xrtStrDup("could not commit model deletion");
 		return false;
@@ -1149,13 +1147,11 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		sqlite3_bind_int64(stmt, 12, now);
 		sqlite3_bind_int64(stmt, 13, now);
 	}
-	if (sqlite3_step(stmt) != SQLITE_DONE) {
-		sqlite3_finalize(stmt);
+	if (!XA_Done(stmt, true)) {
 		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 		if (error) *error = xrtStrDup("save model failed");
 		return NULL;
 	}
-	sqlite3_finalize(stmt);
 	if (modelId <= 0) modelId = sqlite3_last_insert_rowid(G_DB);
 	if (sqlite3_prepare_v2(G_DB, "INSERT INTO content_model_revision (model_id,revision,spec_json,spec_hash,note,generator_version,create_time) VALUES (?,?,?,?,?,'builtin-0.1',?)", -1, &stmt, NULL) != SQLITE_OK) {
 		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
@@ -1168,13 +1164,11 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 	Content_BindText(stmt, 4, specHash);
 	Content_BindText(stmt, 5, note);
 	sqlite3_bind_int64(stmt, 6, now);
-	if (sqlite3_step(stmt) != SQLITE_DONE) {
-		sqlite3_finalize(stmt);
+	if (!XA_Done(stmt, true)) {
 		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 		if (error) *error = xrtStrDup("save revision failed");
 		return NULL;
 	}
-	sqlite3_finalize(stmt);
 	if (!Content_SyncModelCapabilities(modelId, spec, now)) {
 		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 		if (error) *error = xrtStrDup("sync capabilities failed");
