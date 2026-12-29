@@ -208,18 +208,20 @@ void StandalonePage_Unit(void)
 
 /* ---- 前台站点页面 ---- */
 
-static void Site_LoadPage(XS_ResponseObject resp, int code, const char* contentType, const char* page)
+/* 文件名只来自固定站点路由。按已打开句柄取长度，交给锁外发送路径。 */
+static void Site_LoadPage(XS_ResponseObject resp, int method, const char* page)
 {
-	char* file = G_SitePagePath ? xrtPathJoin(G_SitePagePath, page) : NULL;
-	size_t size = 0;
-	str html = file ? (str)xrtFileReadAll(file, &size) : NULL;
-
-	if (!html) {
-		xsHttpReplyAuto(resp, 404, HTTP_CT_HTML, "<h1>404</h1>", 0);
-		xrtFree(file);
+	bool serve = method == XHTTP_METHOD_GET || method == XHTTP_METHOD_HEAD;
+	char* path = G_SitePagePath ? xrtPathJoin(G_SitePagePath, serve ? page : "404.html") : NULL;
+	const xfileoptions options = {.Flags = XFILE_READ, .Share = XFILE_SHARE_READ | XFILE_SHARE_DELETE};
+	xfile file = path ? xrtFileOpen(path, &options) : NULL;
+	xrtFree(path);
+	xfileinfo info;
+	if (file && xrtFileStat(file, &info) && info.Type == XFILE_TYPE_FILE && info.Size <= (size_t)-1 &&
+		XAdmin_QueueFile(resp, file, (size_t)info.Size, HTTP_CT_HTML) == 0) {
+		resp->site_status = serve ? 200 : 404;
 		return;
 	}
-	xsHttpReplyAuto(resp, code, contentType, html, size);
-	xrtFree(html);
-	xrtFree(file);
+	if (file) xrtClose(file);
+	xsHttpReplyAuto(resp, 404, HTTP_CT_HTML, "<h1>404</h1>", 0);
 }

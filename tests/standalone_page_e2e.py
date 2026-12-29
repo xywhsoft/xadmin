@@ -66,8 +66,23 @@ def checks(site, port):
         status, _, editor = request(port, 'GET', '/admin/view/content/page', cookie=cookie)
         assert status == 200 and b'Standalone_Page_Editor' in editor
         assert all(name not in editor for name in (b'useTemplate', b'cacheSeconds', b'Tpl_Standalone_Page_Mode'))
-        assert request(port, 'GET', '/features')[0] == 200
-        features = request(port, 'GET', '/features')[2]
+        features = (site / 'site/features.html').read_bytes()
+        for path in ('/', '/features', '/docs/plugin'):
+            status, headers, body = request(port, 'GET', path)
+            head, fields, empty = request(port, 'HEAD', path)
+            assert status == head == 200 and not empty
+            assert fields['Content-Length'] == headers['Content-Length'] == str(len(body))
+            assert fields['Content-Type'] == headers['Content-Type'] == 'text/html; charset=utf-8'
+        assert request(port, 'POST', '/features')[::2] == (404, (site / 'site/404.html').read_bytes())
+        # Exceed the 32 MiB buffered reply limit with a file, then pick up a live replacement.
+        with (site / 'site/index.html').open('wb') as page:
+            page.seek(32 * 1024 * 1024)
+            page.write(b'!')
+        status, headers, body = request(port, 'GET', '/', timeout=30)
+        assert status == 200 and len(body) == 32 * 1024 * 1024 + 1 and body[-1:] == b'!'
+        del body
+        (site / 'site/index.html').write_bytes(b'updated')
+        assert request(port, 'GET', '/')[::2] == (200, b'updated')
         page_id = api('POST', SAVE, base)['id']
         detail = api('GET', f'{PAGE}?id={page_id}')
         api('GET', f'{PAGE}?id={page_id:031d}9999', ok=False)

@@ -20,6 +20,7 @@ typedef struct XAdminRequest {
 	bool deferred; /* owned async route; protocol returns XS_TAKEOVER */
 	bool streaming, stream_failed;
 	bool static_dispatch;
+	uint16 site_status; /* 前台页面保留原状态和 HTML 回退，其他文件按 200 发送。 */
 	HttpDelivery* delivery;
 	xfile response_file;
 	size_t response_file_size;
@@ -254,7 +255,8 @@ static void XAdmin_FinishFile(XAdminRequest* req)
 	bool stream = !head && size && Http_NeedsDrain(req->raw, size);
 	void* data = !stream && !head && size ? xrtMalloc(size) : NULL;
 	bool ok = stream || head || !size || (data && xrtReadFull(req->response_file, data, size, &read) && read == size);
-	if (ok) xsHttpReplyAuto(req, 200, req->response_file_headers, stream ? NULL : data ? data : "", size);
+	if (ok) xsHttpReplyAuto(req, req->site_status ? req->site_status : 200, req->response_file_headers, stream ? NULL : data ? data : "", size);
+	else if (req->site_status) xsHttpReplyAuto(req, 404, req->response_file_headers, "<h1>404</h1>", 0);
 	else if (!req->static_dispatch) xsHttpReplyAuto(req, 500, "Content-Type: application/json; charset=utf-8\r\n", "{\"error\":\"Failed to read file\"}", 0);
 	else xsHttpReplyAuto(req, 500, "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n", "Could not read static file", 0);
 	if (!req->delivery || !req->delivery->file) xrtClose(req->response_file);

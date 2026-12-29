@@ -246,10 +246,7 @@ void Request_Content_Page_Delete(XS_ServerObject s, XS_HostObject h, XS_RequestO
 	void name(XS_ServerObject s, XS_HostObject h, XS_RequestObject r, XS_ResponseObject w, xvalue* sess) \
 	{ \
 		(void)s; (void)h; (void)sess; \
-		if (xsReqMethodID(r) == XHTTP_METHOD_GET) \
-			Site_LoadPage(w, 200, HTTP_CT_HTML, page); \
-		else \
-			Site_LoadPage(w, 404, HTTP_CT_HTML, "404.html"); \
+		Site_LoadPage(w, xsReqMethodID(r), page); \
 	}
 
 SITE_ROUTE(Request_Site_Home, "index.html")
