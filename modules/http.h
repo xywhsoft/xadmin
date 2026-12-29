@@ -115,6 +115,7 @@ static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* o
 			}
 			if (encoded && (!xrtPercentDecode(xrtStrViewN(value, n), value, n, &n) || memchr(value, 0, n))) {
 				if (value != out) xrtFree(value);
+				if (full) *full = NULL; /* 解码失败不能当作省略参数。 */
 				out[0] = 0;
 				return -1;
 			}

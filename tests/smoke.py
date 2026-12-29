@@ -527,6 +527,29 @@ def checks(port, target, protected=False, functional_only=False):
         'classList': [{'title': 'G1', 'options': [
             {'name': 'demo_flag', 'type': 'switch', 'title': 'Demo Flag', 'value': False},
             {'name': 'demo_text', 'type': 'text', 'title': 'Demo Text', 'value': 'a'}]}]}
+    # A longer selector must never read, edit, link or delete its 127-byte prefix.
+    api = '/admin/option/file'
+    for width in (127, 150):
+        name = 'a' * (width - 5) + '.json'
+        payload = {'file': name, 'data': dict(definition, namespace='long_opt')}
+        assert json.loads(request(port, 'POST', api, payload, cookie)[2])['result']
+        saved = target / 'data/options' / name
+        before = saved.read_bytes()
+        for url in (api + '?file=', '/admin/form?source=option&file=', '/admin/option?file='):
+            body = request(port, 'GET', url + name.replace('a', '%61'), cookie=cookie)[2]
+            assert json.loads(body)['result'], body[:200]
+            for bad in (name + '-suffix', name + '%00suffix'):
+                assert not json.loads(request(port, 'GET', url + bad, cookie=cookie)[2])['result']
+        invalid = dict(payload, file=name + '\0suffix')
+        for method, url, data in [('PUT', api, invalid), ('POST', api + '/menu', invalid),
+                                  ('POST', '/admin/option', dict(invalid, data={'demo_text': 'lost'})),
+                                  ('POST', '/admin/form', dict(payload, source='option\0x', data={'demo_text': 'lost'})),
+                                  ('DELETE', api + '?file=' + name + '-suffix', None)]:
+            assert not json.loads(request(port, method, url, data, cookie)[2])['result']
+        assert saved.read_bytes() == before
+        assert json.loads(request(port, 'DELETE', api + '?file=' + name, cookie=cookie)[2])['result']
+        assert not saved.exists()
+    print('PASS complete option filenames, source selection and unchanged prefix files')
     status, _, body = request(port, 'POST', '/admin/option/file',
                               {'file': 'smoke_opt.json', 'data': definition}, cookie=cookie)
     assert json.loads(body)['result'] is True, body

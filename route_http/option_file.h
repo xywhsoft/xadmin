@@ -203,31 +203,23 @@ void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	(void)objServer;
 	(void)objHost;
 
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sFileName[128];
-		int iSize = xsReqQueryValue(objReq, "file", sFileName, sizeof(sFileName));
-		xvalue* tblConfig;
-
-		if ( iSize <= 0 ) {
-			OptionFile_ReplyMessage(objResp, false, "缺少 file 参数");
-			return;
+	int method = xsReqMethodID(objReq);
+	if (method == XHTTP_METHOD_GET || method == XHTTP_METHOD_DELETE) {
+		char local[128], *file = Table_Filter(objReq, "file", local, sizeof(local));
+		if (!file || !*file) OptionFile_ReplyMessage(objResp, false, "缺少 file 参数");
+		else if (!Option_IsValidFileName(file)) OptionFile_ReplyMessage(objResp, false, "非法的文件名");
+		else if (!OptionFile_CheckAuthLevel(objReq, objSession, file)) OptionFile_ReplyMessage(objResp, false, "权限不足");
+		else if (method == XHTTP_METHOD_GET) {
+			xvalue* config = Option_LoadFile(file);
+			if (config) OptionFile_ReplyData(objResp, config, "设置文件获取成功");
+			else OptionFile_ReplyMessage(objResp, false, "配置文件不存在或解析失败");
+		} else {
+			str error = NULL;
+			bool ok = Option_DeleteFile(file, &error);
+			OptionFile_ReplyMessage(objResp, ok, ok ? "设置文件删除成功" : error ? error : "删除失败");
+			xrtFree(error);
 		}
-		if ( !Option_IsValidFileName(sFileName) ) {
-			OptionFile_ReplyMessage(objResp, false, "非法的文件名");
-			return;
-		}
-		if ( !OptionFile_CheckAuthLevel(objReq, objSession, sFileName) ) {
-			OptionFile_ReplyMessage(objResp, false, "权限不足");
-			return;
-		}
-
-		tblConfig = Option_LoadFile(sFileName);
-		if ( tblConfig == NULL ) {
-			OptionFile_ReplyMessage(objResp, false, "配置文件不存在或解析失败");
-			return;
-		}
-
-		OptionFile_ReplyData(objResp, tblConfig, "设置文件获取成功");
+		if (file != local) xrtFree(file);
 		return;
 	}
 
@@ -240,11 +232,12 @@ void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		bool bOK;
 
 		if ( (tblBody == NULL) || (xrtValueType(tblBody) != XVALUE_OBJECT) ) {
+			xrtValueRelease(tblBody);
 			OptionFile_ReplyMessage(objResp, false, "请求数据格式错误");
 			return;
 		}
 
-		sFileName = ValueText(tblBody, "file");
+		sFileName = (str)XA_Text(tblBody, "file", INT_MAX);
 		tblData = ValueGet(tblBody, "data");
 		if ( (sFileName == NULL) || (sFileName[0] == '\0') ) {
 			xrtValueRelease(tblBody);
@@ -280,30 +273,6 @@ void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		return;
 	}
 
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
-		char sFileName[128];
-		int iSize = xsReqQueryValue(objReq, "file", sFileName, sizeof(sFileName));
-		str sError = NULL;
-
-		if ( iSize <= 0 ) {
-			OptionFile_ReplyMessage(objResp, false, "缺少 file 参数");
-			return;
-		}
-		if ( !OptionFile_CheckAuthLevel(objReq, objSession, sFileName) ) {
-			OptionFile_ReplyMessage(objResp, false, "权限不足");
-			return;
-		}
-
-		if ( !Option_DeleteFile(sFileName, &sError) ) {
-			OptionFile_ReplyMessage(objResp, false, sError ? sError : (str)"删除失败");
-			if ( sError ) xrtFree(sError);
-			return;
-		}
-
-		OptionFile_ReplyMessage(objResp, true, "设置文件删除成功");
-		return;
-	}
-
 	LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
@@ -324,11 +293,12 @@ void Request_Option_File_Menu(XS_ServerObject objServer, XS_HostObject objHost, 
 	str sError = NULL;
 
 	if ( (tblBody == NULL) || (xrtValueType(tblBody) != XVALUE_OBJECT) ) {
+		xrtValueRelease(tblBody);
 		OptionFile_ReplyMessage(objResp, false, "请求数据格式错误");
 		return;
 	}
 
-	sFileName = ValueText(tblBody, "file");
+	sFileName = (str)XA_Text(tblBody, "file", INT_MAX);
 	if ( (sFileName == NULL) || (sFileName[0] == '\0') ) {
 		xrtValueRelease(tblBody);
 		OptionFile_ReplyMessage(objResp, false, "缺少 file 参数");

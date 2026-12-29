@@ -38,39 +38,12 @@ static bool Form_HasNonSpaceText(const char* sText)
 	return false;
 }
 
-static bool Form_IsValidFileName(const char* sFileName)
-{
-	size_t iLen;
-	size_t iBaseLen;
-	size_t i;
-
-	if ( (sFileName == NULL) || (sFileName[0] == '\0') ) {
-		return false;
-	}
-
-	iLen = strlen(sFileName);
-	if ( (iLen <= 5) || (strcmp(sFileName + iLen - 5, ".json") != 0) ) {
-		return false;
-	}
-
-	iBaseLen = iLen - 5;
-	for ( i = 0; i < iBaseLen; i++ ) {
-		char c = sFileName[i];
-		bool bOK = ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')) || ((c >= '0') && (c <= '9')) || (c == '_') || (c == '-');
-		if ( !bOK ) {
-			return false;
-		}
-	}
-
-	return true;
-}
-
 static str Form_BuildFilePath(const char* sFileName)
 {
 	str sBasePath;
 	str sFilePath;
 
-	if ( !Form_IsValidFileName(sFileName) ) {
+	if ( !Option_IsValidFileName(sFileName) ) {
 		return NULL;
 	}
 
@@ -91,7 +64,7 @@ static xvalue* Form_LoadFile(const char* sFileName)
 	str sFilePath;
 	xvalue* tblForm;
 
-	if ( !Form_IsValidFileName(sFileName) ) {
+	if ( !Option_IsValidFileName(sFileName) ) {
 		return NULL;
 	}
 
@@ -318,7 +291,7 @@ static bool Form_SaveDemoData(const char* sFileName, xvalue* tblData, str* psErr
 	bool bPersist;
 	bool bRet = false;
 
-	if ( !Form_IsValidFileName(sFileName) ) {
+	if ( !Option_IsValidFileName(sFileName) ) {
 		if ( psError != NULL ) {
 			*psError = xrtStrDup("非法的表单文件名");
 		}

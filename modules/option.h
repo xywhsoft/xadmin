@@ -419,7 +419,7 @@ const char* Option_GetAdminLoginPath()
 
 
 
-bool Option_IsValidFileName(str sFileName)
+bool Option_IsValidFileName(const char* sFileName)
 {
 	size_t iLen;
 	size_t iBaseLen;

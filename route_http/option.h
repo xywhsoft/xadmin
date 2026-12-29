@@ -9,18 +9,15 @@ void Request_View_Option(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	(void)objSession;
 
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sFileName[128];
-		str sHeader;
-
-		if ( xsReqQueryValue(objReq, "file", sFileName, sizeof(sFileName)) <= 0 ) {
-			memcpy(sFileName, "global.json", sizeof("global.json"));
-		}
-		if ( !Form_IsValidFileName(sFileName) ) {
+		char local[128], *file = Table_Filter(objReq, "file", local, sizeof(local));
+		str sHeader = file && (!*file || Option_IsValidFileName(file)) ?
+			xrtFormat("Content-Type: text/plain\r\nLocation: /admin/view/form?source=option&file=%s\r\n",
+				*file ? file : "global.json") : NULL;
+		if (file != local) xrtFree(file);
+		if (!sHeader) {
 			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 			return;
 		}
-
-		sHeader = xrtFormat("Content-Type: text/plain\r\nLocation: /admin/view/form?source=option&file=%s\r\n", sFileName);
 		xsHttpReplyAuto(objResp, 302, sHeader, "", 0);
 		xrtFree(sHeader);
 	} else {

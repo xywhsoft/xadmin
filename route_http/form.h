@@ -29,48 +29,57 @@ static xvalue* Form_LoadOption(str file, xvalue* session, XS_ResponseObject resp
 	return config;
 }
 
+static void Form_ReplyFile(XS_ResponseObject resp, xvalue* session, bool option, str file)
+{
+	xvalue* schema;
+	xvalue* values = NULL;
+	if (!file || (*file && !Option_IsValidFileName(file))) {
+		Form_ReplyError(resp, "非法的表单文件名");
+		return;
+	}
+	if (!*file) file = option ? "global.json" : "demo_form.json";
+	if (option) {
+		xvalue* config = Form_LoadOption(file, session, resp);
+		if (!config) return;
+		schema = Form_CreateSchemaFromOptionConfig(config, &values);
+		xrtValueRelease(config);
+	} else {
+		schema = Form_LoadFile(file);
+		if (schema) {
+			xvalue* demo = ValueGet(schema, "demoData");
+			values = demo ? xrtValueRetain(demo) : ValueObject();
+		}
+	}
+	if (!schema || !values) {
+		xrtValueRelease(schema);
+		xrtValueRelease(values);
+		Form_ReplyError(resp, option ? "配置文件转表单失败" : "表单文件不存在或解析失败");
+		return;
+	}
+	xvalue* data = ValueObject();
+	bool ok = data && ValueSetText(data, "file", file) && ValueSetText(data, "source", option ? "option" : "form");
+	ok = ValueSetOwn(data, "schema", schema) && ok;
+	ok = ValueSetOwn(data, "fieldTypes", Form_LoadFieldTypes()) && ok;
+	ok = ValueSetOwn(data, "values", values) && ok;
+	if (ok) Form_ReplySuccess(resp, "表单数据获取成功", data);
+	else {
+		xrtValueRelease(data);
+		Form_ReplyError(resp, "表单数据获取失败");
+	}
+}
+
 static void Form_HandleRequest(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, bool option)
 {
 	if (xsReqMethodID(req) == XHTTP_METHOD_GET) {
-		char file[128], source[32];
-		xvalue* schema;
-		xvalue* values = NULL;
-		if (!option && xsReqQueryValue(req, "source", source, sizeof(source)) > 0)
+		if (!option) {
+			char local[32], *source = Table_Filter(req, "source", local, sizeof(local));
+			if (!source) { Form_ReplyError(resp, "非法的表单来源"); return; }
 			option = !strcmp(source, "option");
-		if (xsReqQueryValue(req, "file", file, sizeof(file)) <= 0)
-			strcpy(file, option ? "global.json" : "demo_form.json");
-		if (!Form_IsValidFileName(file)) {
-			Form_ReplyError(resp, "非法的表单文件名");
-			return;
+			if (source != local) xrtFree(source);
 		}
-		if (option) {
-			xvalue* config = Form_LoadOption(file, session, resp);
-			if (!config) return;
-			schema = Form_CreateSchemaFromOptionConfig(config, &values);
-			xrtValueRelease(config);
-		} else {
-			schema = Form_LoadFile(file);
-			if (schema) {
-				xvalue* demo = ValueGet(schema, "demoData");
-				values = demo ? xrtValueRetain(demo) : ValueObject();
-			}
-		}
-		if (!schema || !values) {
-			xrtValueRelease(schema);
-			xrtValueRelease(values);
-			Form_ReplyError(resp, option ? "配置文件转表单失败" : "表单文件不存在或解析失败");
-			return;
-		}
-		xvalue* data = ValueObject();
-		bool ok = data && ValueSetText(data, "file", file) && ValueSetText(data, "source", option ? "option" : "form");
-		ok = ValueSetOwn(data, "schema", schema) && ok;
-		ok = ValueSetOwn(data, "fieldTypes", Form_LoadFieldTypes()) && ok;
-		ok = ValueSetOwn(data, "values", values) && ok;
-		if (ok) Form_ReplySuccess(resp, "表单数据获取成功", data);
-		else {
-			xrtValueRelease(data);
-			Form_ReplyError(resp, "表单数据获取失败");
-		}
+		char local[128], *file = Table_Filter(req, "file", local, sizeof(local));
+		Form_ReplyFile(resp, session, option, file);
+		if (file != local) xrtFree(file);
 		return;
 	}
 
@@ -80,9 +89,15 @@ static void Form_HandleRequest(XS_RequestObject req, XS_ResponseObject resp, xva
 			Form_ReplyError(resp, "请求数据格式错误");
 			return;
 		}
-		str file = ValueText(body, "file"), source = ValueText(body, "source");
+		const char* source = !option && ValueHas(body, "source") ? XA_Text(body, "source", INT_MAX) : "";
+		if (!source) {
+			Form_ReplyError(resp, "非法的表单来源");
+			xrtValueRelease(body);
+			return;
+		}
+		str file = (str)XA_Text(body, "file", INT_MAX);
 		xvalue* data = ValueGet(body, "data");
-		bool validFile = Form_IsValidFileName(file);
+		bool validFile = Option_IsValidFileName(file);
 		if (!validFile || !data || xrtValueType(data) != XVALUE_OBJECT) {
 			Form_ReplyError(resp, !validFile ? "非法的表单文件名" : "缺少 data 参数");
 			xrtValueRelease(body);
@@ -90,7 +105,7 @@ static void Form_HandleRequest(XS_RequestObject req, XS_ResponseObject resp, xva
 		}
 		str error = NULL;
 		bool ok;
-		option = option || (source && !strcmp(source, "option"));
+		option = option || !strcmp(source, "option");
 		if (option) {
 			xvalue* config = Form_LoadOption(file, session, resp);
 			if (!config) { xrtValueRelease(body); return; }
