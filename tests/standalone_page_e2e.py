@@ -1,9 +1,11 @@
 """Standalone page regressions on loopback with a disposable install-seed DB."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import shutil
 import sqlite3
+import time
 
 from mainline_recovery_e2e import server as start, spare_port
 from smoke import PASSWORD, USER, client_hash, fixture, limited_json, request
@@ -81,8 +83,38 @@ def checks(site, port):
         status, headers, body = request(port, 'GET', '/', timeout=30)
         assert status == 200 and len(body) == 32 * 1024 * 1024 + 1 and body[-1:] == b'!'
         del body
-        (site / 'site/index.html').write_bytes(b'updated')
-        assert request(port, 'GET', '/')[::2] == (200, b'updated')
+        home = site / 'site/index.html'
+        pending = home.with_suffix('.next')
+        home.rename(home.with_suffix('.previous'))
+        assert request(port, 'GET', '/')[::2] == (404, b'<h1>404</h1>')
+        versions = (b'updated', b'other' * 32768)
+        home.write_bytes(versions[0])
+
+        # Each response uses the length and bytes of one open file, even across replacements.
+        def read_home(i):
+            method = 'HEAD' if i % 3 == 0 else 'GET'
+            status, headers, data = request(port, method, '/')
+            length = int(headers['Content-Length'])
+            assert status == 200 and any(length == len(v) and data == (b'' if method == 'HEAD' else v)
+                                         for v in versions)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for version in (versions[1], versions[0], versions[1]):
+                pending.write_bytes(version)
+                readers = pool.map(read_home, range(32))
+                next(readers)
+                # Windows can deny replacement until an active reader closes its handle.
+                deadline = time.monotonic() + 3
+                while True:
+                    try:
+                        pending.replace(home)
+                        break
+                    except PermissionError as error:
+                        if time.monotonic() >= deadline or getattr(error, 'winerror', None) not in (5, 32):
+                            raise
+                        time.sleep(.005)
+                list(readers)
+        assert request(port, 'GET', '/')[::2] == (200, versions[1])
         page_id = api('POST', SAVE, base)['id']
         detail = api('GET', f'{PAGE}?id={page_id}')
         api('GET', f'{PAGE}?id={page_id:031d}9999', ok=False)

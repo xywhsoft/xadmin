@@ -214,11 +214,15 @@ static void Site_LoadPage(XS_ResponseObject resp, int method, const char* page)
 	bool serve = method == XHTTP_METHOD_GET || method == XHTTP_METHOD_HEAD;
 	char* path = G_SitePagePath ? xrtPathJoin(G_SitePagePath, serve ? page : "404.html") : NULL;
 	const xfileoptions options = {.Flags = XFILE_READ, .Share = XFILE_SHARE_READ | XFILE_SHARE_DELETE};
+	/* 路径已经独立，打开和检查文件只涉及本次请求，不占用全局请求锁。 */
+	xrtMutexUnlock(G_RequestLock);
 	xfile file = path ? xrtFileOpen(path, &options) : NULL;
 	xrtFree(path);
 	xfileinfo info;
-	if (file && xrtFileStat(file, &info) && info.Type == XFILE_TYPE_FILE && info.Size <= (size_t)-1 &&
-		XAdmin_QueueFile(resp, file, (size_t)info.Size, HTTP_CT_HTML) == 0) {
+	bool ready = file && xrtFileStat(file, &info) && info.Type == XFILE_TYPE_FILE && info.Size <= (size_t)-1 &&
+		XAdmin_QueueFile(resp, file, (size_t)info.Size, HTTP_CT_HTML) == 0;
+	xrtMutexLock(G_RequestLock);
+	if (ready) {
 		resp->site_status = serve ? 200 : 404;
 		return;
 	}
