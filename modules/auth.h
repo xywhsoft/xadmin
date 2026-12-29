@@ -86,7 +86,7 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_del] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT * FROM auth WHERE id=? AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_auth_get, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id,name,desc,sort,groupID FROM auth WHERE id=? AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_auth_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_auth_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -114,7 +114,7 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_group_del] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT * FROM authGroup WHERE id=? AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_group_get, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id,name,desc,sort FROM authGroup WHERE id=? AND isDelete=0", -1, SQL_PREPARE_DEFAULT, &stmt_group_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_group_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;

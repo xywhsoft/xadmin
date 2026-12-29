@@ -108,7 +108,7 @@ void Member_Init()
 	
 	// memberAuthGroup 表 - 根据 ID 获取前台权限分类记录
 	sqlite3_prepare_v3(db,
-		"SELECT id, name, desc, sort, createTime, updateTime FROM memberAuthGroup WHERE id = ? AND isDelete = 0",
+		"SELECT id,name,desc,sort FROM memberAuthGroup WHERE id=? AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_get, NULL);
 	
 	// memberAuthGroup 表 - 添加前台权限分类记录
@@ -135,7 +135,7 @@ void Member_Init()
 	
 	// memberAuth 表 - 根据 ID 获取前台权限分组记录
 	sqlite3_prepare_v3(db,
-		"SELECT id, groupID, name, desc, sort, createTime, updateTime FROM memberAuth WHERE id = ? AND isDelete = 0",
+		"SELECT id,name,desc,sort,groupID FROM memberAuth WHERE id=? AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_get, NULL);
 	
 	// memberAuth 表 - 添加前台权限分组记录

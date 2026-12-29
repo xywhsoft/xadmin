@@ -442,26 +442,7 @@ void Request_View_Member_AuthGroup_Add(XS_ServerObject objServer, XS_HostObject 
 
 void Request_View_Member_AuthGroup_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		int64 id = XA_QueryInteger(objReq, "id");
-		xvalue* tblInfo = ValueObject();
-		int bRow = false;
-		sqlite3_bind_int64(stmt_magroup_get, 1, id);
-		if ( sqlite3_step(stmt_magroup_get) == SQLITE_ROW ) {
-			bRow = true;
-			ValueSetInt(tblInfo, "id", id);
-			ValueSetText(tblInfo, "name", (str)sqlite3_column_text(stmt_magroup_get, 1));
-			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_magroup_get, 2));
-			ValueSetInt(tblInfo, "sort", sqlite3_column_int64(stmt_magroup_get, 3));
-		}
-		sqlite3_reset(stmt_magroup_get);
-		if ( !bRow ) {
-			xrtValueRelease(tblInfo);
-			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-			return;
-		}
-		Template_ReplyOwn(objResp, "member/authgroup_edit.html", tblInfo);
-	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
+	Auth_EditPermission(objReq, objResp, stmt_magroup_get, NULL, "member/authgroup_edit.html");
 }
 
 static const TableColumn Member_AuthGroupColumns[] = {
@@ -515,29 +496,7 @@ void Request_View_Member_Auth_Add(XS_ServerObject objServer, XS_HostObject objHo
 
 void Request_View_Member_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, false)) return;
-		int64 id = XA_QueryInteger(objReq, "id");
-		xvalue* tblInfo = ValueObject();
-		int bRow = false;
-		sqlite3_bind_int64(stmt_mauth_get, 1, id);
-		if ( sqlite3_step(stmt_mauth_get) == SQLITE_ROW ) {
-			bRow = true;
-			ValueSetInt(tblInfo, "id", id);
-			ValueSetInt(tblInfo, "groupID", sqlite3_column_int64(stmt_mauth_get, 1));
-			ValueSetText(tblInfo, "name", (str)sqlite3_column_text(stmt_mauth_get, 2));
-			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_mauth_get, 3));
-			ValueSetInt(tblInfo, "sort", sqlite3_column_int64(stmt_mauth_get, 4));
-		}
-		sqlite3_reset(stmt_mauth_get);
-		if ( !bRow ) {
-			xrtValueRelease(tblInfo);
-			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-			return;
-		}
-		ValueSetRef(tblInfo, "groupList", G_MemberCatalog.groups);
-		Template_ReplyOwn(objResp, "member/auth_edit.html", tblInfo);
-	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
+	Auth_EditPermission(objReq, objResp, stmt_mauth_get, &G_MemberCatalog, "member/auth_edit.html");
 }
 
 static const TableColumn Member_AuthColumns[] = {

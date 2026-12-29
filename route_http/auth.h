@@ -635,40 +635,36 @@ void Request_View_Auth_Group_Add(XS_ServerObject objServer, XS_HostObject objHos
 	}
 }
 
-// 获取 authGroup 编辑页面视图
+/* 前后台分类与权限组共用前四列，权限组另带所属分类。只在确实无记录时返回 404。 */
+static void Auth_EditPermission(XS_RequestObject req, XS_ResponseObject resp, sqlite3_stmt* stmt,
+	AuthCatalog* catalog, const char* page)
+{
+	static const TableColumn fields[] = {
+		{"id", TABLE_INT}, {"name"}, {"desc"}, {"sort", TABLE_INT}, {"groupID", TABLE_INT}
+	};
+	int rc = SQLITE_DONE;
+	if (xsReqMethodID(req) == XHTTP_METHOD_GET) {
+		if (catalog && !Auth_RequireCatalog(resp, catalog, false)) return;
+		rc = stmt && sqlite3_bind_int64(stmt, 1, XA_QueryInteger(req, "id")) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	}
+	xvalue* data = rc == SQLITE_ROW ? Table_ReadObject(stmt, fields, catalog ? 5 : 4, Http_JsonConfig(resp).MaxOutputBytes) : NULL;
+	DB_ResetStatement(stmt);
+	if (rc == SQLITE_DONE) {
+		LoadPage(resp, 404, HTTP_CT_HTML, "status/404.html");
+		return;
+	}
+	/* HTML 输入框不能往返内嵌零字节。禁止用截断值回填。 */
+	if (data && (!XA_Text(data, "name", INT_MAX) || !XA_Text(data, "desc", INT_MAX) ||
+		(catalog && !ValueSetRef(data, "groupList", catalog->groups)))) {
+		xrtValueRelease(data);
+		data = NULL;
+	}
+	Template_ReplyOwn(resp, page, data);
+}
+
 void Request_View_Auth_Group_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		
-		// 获取参数
-		int64 id = XA_QueryInteger(objReq, "id");
-		
-		// 读取数据库中的记录，构建模板数据
-		xvalue* tblInfo = ValueObject();
-		int bRow = false;
-		sqlite3_bind_int64(stmt_group_get, 1, id);
-		while ( sqlite3_step(stmt_group_get) == SQLITE_ROW ) {
-			ValueSetInt(tblInfo, "id", id);
-			ValueSetText(tblInfo, "name", (str)sqlite3_column_text(stmt_group_get, 1));
-			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_group_get, 2));
-			ValueSetInt(tblInfo, "sort", sqlite3_column_int64(stmt_group_get, 3));
-			bRow = true;
-		}
-		sqlite3_reset(stmt_group_get);
-		if ( !bRow ) {
-			xrtValueRelease(tblInfo);
-			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-			return;
-		}
-		
-		Template_ReplyOwn(objResp, "auth/group_edit.html", tblInfo);
-		
-	} else {
-		
-		// 其他请求方法返回 404 页面
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		
-	}
+	Auth_EditPermission(objReq, objResp, stmt_group_get, NULL, "auth/group_edit.html");
 }
 
 
@@ -788,40 +784,7 @@ void Request_View_Auth_Auth_Add(XS_ServerObject objServer, XS_HostObject objHost
 // 获取 auth 编辑页面视图
 void Request_View_Auth_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, false)) return;
-		
-		// 获取参数
-		int64 id = XA_QueryInteger(objReq, "id");
-		
-		// 读取数据库中的记录，构建模板数据
-		xvalue* tblInfo = ValueObject();
-		int bRow = false;
-		sqlite3_bind_int64(stmt_auth_get, 1, id);
-		while ( sqlite3_step(stmt_auth_get) == SQLITE_ROW ) {
-			ValueSetInt(tblInfo, "id", id);
-			ValueSetInt(tblInfo, "groupID", sqlite3_column_int64(stmt_auth_get, 1));
-			ValueSetText(tblInfo, "name", (str)sqlite3_column_text(stmt_auth_get, 2));
-			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_auth_get, 3));
-			ValueSetInt(tblInfo, "sort", sqlite3_column_int64(stmt_auth_get, 4));
-			ValueSetRef(tblInfo, "groupList", G_AdminCatalog.groups);
-			bRow = true;
-		}
-		sqlite3_reset(stmt_auth_get);
-		if ( !bRow ) {
-			xrtValueRelease(tblInfo);
-			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-			return;
-		}
-		
-		Template_ReplyOwn(objResp, "auth/auth_edit.html", tblInfo);
-		
-	} else {
-		
-		// 其他请求方法返回 404 页面
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		
-	}
+	Auth_EditPermission(objReq, objResp, stmt_auth_get, &G_AdminCatalog, "auth/auth_edit.html");
 }
 
 

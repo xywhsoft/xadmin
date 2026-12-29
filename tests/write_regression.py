@@ -122,6 +122,11 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 desc = '中文\0tail\n"test"'
                 execute(f'UPDATE {table} SET desc=? WHERE id=?', (desc, row_id))
                 assert call('GET', search)[1]['data'][0]['desc'] == desc
+                if 'desc' not in payload:
+                    # Preserve the JSON value, but never offer a truncated HTML field for resubmission.
+                    editor = path.replace('/admin/', '/admin/view/') + '/edit?id='
+                    view = editor + str(row_id)
+                    assert request(port, 'GET', view, cookie=cookie)[0] == 500
                 execute(f'UPDATE {table} SET desc=? WHERE id=?', (page['data'][0]['desc'], row_id))
             # The distinguishing suffix must survive a long URL-encoded LIKE pattern.
             pattern = path + '?search=' + '%25' * 130
@@ -175,6 +180,14 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
         if 'desc' not in payload:
             expected = '' if table.startswith('member') else None
             assert query(f'SELECT "desc",sort FROM "{table}" WHERE id=?', (row_id,)) == [(expected, 12)]
+            assert request(port, 'GET', editor + '2147483647', cookie=cookie)[0] == 404
+            execute(f'ALTER TABLE {table} RENAME TO offline_editor')
+            try:
+                assert request(port, 'GET', view, cookie=cookie)[0] == 500
+            finally:
+                execute(f'ALTER TABLE offline_editor RENAME TO {table}')
+            status, _, body = request(port, 'GET', view, cookie=cookie)
+            assert status == 200 and value.encode() in body and b'name="sort" value="12"' in body, table
         call('PUT', path, {**update, 'id': 2147483647}, success=False)
         sessions = [login(fields['username'], table == 'member') for _ in range(2)] if table in ('user', 'member') else []
         if sessions:
