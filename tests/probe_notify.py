@@ -366,6 +366,7 @@ def main(tls=False):
         assert json.loads(b)['data']['unread'] == 1, b
         s, _, b = r(port, 'GET', '/api/v1/notify/list', extra_headers=bearer)
         lst = json.loads(b)
+        assert set(lst) == {'code', 'msg', 'count', 'data'} and lst['msg'] == 'success'
         assert lst['code'] == 0 and lst['count'] == 1 and lst['data'][0]['title'] == '探针标题', b
         escaped = '探针内容&lt;&amp;&gt;&quot;&#39;'
         assert lst['data'][0]['content'] == escaped
@@ -393,12 +394,21 @@ def main(tls=False):
             s, _, b = r(port, 'GET', path, extra_headers=bearer)
             assert s == 500 and json.loads(b) == {'code': 500, 'msg': msg, 'data': None}
         sql("UPDATE notify_message SET type='manual',actionUrl='/x' WHERE id=?", message)
+        # A sparse escape still fits. Noncanonical read flags must not turn into true.
+        sql('UPDATE notify_recipient SET isRead=2 WHERE id=?', (rid,))
+        sql('UPDATE notify_message SET title=? WHERE id=?', ('<' + 'x' * 60000, *message))
+        row = json.loads(r(port, 'GET', '/api/v1/notify/list', extra_headers=bearer)[2])['data'][0]
+        assert row['title'] == '&lt;' + 'x' * 60000 and row['isRead'] is False
+        assert row == json.loads(r(port, 'GET', detail, extra_headers=bearer)[2])['data']
+        sql('UPDATE notify_recipient SET isRead=0 WHERE id=?', (rid,))
         # Both a raw oversize title and one expanded by escaping return the same JSON error.
         for title in ('x' * 65536, '&' * 14000):
             sql('UPDATE notify_message SET title=? WHERE id=?', (title, *message))
             s, h, b = r(port, 'GET', detail, extra_headers=bearer)
             assert s == 500 and h['Cache-Control'] == 'no-store'
             assert json.loads(b) == {'code': 500, 'msg': 'Could not encode response', 'data': None}
+            s, _, b = r(port, 'GET', '/api/v1/notify/list', extra_headers=bearer)
+            assert s == 500 and json.loads(b) == {'code': 500, 'msg': 'Inbox query failed', 'data': None}
         for invalid in ('FF', '26FF'):  # ordinary text and the HTML escaping path
             sql(f"UPDATE notify_message SET title=CAST(X'{invalid}' AS TEXT) WHERE id=?", message)
             for path in (detail, '/api/v1/notify/list', '/admin/member/notify'):

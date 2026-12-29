@@ -8,20 +8,27 @@ static const char* Notify_StrOrEmpty(const char* text)
 
 /* 站内信为纯文本业务：输出边界统一做 HTML 实体转义，任何客户端
  * （layui/外部 App）直接渲染都不执行脚本（攻击评审 NOT-8 裁定）。 */
-static bool Notify_SetHtml(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
+static bool Notify_ReadHtml(sqlite3_stmt* stmt, int col, size_t* remaining, xstrview* text, char** escaped)
 {
 	xstrview raw = DB_TextOrEmpty(stmt, col);
 	if (!raw.Data || raw.Size >= *remaining) return false;
-	if (!strpbrk(raw.Data, "&<>\"'") && !memchr(raw.Data, 0, raw.Size)) {
-		*remaining -= raw.Size;
-		return ValueSetOwn(row, key, xrtValueString(raw));
+	*escaped = NULL;
+	if (strpbrk(raw.Data, "&<>\"'") || memchr(raw.Data, 0, raw.Size)) {
+		size_t size;
+		/* 只有最坏情况下的 &quot; 扩张可能超限时才预先计算长度。 */
+		if (raw.Size > (*remaining - 1) / 6 &&
+			(!xrtHtmlEscapeSize(raw, XHTML_ESCAPE_ATTRIBUTE, &size) || size >= *remaining)) return false;
+		*escaped = xrtHtmlEscape(raw, XHTML_ESCAPE_ATTRIBUTE, &size);
+		if (!*escaped || size >= *remaining) {
+			xrtFree(*escaped);
+			*escaped = NULL;
+			return false;
+		}
+		raw = xrtStrViewN(*escaped, size);
 	}
-	size_t size = 0;
-	char* escaped = xrtHtmlEscape(raw, XHTML_ESCAPE_ATTRIBUTE, &size);
-	bool ok = escaped && size < *remaining && ValueSetOwn(row, key, xrtValueStringTakeTerminated(&escaped, size));
-	if (ok) *remaining -= size;
-	xrtFree(escaped);
-	return ok;
+	*remaining -= raw.Size;
+	*text = raw;
+	return true;
 }
 
 /* actionUrl 只放行站内相对路径与 http(s) 外链，阻断 javascript:/data: 等。 */
@@ -162,24 +169,11 @@ cleanup:
 	return ok;
 }
 
-static xstrview Notify_ActionUrl(sqlite3_stmt* stmt)
+static xstrview Notify_ActionUrl(sqlite3_stmt* stmt, int col)
 {
-	xstrview url = DB_TextOrEmpty(stmt, 7);
+	xstrview url = DB_TextOrEmpty(stmt, col);
 	if (url.Data && (!*Notify_SafeActionUrl(url.Data) || memchr(url.Data, 0, url.Size))) return xrtStrView("");
 	return url;
-}
-
-static bool Notify_FillMessage(xvalue* row, sqlite3_stmt* stmt, size_t* remaining, xstrview url)
-{
-	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		ValueSetInt(row, "messageId", sqlite3_column_int64(stmt, 1)) &&
-		ValueSetBool(row, "isRead", sqlite3_column_int(stmt, 2) == 1) &&
-		ValueSetInt(row, "readTime", sqlite3_column_int64(stmt, 3)) &&
-		Notify_SetHtml(row, "title", stmt, 4, remaining) &&
-		Notify_SetHtml(row, "content", stmt, 5, remaining) &&
-		DB_SetTextView(row, "type", DB_TextOrEmpty(stmt, 6), remaining) &&
-		DB_SetTextView(row, "actionUrl", url, remaining) &&
-		ValueSetInt(row, "createTime", sqlite3_column_int64(stmt, 8));
 }
 
 typedef enum { NOTIFY_READ, NOTIFY_DELETE, NOTIFY_READ_ALL } NotifyAction;
@@ -199,32 +193,6 @@ static int64 Notify_UnreadCount(int64 memberId)
 		count = sqlite3_column_int64(stmt, 0);
 	sqlite3_finalize(stmt);
 	return count;
-}
-
-static const char* Notify_MemberDetail(int64 memberId, int64 recipientId, size_t limit, xvalue** row)
-{
-	sqlite3_stmt* stmt = XA_SQL(
-		"SELECT r.id, r.messageId, r.isRead, r.readTime, m.title, m.content, m.type, m.actionUrl, m.createTime "
-		"FROM notify_recipient r INNER JOIN notify_message m ON r.messageId = m.id "
-		"WHERE r.id = ? AND r.memberId = ? AND r.isDelete = 0 LIMIT 1");
-	*row = NULL;
-	int rc = stmt && sqlite3_bind_int64(stmt, 1, recipientId) == SQLITE_OK &&
-		sqlite3_bind_int64(stmt, 2, memberId) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
-	const char* error = rc == SQLITE_DONE ? NULL : "Inbox query failed";
-	if (rc == SQLITE_ROW) {
-		xjsonwriteconfig config;
-		xrtJsonWriteConfigInit(&config);
-		/* 标题和正文沿用行上限。只有实际返回的链接参与 HTTP 预算。 */
-		xstrview url = Notify_ActionUrl(stmt);
-		size_t bytes = (size_t)sqlite3_column_bytes(stmt, 4) + sqlite3_column_bytes(stmt, 5);
-		if (bytes + sqlite3_column_bytes(stmt, 6) + url.Size < limit) {
-			*row = ValueObject();
-			if (*row && Notify_FillMessage(*row, stmt, &config.MaxOutputBytes, url)) error = NULL;
-			else if (!config.MaxOutputBytes) error = "Could not encode response";
-		} else if (bytes < config.MaxOutputBytes) error = "Could not encode response";
-	}
-	sqlite3_finalize(stmt);
-	return error;
 }
 
 static bool Notify_BindTargets(sqlite3_stmt* stmt, int64 memberId, const char* json, size_t size)
@@ -271,6 +239,8 @@ static void Notify_Unit(void)
 	sqlite3_finalize(notifyInbox.rows);
 }
 
+#define NOTIFY_INBOX_SELECT "SELECT r.id,r.messageId,r.isRead,r.readTime,m.title,m.content,m.type,m.actionUrl,m.createTime "
+
 static bool Notify_Init(void)
 {
 	printf("        Notify_Init \n");
@@ -286,7 +256,7 @@ static bool Notify_Init(void)
 	notifyInbox.total = DB_PageSQL("COUNT(*)", "notify_recipient WHERE memberId=? AND isDelete=0",
 		"", NULL, SQL_PREPARE_DEFAULT);
 	return notifyInbox.total && sqlite3_prepare_v3(G_DB,
-		"SELECT r.id,r.messageId,r.isRead,r.readTime,m.title,m.content,m.type,m.actionUrl,m.createTime "
+		NOTIFY_INBOX_SELECT
 		"FROM notify_recipient r JOIN notify_message m ON m.id=r.messageId "
 		"WHERE r.id IN (SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=1 "
 		"UNION ALL SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=0 "

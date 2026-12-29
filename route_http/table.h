@@ -1,7 +1,11 @@
+typedef enum {
+	TABLE_TEXT, TABLE_LOG, TABLE_HTML, TABLE_ACTION_URL, TABLE_LAST_TEXT = TABLE_ACTION_URL,
+	TABLE_INT, TABLE_INT32, TABLE_BOOL, TABLE_BOOL_ONE, TABLE_TIME, TABLE_OPTIONAL_TIME
+} TableType;
+
 typedef struct {
 	const char* key;
-	enum { TABLE_TEXT, TABLE_INT, TABLE_INT32, TABLE_LOG, TABLE_BOOL,
-		TABLE_TIME, TABLE_OPTIONAL_TIME } type;
+	TableType type;
 	const char* missing; /* 可选时间非正时的显示文本，NULL 表示省略该字段。 */
 } TableColumn;
 
@@ -12,6 +16,7 @@ typedef struct {
 	int count;
 	const char* message;
 	bool (*extra)(xjsonwriter*);
+	bool api; /* 使用 code、msg、count 和 data 的前台分页格式。 */
 } TableFormat;
 
 #define TABLE_FIELDS(columns) columns, TABLE_COLUMN_COUNT(columns)
@@ -30,19 +35,24 @@ typedef struct TableQuery {
 	TableFormat format;
 	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
 	const char* lookupTable; /* 可选，先分页取 rowid，再按行读取大字段。 */
-	bool (*readLargeRow)(xvalue*, sqlite3_stmt*, size_t*); /* 大字段按页累计，失败时丢弃整页。 */
 } TableQuery;
 
-/* 在复制前扣除字段占用的输出字节。日志字段允许非 UTF-8，按带补位的 Base64 长度计算。 */
-static bool Table_ReadText(sqlite3_stmt* stmt, int col, size_t* remaining, xstrview* raw, size_t* base64Size)
+/* 编码前按最终字段长度扣除预算，日志允许非 UTF-8。 */
+static bool Table_ReadText(sqlite3_stmt* stmt, int col, TableType type, size_t* remaining,
+	xstrview* raw, size_t* encoded)
 {
-	*raw = DB_TextOrEmpty(stmt, col);
+	*raw = type == TABLE_ACTION_URL ? Notify_ActionUrl(stmt, col) : DB_TextOrEmpty(stmt, col);
 	size_t bytes = raw->Size;
-	if (!raw->Data || bytes >= *remaining) return false;
-	if (base64Size) *base64Size = 0;
-	if (base64Size && !xrtUtf8Valid(*raw, NULL)) {
-		if (!xrtBase64Encode(raw->Data, raw->Size, NULL, 0, &bytes, NULL) || bytes >= *remaining) return false;
-		*base64Size = bytes;
+	if (!raw->Data) return false;
+	if (bytes >= *remaining) {
+		*remaining = 0;
+		return false;
+	}
+	*encoded = 0;
+	if (type == TABLE_LOG && !xrtUtf8Valid(*raw, NULL)) {
+		if (!xrtBase64Encode(raw->Data, raw->Size, NULL, 0, &bytes, NULL)) return false;
+		*encoded = bytes;
+		if (bytes >= *remaining) return false;
 	}
 	*remaining -= bytes;
 	return true;
@@ -57,7 +67,7 @@ static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int 
 {
 	xstrview raw;
 	size_t bytes;
-	if (!Table_ReadText(stmt, col, remaining, &raw, &bytes)) return false;
+	if (!Table_ReadText(stmt, col, TABLE_LOG, remaining, &raw, &bytes)) return false;
 	if (!bytes) return ValueSetOwn(row, key, xrtValueString(raw));
 	char* encoded = xrtBase64EncodeNew(raw.Data, raw.Size, NULL);
 	char* field = xrtFormat("%sEncoding", key);
@@ -70,6 +80,7 @@ static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int 
 
 static int64 Table_Number(sqlite3_stmt* stmt, int i, const TableColumn* col)
 {
+	if (col->type == TABLE_BOOL_ONE) return sqlite3_column_int(stmt, i) == 1;
 	return (col->type == TABLE_INT32 || col->type == TABLE_BOOL) ? sqlite3_column_int(stmt, i) : sqlite3_column_int64(stmt, i);
 }
 
@@ -87,13 +98,21 @@ static xvalue* Table_ReadColumns(sqlite3_stmt* stmt, const TableColumn* columns,
 		bool ok;
 		if (col->type == TABLE_LOG) ok = Table_LogText(row, col->key, stmt, i, remaining);
 		else if (col->type == TABLE_TEXT) ok = Table_SetText(row, col->key, stmt, i, remaining);
+		else if (col->type == TABLE_HTML) {
+			xstrview text;
+			char* escaped = NULL;
+			ok = Notify_ReadHtml(stmt, i, remaining, &text, &escaped) && ValueSetOwn(row, col->key,
+				escaped ? xrtValueStringTakeTerminated(&escaped, text.Size) : xrtValueString(text));
+			xrtFree(escaped);
+		} else if (col->type == TABLE_ACTION_URL) ok = DB_SetTextView(row, col->key, Notify_ActionUrl(stmt, i), remaining);
 		else if (Table_IsTime(col)) {
 			int64 us = sqlite3_column_int64(stmt, i);
 			if (col->type == TABLE_OPTIONAL_TIME && us <= 0) {
 				if (!col->missing) continue;
 				ok = ValueSetText(row, col->key, col->missing);
 			} else ok = DB_SetTimeText(row, col->key, us);
-		} else if (col->type == TABLE_BOOL) ok = ValueSetBool(row, col->key, sqlite3_column_int(stmt, i) != 0);
+		} else if (col->type == TABLE_BOOL || col->type == TABLE_BOOL_ONE)
+			ok = ValueSetBool(row, col->key, Table_Number(stmt, i, col) != 0);
 		else ok = ValueSetInt(row, col->key, Table_Number(stmt, i, col));
 		if (ok) continue;
 		xrtValueRelease(row);
@@ -114,40 +133,51 @@ typedef union {
 	struct { uint32 size; bool base64; } text;
 } TableCell;
 
-/* 每行一次分配。先取得 SQLite 借用视图，再把文本依次写入字段表后面。 */
-static TableCell* Table_CopyRow(sqlite3_stmt* stmt, const TableColumn* columns, int count, size_t* remaining)
+/* 每行一份快照。普通文本借用 SQLite，HTML 只在需要转义时持有临时缓冲。 */
+static TableCell* Table_CopyRow(sqlite3_stmt* stmt, const TableColumn* columns, int count, size_t* remaining, size_t framing)
 {
 	xstrview raw[TABLE_SNAPSHOT_COLUMNS];
+	char* owned[TABLE_SNAPSHOT_COLUMNS];
+	int allocated = 0;
+	TableCell* row = NULL;
 	TableCell fields[TABLE_SNAPSHOT_COLUMNS] = {0};
 	size_t header = count * sizeof(TableCell), bytes = 0;
 	for (int i = 0; i < count; ++i) {
-		if (columns[i].type != TABLE_TEXT && columns[i].type != TABLE_LOG)
+		if (columns[i].type > TABLE_LAST_TEXT)
 			fields[i].number = Table_Number(stmt, i, columns + i);
 		else {
 			size_t encoded = 0;
-			if (!Table_ReadText(stmt, i, remaining, &raw[i], columns[i].type == TABLE_LOG ? &encoded : NULL)) return NULL;
+			if (columns[i].type == TABLE_HTML) {
+				char* escaped;
+				if (!Notify_ReadHtml(stmt, i, remaining, &raw[i], &escaped)) goto done;
+				if (escaped) owned[allocated++] = escaped;
+			} else if (!Table_ReadText(stmt, i, columns[i].type, remaining, &raw[i], &encoded)) goto done;
 			fields[i].text.base64 = encoded != 0;
 			fields[i].text.size = (uint32)(encoded ? encoded : raw[i].Size);
 			bytes += fields[i].text.size;
 		}
 	}
+	if (*remaining < framing) goto done;
 	/* Base64 写入器需要一个额外的终止字节，后续字段可覆盖它。 */
-	TableCell* row = xrtMalloc(header + bytes + 1);
-	if (!row) return NULL;
+	row = xrtMalloc(header + bytes + 1);
+	if (!row) goto done;
 	memcpy(row, fields, header);
 	char* out = (char*)row + header;
 	for (int i = 0; i < count; ++i) {
-		if (columns[i].type != TABLE_TEXT && columns[i].type != TABLE_LOG) continue;
+		if (columns[i].type > TABLE_LAST_TEXT) continue;
 		size_t size = row[i].text.size;
 		if (row[i].text.base64) {
 			size_t written;
 			if (!xrtBase64Encode(raw[i].Data, raw[i].Size, out, size + 1, &written, NULL) || written != size) {
 				xrtFree(row);
-				return NULL;
+				row = NULL;
+				break;
 			}
 		} else if (size) memcpy(out, raw[i].Data, size);
 		out += size;
 	}
+done:
+	while (allocated) xrtFree(owned[--allocated]);
 	return row;
 }
 
@@ -173,7 +203,7 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 			if (!ok) return false;
 		}
 		if (!xrtJsonWriterName(writer, xrtStrView(key))) return false;
-		if (columns[i].type == TABLE_TEXT || columns[i].type == TABLE_LOG) {
+		if (columns[i].type <= TABLE_LAST_TEXT) {
 			if (!xrtJsonWriterString(writer, xrtStrViewN(data, row[i].text.size))) return false;
 			data += row[i].text.size;
 		} else if (missing) {
@@ -187,35 +217,44 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 				if (last->length >= sizeof(last->text)) return false;
 			}
 			if (!xrtJsonWriterString(writer, xrtStrViewN(last->text, last->length))) return false;
-		} else if (columns[i].type == TABLE_BOOL) {
+		} else if (columns[i].type == TABLE_BOOL || columns[i].type == TABLE_BOOL_ONE) {
 			if (!xrtJsonWriterBool(writer, row[i].number != 0)) return false;
 		} else if (!xrtJsonWriterInt(writer, row[i].number)) return false;
 	}
 	return xrtJsonWriterEnd(writer);
 }
 
+typedef struct {
+	int64 count;
+	xptrarray rows;
+	size_t bytes;
+	bool overLimit;
+} TablePage;
+
 /* 先复制查询结果，释放游标后再格式化本地时间和 JSON。 */
-static bool Table_Snapshot(sqlite3_stmt* stmt, const TableFormat* format, size_t limit, xptrarray* rows, size_t* used)
+static bool Table_Snapshot(sqlite3_stmt* stmt, const TableFormat* format, size_t limit, TablePage* page)
 {
 	const TableColumn* columns = format->fields;
 	int count = format->count;
-	if (!stmt || count > TABLE_SNAPSHOT_COLUMNS || sqlite3_column_count(stmt) != count || !xrtPtrArrayInit(rows)) return false;
-	size_t remaining = limit, rowMin = 1;
+	if (!stmt || count > TABLE_SNAPSHOT_COLUMNS || sqlite3_column_count(stmt) != count || !xrtPtrArrayInit(&page->rows)) return false;
+	size_t remaining = limit, rowMin = 1, framing = 0;
 	for (int i = 0; i < count; ++i) {
 		if (columns[i].type == TABLE_OPTIONAL_TIME && !columns[i].missing) continue;
-		rowMin += strlen(columns[i].key) + (columns[i].type == TABLE_TEXT || columns[i].type == TABLE_LOG ? 6 : 5);
+		rowMin += strlen(columns[i].key) + (columns[i].type <= TABLE_LAST_TEXT ? 6 : 5);
 	}
 	int rc;
 	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		if (remaining < rowMin) return false;
-		remaining -= rowMin;
-		TableCell* row = Table_CopyRow(stmt, columns, count, &remaining);
-		if (!row || !xrtPtrArrayPush(rows, row)) {
+		/* 单独累计结构字节，区分字段转换失败和 JSON 封装后超限。 */
+		framing += rowMin;
+		if (remaining < framing) { page->overLimit = true; return false; }
+		TableCell* row = Table_CopyRow(stmt, columns, count, &remaining, framing);
+		if (!row || !xrtPtrArrayPush(&page->rows, row)) {
+			page->overLimit = remaining < framing;
 			xrtFree(row);
 			return false;
 		}
 	}
-	if (used) *used = limit - remaining;
+	page->bytes = limit - remaining + framing;
 	return rc == SQLITE_DONE;
 }
 
@@ -228,9 +267,11 @@ static char* Table_Encode(XS_ResponseObject resp, const TableFormat* format, xpt
 	bool envelope = total || format->message;
 	ok = writer != NULL;
 	if (ok && envelope) {
-		ok = xrtJsonWriterObject(writer) && xrtJsonWriterName(writer, xrtStrView("result")) && xrtJsonWriterBool(writer, true);
-		if (total) ok = ok && xrtJsonWriterName(writer, xrtStrView("code")) && xrtJsonWriterInt(writer, 0) &&
-			xrtJsonWriterName(writer, xrtStrView("count")) && xrtJsonWriterInt(writer, *total);
+		ok = xrtJsonWriterObject(writer);
+		if (!format->api) ok = ok && xrtJsonWriterName(writer, xrtStrView("result")) && xrtJsonWriterBool(writer, true);
+		if (total) ok = ok && xrtJsonWriterName(writer, xrtStrView("code")) && xrtJsonWriterInt(writer, 0);
+		if (format->api) ok = ok && xrtJsonWriterName(writer, xrtStrView("msg")) && xrtJsonWriterString(writer, xrtStrView("success"));
+		if (total) ok = ok && xrtJsonWriterName(writer, xrtStrView("count")) && xrtJsonWriterInt(writer, *total);
 		if (format->message) ok = ok && xrtJsonWriterName(writer, xrtStrView("message")) &&
 			xrtJsonWriterString(writer, xrtStrView(format->message));
 		if (!total) ok = ok && xrtJsonWriterName(writer, xrtStrView("count")) && xrtJsonWriterInt(writer, rows->Count);
@@ -254,11 +295,11 @@ static char* Table_JsonRows(XS_ResponseObject resp, sqlite3_stmt* stmt, const Ta
 	bool prepared, const char* message, size_t* size)
 {
 	TableFormat format = {columns, count, message};
-	xptrarray rows = {0};
-	bool ok = Table_Snapshot(stmt, &format, Http_JsonConfig(resp).MaxOutputBytes, &rows, NULL);
+	TablePage page = {0};
+	bool ok = Table_Snapshot(stmt, &format, Http_JsonConfig(resp).MaxOutputBytes, &page);
 	if (prepared) sqlite3_reset(stmt);
 	else sqlite3_finalize(stmt);
-	return Table_Encode(resp, &format, &rows, ok, NULL, size);
+	return Table_Encode(resp, &format, &page.rows, ok, NULL, size);
 }
 
 /* data 由调用方持有，失败时不发布空结果。 */
@@ -347,24 +388,14 @@ static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, i
 	return count && page - 1 <= (count - 1) / limit ? (page - 1) * limit : -1;
 }
 
-static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 limit, int64 offset, bool* overLimit)
+static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 limit, int64 offset)
 {
 	xvalue* data = xrtValueArray();
 	sqlite3_stmt* stmt = Table_Prepare(query, limit, offset);
 	int rc = SQLITE_ERROR;
 	size_t remaining = Http_JsonConfig(req).MaxOutputBytes;
 	while (stmt && data && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		xvalue* row;
-		if (query->format.fields) {
-			row = Table_ReadColumns(stmt, query->format.fields, query->format.count, &remaining);
-		} else {
-			row = xrtValueObject();
-			if (!row || !query->readLargeRow || !query->readLargeRow(row, stmt, &remaining)) {
-				if (overLimit) *overLimit = !remaining;
-				xrtValueRelease(row);
-				break;
-			}
-		}
+		xvalue* row = Table_ReadColumns(stmt, query->format.fields, query->format.count, &remaining);
 		if (!row || !ValueArrayOwn(data, row)) break;
 	}
 	Table_Close(query, stmt);
@@ -372,14 +403,6 @@ static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 l
 	xrtValueRelease(data);
 	return NULL;
 }
-
-typedef struct {
-	int64 count;
-	xptrarray rows; /* 固定列快照 */
-	size_t bytes;   /* 已扣除的字段和行结构预算 */
-	xvalue* data;   /* 需要业务计算的列表 */
-	bool overLimit;
-} TablePage;
 
 static bool Table_Read(XS_RequestObject req, const TableQuery* query, TablePage* page)
 {
@@ -389,16 +412,13 @@ static bool Table_Read(XS_RequestObject req, const TableQuery* query, TablePage*
 	if (ok) {
 		page->count = sqlite3_column_int64(total, 0);
 		int64 limit, offset = Table_Offset(req, page->count, query->defaultLimit, query->maxLimit, &limit);
-		if (!query->format.fields) {
-			page->data = offset < 0 ? xrtValueArray() : Table_Rows(req, query, limit, offset, &page->overLimit);
-			ok = page->data != NULL;
-		} else if (offset >= 0) {
+		if (offset >= 0) {
 			TableQuery ordered = *query;
 			if (query->orderedList && page->count > query->maxSort)
 				ordered.prepared = query->filters[1] && *query->filters[1] ?
 					&query->orderedList->matching : &query->orderedList->all;
 			sqlite3_stmt* stmt = Table_Prepare(&ordered, limit, offset);
-			ok = Table_Snapshot(stmt, &query->format, Http_JsonConfig(req).MaxOutputBytes, &page->rows, &page->bytes);
+			ok = Table_Snapshot(stmt, &query->format, Http_JsonConfig(req).MaxOutputBytes, page);
 			Table_Close(&ordered, stmt);
 		}
 	}
@@ -406,31 +426,36 @@ static bool Table_Read(XS_RequestObject req, const TableQuery* query, TablePage*
 	return ok;
 }
 
-static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query)
+static char* Table_PageJson(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query,
+	size_t* size, bool* queryError)
 {
 	TablePage page = {0};
 	bool ok = Table_Read(req, query, &page);
-	if (query->format.fields) {
-		/* 所有游标均已关闭。带 extra 的页面还要读共享状态，小页也不值得二次排队。
-		 * 大批量本地时间转换并发争用明显，仅并行处理常规页。锁内记账，给 JSON 转义留余量。 */
-		static size_t inFlight;
-		bool parallel = ok && !query->format.extra && page.rows.Count <= TABLE_DEFAULT_MAX_LIMIT &&
-			page.bytes >= 4096 && page.bytes <= HTTP_BUFFERED_BODY_MAX / 8 - inFlight;
-		if (parallel) {
-			inFlight += page.bytes;
-			xrtMutexUnlock(G_RequestLock);
-		}
-		size_t size = 0;
-		char* json = Table_Encode(resp, &query->format, &page.rows, ok, &page.count, &size);
-		if (parallel) {
-			xrtMutexLock(G_RequestLock);
-			inFlight -= page.bytes;
-		}
-		if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
-		else Table_Error(resp);
-		xrtFree(json);
-	} else if (ok) Table_Reply(resp, page.data, page.count);
+	if (queryError) *queryError = !ok && !page.overLimit;
+	/* 所有游标均已关闭。带 extra 的页面还要读共享状态，小页也不值得二次排队。
+	 * 大批量本地时间转换并发争用明显，仅并行处理常规页。锁内记账，给 JSON 转义留余量。 */
+	static size_t inFlight;
+	bool parallel = ok && !query->format.extra && page.rows.Count <= TABLE_DEFAULT_MAX_LIMIT &&
+		page.bytes >= 4096 && page.bytes <= HTTP_BUFFERED_BODY_MAX / 8 - inFlight;
+	if (parallel) {
+		inFlight += page.bytes;
+		xrtMutexUnlock(G_RequestLock);
+	}
+	char* json = Table_Encode(resp, &query->format, &page.rows, ok, &page.count, size);
+	if (parallel) {
+		xrtMutexLock(G_RequestLock);
+		inFlight -= page.bytes;
+	}
+	return json;
+}
+
+static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query)
+{
+	size_t size = 0;
+	char* json = Table_PageJson(req, resp, query, &size, NULL);
+	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
 	else Table_Error(resp);
+	xrtFree(json);
 }
 
 static char* Table_Filter(XS_RequestObject req, const char* key, char* local, size_t size)

@@ -20,15 +20,10 @@ void Request_View_Member_Notify_Send(XS_ServerObject objServer, XS_HostObject ob
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
-static bool Notify_FillAdminRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
-{
-	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		Notify_SetHtml(row, "title", stmt, 1, remaining) &&
-		Table_SetText(row, "type", stmt, 2, remaining) &&
-		Table_SetText(row, "sendType", stmt, 3, remaining) &&
-		ValueSetInt(row, "recipientCount", sqlite3_column_int64(stmt, 5)) &&
-		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 4));
-}
+static const TableColumn Notify_AdminColumns[] = {
+	{"id", TABLE_INT}, {"title", TABLE_HTML}, {"type"}, {"sendType"},
+	{"recipientCount", TABLE_INT}, {"createTime", TABLE_TIME}
+};
 
 // 站内信管理接口（GET 列表 / POST 发送）
 void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -37,9 +32,9 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
 		TableQuery query = {
-			"m.id,m.title,m.type,m.sendType,m.createTime,"
-			"(SELECT COUNT(*) FROM notify_recipient r WHERE r.messageId=m.id)",
-			"notify_message m", "m.id DESC", .readLargeRow=Notify_FillAdminRow
+			"m.id,m.title,m.type,m.sendType,"
+			"(SELECT COUNT(*) FROM notify_recipient r WHERE r.messageId=m.id),m.createTime",
+			"notify_message m", "m.id DESC", .format={TABLE_FIELDS(Notify_AdminColumns)}
 		};
 		query.maxLimit = INT64_MAX;
 		Table_SearchPage(objReq, objResp, &query, "notify_message m WHERE m.title LIKE ?1 OR m.content LIKE ?1");
@@ -83,10 +78,10 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 // ---- 前台会员接口 ----
 
-static bool Notify_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
-{
-	return Notify_FillMessage(row, stmt, remaining, Notify_ActionUrl(stmt));
-}
+static const TableColumn Notify_InboxColumns[] = {
+	{"id", TABLE_INT}, {"messageId", TABLE_INT}, {"isRead", TABLE_BOOL_ONE}, {"readTime", TABLE_INT},
+	{"title", TABLE_HTML}, {"content", TABLE_HTML}, {"type"}, {"actionUrl", TABLE_ACTION_URL}, {"createTime", TABLE_INT}
+};
 
 void API_Notify_List(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
@@ -95,27 +90,16 @@ void API_Notify_List(XS_ServerObject objServer, XS_HostObject objHost, XS_Reques
 		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
 		return;
 	}
-	TableQuery query = {0};
-	query.readLargeRow = Notify_FillRow;
-	query.id = ValueInt(objSession, "id");
-	query.prepared = &notifyInbox;
-	query.maxLimit = INT64_MAX;
-	TablePage page = {0};
-	if (!Table_Read(objReq, &query, &page)) {
-		XA_Reply(objResp, 500, page.overLimit ? "Inbox reply failed" : "Inbox query failed", NULL, NULL);
-		return;
-	}
-	xvalue* result = ValueObject();
-	bool ok = result && ValueSetInt(result, "code", 0) && ValueSetText(result, "msg", "success")
-		&& ValueSetInt(result, "count", page.count);
-	if (ok) ok = ValueSetOwn(result, "data", page.data);
-	else xrtValueRelease(page.data);
+	TableQuery query = {
+		.id=ValueInt(objSession, "id"), .prepared=&notifyInbox, .maxLimit=INT64_MAX,
+		.format={TABLE_FIELDS(Notify_InboxColumns), .api=true}
+	};
+	bool queryError;
 	size_t size = 0;
-	char* json = ok ? Http_JsonBody(objResp, result, &size) : NULL;
+	char* json = Table_PageJson(objReq, objResp, &query, &size, &queryError);
 	if (json) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, size);
-	else XA_Reply(objResp, 500, "Inbox reply failed", NULL, NULL);
+	else XA_Reply(objResp, 500, queryError ? "Inbox query failed" : "Inbox reply failed", NULL, NULL);
 	xrtFree(json);
-	xrtValueRelease(result);
 }
 
 void API_Notify_UnreadCount(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -132,6 +116,32 @@ void API_Notify_UnreadCount(XS_ServerObject objServer, XS_HostObject objHost, XS
 		return;
 	}
 	xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"code\":0,\"msg\":\"success\",\"data\":{\"unread\":%lld}}", (long long)count);
+}
+
+static const char* Notify_MemberDetail(int64 memberId, int64 recipientId, size_t limit, xvalue** row)
+{
+	sqlite3_stmt* stmt = XA_SQL(
+		NOTIFY_INBOX_SELECT
+		"FROM notify_recipient r INNER JOIN notify_message m ON r.messageId = m.id "
+		"WHERE r.id = ? AND r.memberId = ? AND r.isDelete = 0 LIMIT 1");
+	*row = NULL;
+	int rc = stmt && sqlite3_bind_int64(stmt, 1, recipientId) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, memberId) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	const char* error = rc == SQLITE_DONE ? NULL : "Inbox query failed";
+	if (rc == SQLITE_ROW) {
+		xjsonwriteconfig config;
+		xrtJsonWriteConfigInit(&config);
+		/* 标题和正文沿用行上限。只有实际返回的链接参与 HTTP 预算。 */
+		size_t bytes = (size_t)sqlite3_column_bytes(stmt, 4) + sqlite3_column_bytes(stmt, 5);
+		size_t raw = bytes + sqlite3_column_bytes(stmt, 6);
+		if (raw < limit && ((size_t)sqlite3_column_bytes(stmt, 7) < limit - raw || !Notify_ActionUrl(stmt, 7).Size)) {
+			*row = Table_ReadColumns(stmt, TABLE_FIELDS(Notify_InboxColumns), &config.MaxOutputBytes);
+			if (*row) error = NULL;
+			else if (!config.MaxOutputBytes) error = "Could not encode response";
+		} else if (bytes < config.MaxOutputBytes) error = "Could not encode response";
+	}
+	sqlite3_finalize(stmt);
+	return error;
 }
 
 void API_Notify_Detail(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

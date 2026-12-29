@@ -38,14 +38,12 @@ static bool OptionFile_AttachMenuInfo(xvalue* files, size_t remaining)
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = xrtValueArrayGet(files, sqlite3_column_int64(stmt, 0));
 		bool linked = sqlite3_column_type(stmt, 1) != SQLITE_NULL;
-		xstrview title;
 		ok = row && ValueSetBool(row, "inMenu", linked);
-		if (ok && linked) ok = Table_ReadText(stmt, 5, &remaining, &title, NULL) &&
-			ValueSetInt(row, "menuId", sqlite3_column_int64(stmt, 1)) &&
+		if (ok && linked) ok = ValueSetInt(row, "menuId", sqlite3_column_int64(stmt, 1)) &&
 			ValueSetInt(row, "menuParent", sqlite3_column_int64(stmt, 2)) &&
 			ValueSetInt(row, "menuSort", sqlite3_column_int(stmt, 3)) &&
 			ValueSetInt(row, "menuVisible", sqlite3_column_int(stmt, 4)) &&
-			ValueSetOwn(row, "menuTitle", xrtValueString(title));
+			Table_SetText(row, "menuTitle", stmt, 5, &remaining);
 		++seen;
 	}
 	sqlite3_finalize(stmt);
