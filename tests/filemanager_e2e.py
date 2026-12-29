@@ -47,6 +47,28 @@ def exercise(site, port):
         assert (source / 'same.txt').read_bytes() == b''
         print('PASS file and folder flags, exclusive creation and concurrent duplicate names')
 
+        target = root / 'target'
+        target.mkdir()
+        (source / 'item3/child').write_bytes(b'child')
+        directory = dict(sourcePath='source/item3', isdir=1)
+        entry = dict(sourcePath='source/marker', isdir=0)
+        assert api('copy', dict(targetPath='target', isCut=0, items=[directory, entry]))['result']
+        assert (target / 'item3/child').read_bytes() == b'child' and (source / 'item3/child').exists()
+        assert (target / 'marker').read_bytes() == (source / 'marker').read_bytes()
+        if os.name == 'nt':
+            with (target / 'marker').open('rb'):
+                assert not api('delete', dict(folderPath='target', items=[dict(name='marker', isdir=0)]))['result']
+        assert api('delete', dict(folderPath='target', items=[
+            dict(name='item3', isdir=1), dict(name='marker', isdir='0')]))['result']
+        assert not list(target.iterdir())
+        missing = dict(sourcePath='source/absent', isdir=0)
+        assert not api('copy', dict(targetPath='target', isCut=1, items=[entry, missing, directory]))['result']
+        assert (target / 'marker').read_bytes() == b'filemanager-fixture' and not (source / 'marker').exists()
+        assert (target / 'item3/child').read_bytes() == b'child' and not (source / 'item3').exists()
+        assert not api('delete', dict(folderPath='target', items=[None, dict(name='item3', isdir=True)]))['result']
+        assert not (target / 'item3').exists()
+        print('PASS mixed file/directory copy, cut, delete and partial failures')
+
 
 if __name__ == '__main__':
     with TemporaryDirectory(prefix='xadmin-files-') as base, patch.dict(os.environ, XADMIN_TEST_RUNTIME_ROOT=base):

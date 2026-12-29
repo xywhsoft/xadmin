@@ -497,131 +497,73 @@ void FM_Req_ApiCreate(XS_ServerObject objServer, XS_HostObject objHost, XS_Reque
 	xrtValueRelease(tblForm);
 }
 
+static bool FM_ApplyItem(const xvalue* item, const char* target, bool deleting, bool cut)
+{
+	if ( xrtValueType(item) != XVALUE_OBJECT ) return false;
+	const char* path = ValueText(item, deleting ? "name" : "sourcePath");
+	if ( !path || !*path || !strcmp(path, ".") || !FM_IsPathSafe(path) ) return false;
+	bool directory = FM_Flag(item, "isdir");
+	if ( deleting ) {
+		str full = xrtPathJoin(target, path);
+		bool removed = full && (directory ? xrtDirRemoveAll(full) : xrtFileDelete(full));
+		xrtFree(full);
+		return removed;
+	}
+
+	str source = FM_ResolvePath(path);
+	if ( !source ) return false;
+	const char* name = strrchr(source, xrtPathSep());
+	name = name ? name + 1 : source;
+	str dest = *name && strcmp(name, ".") ? xrtPathJoin(target, name) : NULL;
+	bool ok = false;
+	if ( dest ) {
+		FM_NormalizePath(dest);
+		if ( directory ) ok = cut ? xrtDirMove(source, dest, true) : xrtDirCopy(source, dest, true);
+		else ok = cut ? xrtFileMove(source, dest, true) : xrtFileCopy(source, dest, true);
+	}
+	xrtFree(dest);
+	xrtFree(source);
+	return ok;
+}
+
+/* 批内独立执行，只有所有条目都执行成功才返回成功。 */
+static void FM_Batch(XS_RequestObject req, XS_ResponseObject resp, bool deleting)
+{
+	xvalue* form = FM_ParseJsonBody(req);
+	if ( !form ) { FM_SendError(resp, 400, "invalid json"); return; }
+	const char* folder = ValueText(form, deleting ? "folderPath" : "targetPath");
+	xvalue* items = ValueGet(form, "items");
+	str base = NULL;
+	if ( !FM_IsPathSafe(folder) ) {
+		FM_SendError(resp, 400, deleting ? "invalid folderPath" : "invalid targetPath");
+	} else if ( !items || xrtValueType(items) != XVALUE_ARRAY ) {
+		FM_SendError(resp, 400, "items must be array");
+	} else if ( !(base = FM_ResolvePath(folder)) || !xrtDirExists(base) ) {
+		FM_SendError(resp, 400, deleting ? "folderPath not found" : "targetPath not found");
+	} else {
+		bool cut = !deleting && FM_Flag(form, "isCut");
+		bool ok = true;
+		size_t count = ValueCount(items);
+		for ( size_t i = 0; i < count; i++ ) {
+			if ( !FM_ApplyItem(xrtValueArrayGet(items, i), base, deleting, cut) ) ok = false;
+		}
+		if ( deleting ) FM_SendJson(resp, ok ? FM_Ok("deleted") : FM_Fail("some items failed to delete"));
+		else FM_SendJson(resp, ok ? FM_Ok("operation completed") : FM_Fail("some items failed to copy or move"));
+	}
+	xrtFree(base);
+	xrtValueRelease(form);
+}
+
 void FM_Req_ApiDelete(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* tblForm, *items;
-	str sFolderPath;
-	str sPath;
-	int iCount, i;
-	bool allOk = true;
-
 	(void)objServer; (void)objHost; (void)objSession;
-
-	tblForm = FM_ParseJsonBody(objReq);
-	if ( !tblForm ) { FM_SendError(objResp, 400, "invalid json"); return; }
-
-	sFolderPath = ValueText(tblForm, "folderPath");
-	if ( !sFolderPath || !FM_IsPathSafe((char*)sFolderPath) ) {
-		xrtValueRelease(tblForm);
-		FM_SendError(objResp, 400, "invalid folderPath");
-		return;
-	}
-
-	items = ValueGet(tblForm, "items");
-	if ( !items || xrtValueType(items) != XVALUE_ARRAY ) {
-		xrtValueRelease(tblForm);
-		FM_SendError(objResp, 400, "items must be array");
-		return;
-	}
-
-	sPath = FM_ResolvePath((char*)sFolderPath);
-	if ( !sPath || !xrtDirExists(sPath) ) {
-		if ( sPath ) xrtFree(sPath);
-		xrtValueRelease(tblForm);
-		FM_SendError(objResp, 400, "folderPath not found");
-		return;
-	}
-	iCount = (int)ValueCount(items);
-
-	for ( i = 0; i < iCount; i++ ) {
-		xvalue* tblItem = xrtValueArrayGet(items, i);
-		if ( !tblItem || xrtValueType(tblItem) != XVALUE_OBJECT ) continue;
-		str sName = ValueText(tblItem, "name");
-		str sIsDirStr = ValueText(tblItem, "isdir");
-		bool isDir = sIsDirStr ? atoi((char*)sIsDirStr) : false;
-
-		if ( !sName || !FM_IsPathSafe((char*)sName) ) { allOk = false; continue; }
-		str sFull = xrtPathJoin(sPath, sName);
-		if ( isDir ) {
-			if ( xrtDirExists(sFull) ) xrtDirRemoveAll(sFull); else allOk = false;
-		} else {
-			if ( xrtFileExists(sFull) ) xrtFileDelete(sFull); else allOk = false;
-		}
-		xrtFree(sFull);
-	}
-
-	FM_SendJson(objResp, allOk ? FM_Ok("deleted") : FM_Fail("some items failed to delete"));
-	xrtFree(sPath);
-	xrtValueRelease(tblForm);
+	FM_Batch(objReq, objResp, true);
 }
 
 void FM_Req_ApiCopy(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* tblForm, *items;
-	str sTargetPath;
-	str sTarget;
-	int iCount, i;
-
 	(void)objServer; (void)objHost; (void)objSession;
-
-	tblForm = FM_ParseJsonBody(objReq);
-	if ( !tblForm ) { FM_SendError(objResp, 400, "invalid json"); return; }
-
-	sTargetPath = ValueText(tblForm, "targetPath");
-	if ( !sTargetPath || !FM_IsPathSafe((char*)sTargetPath) ) {
-		xrtValueRelease(tblForm);
-		FM_SendError(objResp, 400, "invalid targetPath");
-		return;
-	}
-
-	str sIsCutStr = ValueText(tblForm, "isCut");
-	bool isCut = sIsCutStr ? atoi((char*)sIsCutStr) : false;
-
-	items = ValueGet(tblForm, "items");
-	if ( !items || xrtValueType(items) != XVALUE_ARRAY ) {
-		xrtValueRelease(tblForm);
-		FM_SendError(objResp, 400, "items must be array");
-		return;
-	}
-
-	sTarget = FM_ResolvePath((char*)sTargetPath);
-	if ( !sTarget || !xrtDirExists(sTarget) ) {
-		if ( sTarget ) xrtFree(sTarget);
-		xrtValueRelease(tblForm);
-		FM_SendError(objResp, 400, "targetPath not found");
-		return;
-	}
-	iCount = (int)ValueCount(items);
-
-	for ( i = 0; i < iCount; i++ ) {
-		xvalue* tblItem = xrtValueArrayGet(items, i);
-		if ( !tblItem || xrtValueType(tblItem) != XVALUE_OBJECT ) continue;
-		str sSourcePath = ValueText(tblItem, "sourcePath");
-		if ( !sSourcePath || !FM_IsPathSafe((char*)sSourcePath) ) continue;
-
-		char* fileName = strrchr((char*)sSourcePath, '/');
-		fileName = fileName ? fileName + 1 : (char*)sSourcePath;
-		str sSource = FM_ResolvePath((char*)sSourcePath);
-		str sTargetFull = xrtPathJoin(sTarget, fileName);
-		if ( sTargetFull ) FM_NormalizePath(sTargetFull);
-
-		str sIsDirStr = ValueText(tblItem, "isdir");
-		bool isDir = sIsDirStr ? atoi((char*)sIsDirStr) : false;
-
-		if ( isDir ) {
-			if ( isCut ) xrtDirMove(sSource, sTargetFull, true);
-			else xrtDirCopy(sSource, sTargetFull, true);
-		} else {
-			if ( isCut ) xrtFileMove(sSource, sTargetFull, true);
-			else xrtFileCopy(sSource, sTargetFull, true);
-		}
-		xrtFree(sSource);
-		xrtFree(sTargetFull);
-	}
-
-	FM_SendJson(objResp, FM_Ok("operation completed"));
-	xrtFree(sTarget);
-	xrtValueRelease(tblForm);
+	FM_Batch(objReq, objResp, false);
 }
 
 void FM_Req_ApiContent(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
