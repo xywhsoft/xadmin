@@ -110,7 +110,7 @@ void API_Notify_List(XS_ServerObject objServer, XS_HostObject objHost, XS_Reques
 	if (ok) ok = ValueSetOwn(result, "data", data);
 	else xrtValueRelease(data);
 	size_t size = 0;
-	char* json = ok ? xrtJsonStringify(result, false, &size) : NULL;
+	char* json = ok ? Http_JsonBody(objResp, result, &size) : NULL;
 	if (json) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, size);
 	else XA_Reply(objResp, 500, "Inbox reply failed", NULL, NULL);
 	xrtFree(json);

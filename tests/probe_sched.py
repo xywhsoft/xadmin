@@ -43,20 +43,17 @@ def check_recovery(site, port):
         original = source.read_bytes()
         copy = b'return s ? xrtStrDup(s) : NULL;'
         assert original.count(copy) == 1
-        route = site / 'route_http/sched.h'
-        handler = route.read_bytes()
-        table = site / 'route_http/table.h'
-        paging = table.read_bytes()
-        config = b'xrtJsonWriteConfigInit(&config);'
-        assert handler.count(config) == paging.count(config) == 1
+        http = site / 'modules/http.h'
+        handler = http.read_bytes()
+        config = b'if (config.MaxOutputBytes > limit)'
+        assert handler.count(config) == 1
         try:
             # Shorten the worker lock wait only in this fixture.
             timeout = b'sqlite3_busy_timeout(db, 5000);'
             assert original.count(timeout) == 1
             fixture = original.replace(timeout, b'sqlite3_busy_timeout(db, 60);')
             source.write_bytes(fixture.replace(copy, b'if (s && !strcmp(s, "echo lost")) return NULL; ' + copy))
-            route.write_bytes(handler.replace(config, config + b' config.MaxOutputBytes = 2048;'))
-            table.write_bytes(paging.replace(config, b'{ ' + config + b' config.MaxOutputBytes = 2048; }'))
+            http.write_bytes(handler.replace(config, b'limit = 2048; ' + config))
             with server(site, port):
                 assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
                 print('PASS scheduler schema and interrupted run recovery roll back together')
@@ -87,6 +84,22 @@ def check_recovery(site, port):
                 code, _, body = smoke.request(port, 'GET', logs + '1', cookie=cookie)
                 page = json.loads(body)
                 assert code == 200 and page['count'] == 2 and page['data'][0]['body'] == 'y' * 1100
+                # Include the envelope and allow an exact fit at the transport limit.
+                for extra in (0, 1):
+                    with db:
+                        db.execute("UPDATE logs SET body=? WHERE uri='/large-log'", ('y' * (1100 + 2048 - len(body) + extra),))
+                    code, _, edge = smoke.request(port, 'GET', logs + '1', cookie=cookie)
+                    if extra:
+                        assert code == 500 and not json.loads(edge)['result']
+                    else:
+                        assert code == 200 and len(edge) == 2048
+                # JSON escaping alone can push a short raw page past the output limit.
+                with db:
+                    db.execute("UPDATE logs SET body=? WHERE uri='/large-log'", ('\t' * 600,))
+                code, _, body = smoke.request(port, 'GET', logs + '2', cookie=cookie)
+                assert code == 500 and not json.loads(body)['result']
+                code, _, body = smoke.request(port, 'GET', logs + '1', cookie=cookie)
+                assert code == 200 and json.loads(body)['data'][0]['body'] == '\t' * 600
                 # The raw pair fits, but each 800-byte binary field needs 1068 bytes in Base64.
                 with db:
                     db.execute("UPDATE logs SET body=? WHERE uri='/large-log'", (b'\xff' * 800,))
@@ -104,8 +117,7 @@ def check_recovery(site, port):
                     check_worker(site, port, cookie, lock)
         finally:
             source.write_bytes(original)
-            route.write_bytes(handler)
-            table.write_bytes(paging)
+            http.write_bytes(handler)
         print('PASS scheduler refuses to run a partial task snapshot')
 
 

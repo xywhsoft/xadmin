@@ -52,6 +52,32 @@ static int XAdmin_StreamFinish(XS_RequestObject req, bool success);
 #define xsReqMethod(req) ((req)->method)
 #define xsReqMethodID(req) ((req)->raw->head->MethodCode)
 
+/* Reject rows early only when no direct write can fit them. The connection may
+ * drain while the query runs, so do not charge pending bytes here. */
+static xjsonwriteconfig Http_JsonConfig(XS_ResponseObject resp)
+{
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	if (!resp->deferred && xsReqMethodID(resp) == XHTTP_METHOD_HEAD) return config;
+	size_t limit = resp->deferred ? 0 : Http_DirectCapacity(resp->raw);
+	if (limit < HTTP_BUFFERED_BODY_MAX) limit = HTTP_BUFFERED_BODY_MAX;
+	if (config.MaxOutputBytes > limit) config.MaxOutputBytes = limit;
+	return config;
+}
+
+/* Escaping and framing can still put the result over the limit. Let each API
+ * return its usual JSON error before the transport starts a plain text reply. */
+static char* Http_JsonBody(XS_ResponseObject resp, const xvalue* data, size_t* size)
+{
+	if (!data) return NULL;
+	xjsonwriteconfig config = Http_JsonConfig(resp);
+	xjsonwriter* writer = xrtJsonWriterCreate(&config);
+	char* json = writer && xrtJsonWriterValue(writer, data) && xrtJsonWriterFinish(writer) ?
+		xrtJsonWriterTake(writer, size) : NULL;
+	xrtJsonWriterFree(writer);
+	return json;
+}
+
 /* SDK callers keep bounded copies. Host callers can take ownership of a
  * longer value without scanning or decoding the parameter a second time. */
 static int XA_ReadParam(xstrview text, char delimiter, const char* name, char* out, size_t capacity, bool decode, char** full)

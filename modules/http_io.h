@@ -17,12 +17,20 @@ typedef struct HttpDelivery {
 	unsigned char wire[];
 } HttpDelivery;
 
+#define HTTP_BUFFERED_BODY_MAX (32u * 1024u * 1024u)
+
+/* Reserve space for headers and TLS records before committing a direct write. */
+static size_t Http_DirectCapacity(XS_HttpReq* raw)
+{
+	size_t limit = raw->tls ? XTLS_SEND_LIMIT_DEFAULT : xrtNetStreamWriteLimit(raw->tcp);
+	return limit > 8192 ? limit - 8192 : 0;
+}
+
 static bool Http_NeedsDrain(XS_HttpReq* raw, size_t size)
 {
 	size_t pending = raw->tls ? xrtTlsStreamPending(raw->tls) : xrtNetStreamPending(raw->tcp);
-	size_t limit = raw->tls ? XTLS_SEND_LIMIT_DEFAULT : xrtNetStreamWriteLimit(raw->tcp);
-	/* 留出响应头及 TLS 记录开销，避免只发出 200 响应头就耗尽发送额度。 */
-	return size >= limit || pending >= limit - size || limit - size - pending < 8192;
+	size_t capacity = Http_DirectCapacity(raw);
+	return size > capacity || pending > capacity - size;
 }
 
 static bool ReplyText(XS_HttpReq* req, uint16 status, const char* text);
@@ -89,7 +97,7 @@ static bool ReplyRawHeaders(
 	}
 	if (drain) {
 		/* 内存副本沿用异步二进制响应的上限，文件按块发送。 */
-		if (!file && sendSize > 32u * 1024u * 1024u)
+		if (!file && sendSize > HTTP_BUFFERED_BODY_MAX)
 			return ReplyText(pReq, 500, "response too large to buffer");
 		size_t length = iHeadSize + (file ? 0 : sendSize);
 		HttpDelivery* job = xrtMalloc(sizeof(*job) + length);

@@ -72,8 +72,7 @@ static bool Sched_ReadSearch(XS_RequestObject req, char* text, size_t capacity)
 static void Sched_SendExport(XS_ResponseObject resp, sqlite3_stmt* stmt, const char* headers,
 	xvalue* (*readRow)(sqlite3_stmt*, size_t*))
 {
-	xjsonwriteconfig config;
-	xrtJsonWriteConfigInit(&config);
+	xjsonwriteconfig config = Http_JsonConfig(resp);
 	size_t remaining = config.MaxOutputBytes;
 	xptrarray rows = {0};
 	bool ok = stmt && xrtPtrArrayInit(&rows);
@@ -524,8 +523,8 @@ void Request_Sched_Dashboard(XS_ServerObject objServer, XS_HostObject objHost, X
 		ok = ValueSetInt(stats, sqlite3_column_name(stmt, i), count) &&
 			(i >= (int)(sizeof(flat)/sizeof(flat[0])) || ValueSetInt(data, flat[i], count));
 	}
-	ok = ok && Sched_DashboardRuns(data, stats) && ValueSetOwn(data, "upcoming", Table_Rows(&upcoming, 6, 0)) &&
-		ValueSetOwn(data, "recentRuns", Table_Rows(&logs, 8, 0));
+	ok = ok && Sched_DashboardRuns(data, stats) && ValueSetOwn(data, "upcoming", Table_Rows(objReq, &upcoming, 6, 0)) &&
+		ValueSetOwn(data, "recentRuns", Table_Rows(objReq, &logs, 8, 0));
 	sqlite3_finalize(stmt);
 	ok = ValueSetOwn(data, "stats", stats) && ok;
 	Table_ReplyData(objResp, ok ? data : NULL, "{\"result\":false,\"message\":\"仪表盘读取失败\"}");

@@ -43,7 +43,7 @@ static void Table_ReplyData(XS_ResponseObject resp, const xvalue* data, const ch
 	xvalue* result = ValueObject();
 	size_t size = 0;
 	char* json = data && result && ValueSetBool(result, "result", true) && ValueSetRef(result, "data", data) ?
-		xrtJsonStringify(result, false, &size) : NULL;
+		Http_JsonBody(resp, result, &size) : NULL;
 	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
 	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, errorJson, 0);
 	xrtFree(json);
@@ -68,7 +68,7 @@ static void Table_Send(XS_ResponseObject resp, xvalue* data, int64 count, const 
 	if (query && query->message) ok = ok && ValueSetText(tbl, "message", query->message);
 	ok = ValueSetOwn(tbl, "data", data) && ok;
 	if (query && query->extra) ok = ok && query->extra(tbl);
-	char* json = ok ? xrtJsonStringify(tbl, false, &size) : NULL;
+	char* json = ok ? Http_JsonBody(resp, tbl, &size) : NULL;
 	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
 	else Table_Error(resp);
 	xrtFree(json);
@@ -128,18 +128,17 @@ static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, i
 	return count && page - 1 <= (count - 1) / limit ? (page - 1) * limit : -1;
 }
 
-static xvalue* Table_Rows(const TableQuery* query, int64 limit, int64 offset)
+static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 limit, int64 offset)
 {
 	xvalue* data = xrtValueArray();
 	sqlite3_stmt* stmt = Table_Prepare(query, limit, offset);
 	int rc = SQLITE_ERROR;
-	xjsonwriteconfig config;
-	if (query->readLargeRow) xrtJsonWriteConfigInit(&config);
+	size_t remaining = query->readLargeRow ? Http_JsonConfig(req).MaxOutputBytes : 0;
 	while (stmt && data && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = xrtValueObject();
 		if (!row) break;
 		if (query->readLargeRow) {
-			if (!query->readLargeRow(row, stmt, &config.MaxOutputBytes)) {
+			if (!query->readLargeRow(row, stmt, &remaining)) {
 				xrtValueRelease(row);
 				break;
 			}
@@ -160,7 +159,7 @@ static xvalue* Table_Read(XS_RequestObject req, const TableQuery* query, int64* 
 	if (total && sqlite3_step(total) == SQLITE_ROW) {
 		*outCount = sqlite3_column_int64(total, 0);
 		int64 limit, offset = Table_Offset(req, *outCount, query->defaultLimit, query->maxLimit, &limit);
-		data = offset < 0 ? xrtValueArray() : Table_Rows(query, limit, offset);
+		data = offset < 0 ? xrtValueArray() : Table_Rows(req, query, limit, offset);
 	}
 	Table_Close(query, total);
 	return data;
