@@ -48,7 +48,11 @@ def check_recovery(site, port):
         config = b'xrtJsonWriteConfigInit(&config);'
         assert handler.count(config) == 1
         try:
-            source.write_bytes(original.replace(copy, b'if (s && !strcmp(s, "echo lost")) return NULL; ' + copy))
+            # Shorten the worker lock wait only in this fixture.
+            timeout = b'sqlite3_busy_timeout(db, 5000);'
+            assert original.count(timeout) == 1
+            fixture = original.replace(timeout, b'sqlite3_busy_timeout(db, 60);')
+            source.write_bytes(fixture.replace(copy, b'if (s && !strcmp(s, "echo lost")) return NULL; ' + copy))
             route.write_bytes(handler.replace(config, config + b' config.MaxOutputBytes = 2048;'))
             with server(site, port):
                 assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
@@ -71,48 +75,60 @@ def check_recovery(site, port):
                 code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)
                 assert code == 200 and [row['taskId'] for row in json.loads(body)] == [0]
                 print('PASS oversized exports release the cursor and return no partial attachment')
+                for lock in ('writer', 'reader'):
+                    check_worker(site, port, cookie, lock)
         finally:
             source.write_bytes(original)
             route.write_bytes(handler)
         print('PASS scheduler refuses to run a partial task snapshot')
 
 
-def check_reload(site, port, cookie):
+def check_worker(site, port, cookie, mode):
     def wait_for(predicate):
         deadline = time.monotonic() + 20
         while not predicate():
             assert time.monotonic() < deadline, 'timed out waiting for scheduler or host reload'
             time.sleep(.05)
 
-    # Hold an actual worker until the replacement host serves requests.
+    # Release an actual worker during a lock conflict or after a host reload.
     hold = site / 'hold'
+    started = site / 'started'
+    started.unlink(missing_ok=True)
     code = """int TaskProc(TaskInfo* info) {
         xrtFileWriteAtomic("started", (xbytesview){(cbytes)"1",1});
         for (int i=0; i<800 && xrtFileExists("hold"); i++) xrtSleep(50);
         return 0;
     }"""
-    task = dict(name='test-reload', enabled=True, execType='c', codeText=code, timeoutSec=50,
+    task = dict(name='test-' + mode, enabled=True, execType='c', codeText=code, timeoutSec=50,
                 workDir=str(site), scheduleType='once', misfirePolicy='run_once', onceAt=time.time_ns()//1000+400000)
     with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
         def state():
             return db.execute("SELECT runningCount, status FROM sched_task t JOIN sched_run_log l "
-                              "ON t.id=l.taskId WHERE t.name='test-reload'").fetchall()
+                              "ON t.id=l.taskId WHERE t.name=?", (task['name'],)).fetchall()
 
         hold.touch()
         try:
             body = smoke.request(port, 'POST', '/admin/sched/task/save', task, cookie)[2]
             assert json.loads(body)['result'], body
-            wait_for((site / 'started').exists)
-            body = smoke.request(port, 'POST', '/admin/tool/reload/host', {}, cookie)[2]
-            assert json.loads(body)['result'], body
-            wait_for(lambda: smoke.request(port, 'GET', '/admin', cookie=cookie)[0] in (302, 404))
+            wait_for(started.exists)
+            if mode == 'reload':
+                body = smoke.request(port, 'POST', '/admin/tool/reload/host', {}, cookie)[2]
+                assert json.loads(body)['result'], body
+                wait_for(lambda: smoke.request(port, 'GET', '/admin', cookie=cookie)[0] in (302, 404))
+            else:
+                db.execute('BEGIN IMMEDIATE' if mode == 'writer' else 'BEGIN')
             assert state() == [(1, 'running')], state()
+            if mode != 'reload':
+                hold.unlink()
+                wait_for(lambda: not list((site / 'data/sched/cache').glob('task_*_runner.json')))
+                time.sleep(.35)
         finally:
+            db.rollback()
             hold.unlink(missing_ok=True)
         wait_for(lambda: state() != [(1, 'running')])
         assert state() == [(0, 'success')], db.execute(
-            "SELECT status,exitCode,message,stderrText FROM sched_run_log WHERE taskName='test-reload'").fetchall()
-        print('PASS scheduler keeps a single running task across host reload')
+            "SELECT status,exitCode,message,stderrText FROM sched_run_log WHERE taskName=?", (task['name'],)).fetchall()
+        print('PASS scheduler records a single completion across', mode)
 
 
 def main():
@@ -334,7 +350,7 @@ def main():
         s, _, b = r(PORT, 'GET', '/admin/sched/logs?page=1&limit=10', cookie=ck)
         assert json.loads(b)['count'] == 0, b
 
-        check_reload(target, PORT, ck)
+        check_worker(target, PORT, ck, 'reload')
         print('SCHED PROBE PASS')
 
 if __name__ == '__main__':

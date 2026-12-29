@@ -746,6 +746,41 @@ static bool Sched_FinishLog(SchedWorkerContext* ctx, int64 finish, const char* s
 	return ok;
 }
 
+/* 执行器只运行一次。写回遇到 BUSY 时先确认没有未决事务，再短暂让行。
+ * 仅在超时后改用 EXCLUSIVE，等待读者退出后再写，避免反复改写大段输出。 */
+static bool Sched_RecordCompletion(SchedWorkerContext* ctx, int64 finish, const char* status,
+	int exitCode, const xprocessresult* output, const char* message, bool* logged)
+{
+	sqlite3* db = ctx->db;
+	const char* begin = "BEGIN IMMEDIATE";
+	*logged = true;
+	for (;;) {
+		int rc = sqlite3_exec(db, begin, NULL, NULL, NULL);
+		if (rc == SQLITE_OK) {
+			bool logFailed = *logged && !Sched_FinishLog(ctx, finish, status, exitCode, output, message);
+			if (logFailed || !Sched_FinishTask(ctx, finish, status, exitCode, message))
+				rc = sqlite3_errcode(db) == SQLITE_BUSY ? SQLITE_BUSY : SQLITE_ERROR;
+			else {
+				rc = sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
+				if (rc == SQLITE_OK) return true;
+				if (sqlite3_get_autocommit(db)) return false;
+			}
+			if (!sqlite3_get_autocommit(db) && sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL) != SQLITE_OK)
+				return false;
+			/* 日志已清理或写入被拒绝。撤销触发器副作用后独立释放运行名额。 */
+			if (logFailed && rc != SQLITE_BUSY) { *logged = false; continue; }
+		}
+		if (rc != SQLITE_BUSY || !sqlite3_get_autocommit(db)) return false;
+		xrtMutexLock(G_SchedLock);
+		bool stop = G_SchedStop;
+		xrtMutexUnlock(G_SchedLock);
+		if (stop) return false;
+		begin = "BEGIN EXCLUSIVE";
+		sqlite3_busy_timeout(db, 50);
+		xrtSleep(50);
+	}
+}
+
 static int32 Sched_WorkerProc(ptr param)
 {
 	SchedWorkerContext* ctx = (SchedWorkerContext*)param;
@@ -772,17 +807,10 @@ static int32 Sched_WorkerProc(ptr param)
 	int64 finish = XAdmin_UnixNowUs();
 	if (output.Status.Kind == XPROCESS_EXIT_CODE) exitCode = output.Status.Code;
 	finalStatus = output.Wait == XWAIT_TIMEOUT ? "timeout" : (result ? "success" : "failed");
-	bool ok = sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
-	bool logged = ok && Sched_FinishLog(ctx, finish, finalStatus, exitCode, &output, message);
+	bool logged;
+	bool ok = Sched_RecordCompletion(ctx, finish, finalStatus, exitCode, &output, message, &logged);
 	xrtProcessResultUnit(&output);
-	if (ok && !logged) {
-		/* 日志可能已被清理或写入被拒绝。先撤销触发器副作用，再独立释放运行名额。 */
-		sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
-		ok = sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
-	}
-	if (!ok || !Sched_FinishTask(ctx, finish, finalStatus, exitCode, message) ||
-		sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
-		sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+	if (!ok) {
 		printf("[sched][error] could not record completion of task %lld\n", (long long)ctx->task.id);
 	} else if (!logged) {
 		str reason = xrtFormat("Task result: %s. Could not store full run log.", finalStatus);
