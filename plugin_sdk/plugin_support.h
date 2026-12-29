@@ -83,14 +83,28 @@ static bool XP_Random(char out[33])
 }
 static xvalue* XP_Rows(sqlite3_stmt* s)
 {
-    if(!s)return NULL;xvalue* rows=ValueArray();int rc,i;
-    while((rc=sqlite3_step(s))==SQLITE_ROW){xvalue* row=ValueObject();
-        for(i=0;i<sqlite3_column_count(s);i++){
+    if(!s)return NULL;
+    xvalue* rows=ValueArray();
+    int rc=SQLITE_ERROR;
+    while(rows && (rc=sqlite3_step(s))==SQLITE_ROW){
+        xvalue* row=ValueObject();
+        bool ok=row!=NULL;
+        int columns=sqlite3_column_count(s);
+        for(int i=0;ok && i<columns;i++){
             const char* name=sqlite3_column_name(s,i);
-            if(sqlite3_column_type(s,i)==SQLITE_INTEGER)ValueSetInt(row,name,sqlite3_column_int64(s,i));
-            else if(sqlite3_column_type(s,i)==SQLITE_NULL)ValueSetOwn(row,name,xrtValueNull());
-            else ValueSetText(row,name,(const char*)sqlite3_column_text(s,i));
-        }ValueArrayOwn(rows,row);
-    }sqlite3_finalize(s);if(rc!=SQLITE_DONE){xrtValueRelease(rows);return NULL;}return rows;
+            if(!name){ok=false;break;}
+            int type=sqlite3_column_type(s,i);
+            if(type==SQLITE_INTEGER)ok=ValueSetInt(row,name,sqlite3_column_int64(s,i));
+            else if(type==SQLITE_NULL)ok=ValueSetOwn(row,name,xrtValueNull());
+            else{
+                const char* text=(const char*)sqlite3_column_text(s,i);
+                ok=text && ValueSetText(row,name,text);
+            }
+        }
+        if(!ok){xrtValueRelease(row);break;}
+        if(!ValueArrayOwn(rows,row))break;
+    }
+    if(sqlite3_finalize(s)!=SQLITE_OK || rc!=SQLITE_DONE){xrtValueRelease(rows);return NULL;}
+    return rows;
 }
 #endif
