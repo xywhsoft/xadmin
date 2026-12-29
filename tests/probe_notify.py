@@ -585,6 +585,17 @@ def main(tls=False):
         row, = json.loads(raw)['data']
         assert status == 200 and row['subject'] == '排\0队' and row['errorMessage'] == '错\0误'
         assert row['toEmail'] == row['status'] == '' and row['sendTime'] == '-'
+        # A later oversized row must discard the entire page, including after JSON escaping.
+        sql("INSERT INTO mail_task(memberId,sendTime) VALUES(9102,-1)")
+        for text in ('x' * 65536, '\t' * 33000):
+            sql('UPDATE mail_task SET subject=? WHERE memberId=9101', (text,))
+            status, _, raw = r(port, 'GET', '/admin/member/mail?limit=2', cookie=ck)
+            assert status == 500 and 'data' not in json.loads(raw)
+        sql('UPDATE mail_task SET subject=NULL,sendTime=createTime,retryCount=? WHERE memberId=9101', (2**34,))
+        status, _, raw = r(port, 'GET', '/admin/member/mail?limit=2', cookie=ck)
+        latest, sent = json.loads(raw)['data']
+        assert status == 200 and latest['sendTime'] == '-' and sent['subject'] == ''
+        assert sent['sendTime'] == sent['createTime'] == row['createTime'] and sent['retryCount'] == 2**34
 
         def update(name, payload, expected=(200, 0)):
             status, _, raw = r(port, 'POST', '/api/v1/notify/' + name, payload, extra_headers=bearer)

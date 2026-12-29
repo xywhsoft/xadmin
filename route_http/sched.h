@@ -82,8 +82,8 @@ static const TableColumn Sched_TaskColumns[] = {
 	{"nextRunAt", TABLE_INT}, {"lastRunAt", TABLE_INT}, {"lastFinishAt", TABLE_INT},
 	{"runningCount", TABLE_INT32}, {"pendingRun", TABLE_BOOL}, {"retryCount", TABLE_INT32}, {"retryState", TABLE_INT32},
 	{"lastStatus"}, {"lastMessage"}, {"lastExitCode", TABLE_INT32},
-	{"nextRunText", TABLE_TIME_OR_EMPTY}, {"lastRunText", TABLE_TIME_OR_EMPTY}, {"lastFinishText", TABLE_TIME_OR_EMPTY},
-	{"onceAtText", TABLE_TIME_IF_SET}, {"startAtText", TABLE_TIME_IF_SET},
+	{"nextRunText", TABLE_OPTIONAL_TIME, ""}, {"lastRunText", TABLE_OPTIONAL_TIME, ""}, {"lastFinishText", TABLE_OPTIONAL_TIME, ""},
+	{"onceAtText", TABLE_OPTIONAL_TIME}, {"startAtText", TABLE_OPTIONAL_TIME},
 	{"intervalValue", TABLE_INT}, {"intervalUnit"}, {"cronExpr"}, {"isRunning", TABLE_BOOL},
 	{"parallelLimit", TABLE_INT32}, {"workDir"}
 };
@@ -331,7 +331,7 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 static const TableColumn Sched_RunColumns[] = {
 	{"id", TABLE_INT}, {"taskId", TABLE_INT}, {"taskName", TABLE_LOG}, {"triggerSource", TABLE_LOG},
-	{"startTimeText", TABLE_TIME_OR_EMPTY}, {"finishTimeText", TABLE_TIME_OR_EMPTY}, {"durationMs", TABLE_INT},
+	{"startTimeText", TABLE_OPTIONAL_TIME, ""}, {"finishTimeText", TABLE_OPTIONAL_TIME, ""}, {"durationMs", TABLE_INT},
 	{"status", TABLE_LOG}, {"exitCode", TABLE_INT32}, {"message", TABLE_LOG}
 };
 

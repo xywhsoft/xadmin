@@ -1,7 +1,8 @@
 typedef struct {
 	const char* key;
 	enum { TABLE_TEXT, TABLE_INT, TABLE_INT32, TABLE_LOG, TABLE_BOOL,
-		TABLE_TIME, TABLE_TIME_OR_EMPTY, TABLE_TIME_IF_SET } type;
+		TABLE_TIME, TABLE_OPTIONAL_TIME } type;
+	const char* missing; /* 可选时间非正时的显示文本，NULL 表示省略该字段。 */
 } TableColumn;
 
 #define TABLE_COLUMN_COUNT(columns) ((int)(sizeof(columns) / sizeof((columns)[0])))
@@ -71,7 +72,7 @@ static int64 Table_Number(sqlite3_stmt* stmt, int i, const TableColumn* col)
 
 static bool Table_IsTime(const TableColumn* col)
 {
-	return col->type == TABLE_TIME || col->type == TABLE_TIME_OR_EMPTY || col->type == TABLE_TIME_IF_SET;
+	return col->type == TABLE_TIME || col->type == TABLE_OPTIONAL_TIME;
 }
 
 static xvalue* Table_ReadColumns(sqlite3_stmt* stmt, const TableColumn* columns, int count, size_t* remaining)
@@ -87,8 +88,10 @@ static xvalue* Table_ReadColumns(sqlite3_stmt* stmt, const TableColumn* columns,
 			ValueSetOwn(row, col->key, xrtValueString(value));
 		else if (Table_IsTime(col)) {
 			int64 us = sqlite3_column_int64(stmt, i);
-			if (col->type == TABLE_TIME_IF_SET && us <= 0) continue;
-			ok = col->type == TABLE_TIME_OR_EMPTY && us <= 0 ? ValueSetText(row, col->key, "") : DB_SetTimeText(row, col->key, us);
+			if (col->type == TABLE_OPTIONAL_TIME && us <= 0) {
+				if (!col->missing) continue;
+				ok = ValueSetText(row, col->key, col->missing);
+			} else ok = DB_SetTimeText(row, col->key, us);
 		} else if (col->type == TABLE_BOOL) ok = ValueSetBool(row, col->key, sqlite3_column_int(stmt, i) != 0);
 		else ok = ValueSetInt(row, col->key, Table_Number(stmt, i, col));
 		if (ok) continue;
@@ -153,7 +156,8 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 	const char* data = (const char*)(row + count);
 	for (int i = 0; i < count; ++i) {
 		const char* key = columns[i].key;
-		if (columns[i].type == TABLE_TIME_IF_SET && row[i].number <= 0) continue;
+		bool missing = columns[i].type == TABLE_OPTIONAL_TIME && row[i].number <= 0;
+		if (missing && !columns[i].missing) continue;
 		if (columns[i].type == TABLE_LOG && row[i].text.base64) {
 			char* field = xrtFormat("%sEncoding", key);
 			bool ok = field && xrtJsonWriterName(writer, xrtStrView(field)) && xrtJsonWriterString(writer, xrtStrView("base64"));
@@ -164,10 +168,11 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 		if (columns[i].type == TABLE_TEXT || columns[i].type == TABLE_LOG) {
 			if (!xrtJsonWriterString(writer, xrtStrViewN(data, row[i].text.size))) return false;
 			data += row[i].text.size;
+		} else if (missing) {
+			if (!xrtJsonWriterString(writer, xrtStrView(columns[i].missing))) return false;
 		} else if (Table_IsTime(&columns[i])) {
 			char text[40];
-			size_t n = columns[i].type == TABLE_TIME_OR_EMPTY && row[i].number <= 0 ?
-				0 : DB_FormatTime(text, sizeof(text), row[i].number);
+			size_t n = DB_FormatTime(text, sizeof(text), row[i].number);
 			if (n >= sizeof(text) || !xrtJsonWriterString(writer, xrtStrViewN(text, n))) return false;
 		} else if (columns[i].type == TABLE_BOOL) {
 			if (!xrtJsonWriterBool(writer, row[i].number != 0)) return false;
@@ -184,7 +189,7 @@ static bool Table_Snapshot(sqlite3_stmt* stmt, const TableFormat* format, size_t
 	if (!stmt || count > TABLE_SNAPSHOT_COLUMNS || sqlite3_column_count(stmt) != count || !xrtPtrArrayInit(rows)) return false;
 	size_t remaining = limit, rowMin = 1;
 	for (int i = 0; i < count; ++i) {
-		if (columns[i].type == TABLE_TIME_IF_SET) continue;
+		if (columns[i].type == TABLE_OPTIONAL_TIME && !columns[i].missing) continue;
 		rowMin += strlen(columns[i].key) + (columns[i].type == TABLE_TEXT || columns[i].type == TABLE_LOG ? 6 : 5);
 	}
 	int rc;
@@ -314,13 +319,15 @@ static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 o
 	return NULL;
 }
 
+enum { TABLE_DEFAULT_MAX_LIMIT = 100 };
+
 /* 先判断页码范围再乘，超出范围返回 -1，避免偏移溢出。 */
 static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, int64 maxLimit, int64* pageSize)
 {
 	int64 page = XA_QueryInteger(req, "page"), limit = XA_QueryInteger(req, "limit");
 	if (page < 1) page = 1;
 	if (limit < 1) limit = defaultLimit > 0 ? defaultLimit : 20;
-	if (maxLimit <= 0) maxLimit = 100;
+	if (maxLimit <= 0) maxLimit = TABLE_DEFAULT_MAX_LIMIT;
 	if (limit > maxLimit) limit = maxLimit;
 	*pageSize = limit;
 	return count && page - 1 <= (count - 1) / limit ? (page - 1) * limit : -1;
@@ -389,10 +396,10 @@ static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const Table
 	bool ok = Table_Read(req, query, &page);
 	if (query->format.fields) {
 		/* 所有游标均已关闭。带 extra 的页面还要读共享状态，小页也不值得二次排队。
-		 * 仅在请求锁内记账。为 JSON 转义和临时空间留余量，超出并行预算时串行处理。 */
+		 * 大批量本地时间转换并发争用明显，仅并行处理常规页。锁内记账，给 JSON 转义留余量。 */
 		static size_t inFlight;
-		bool parallel = ok && !query->format.extra && page.bytes >= 4096 &&
-			page.bytes <= HTTP_BUFFERED_BODY_MAX / 8 - inFlight;
+		bool parallel = ok && !query->format.extra && page.rows.Count <= TABLE_DEFAULT_MAX_LIMIT &&
+			page.bytes >= 4096 && page.bytes <= HTTP_BUFFERED_BODY_MAX / 8 - inFlight;
 		if (parallel) {
 			inFlight += page.bytes;
 			xrtMutexUnlock(G_RequestLock);

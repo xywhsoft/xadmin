@@ -3,20 +3,11 @@
 
 #if XADMIN_WITH_SMTP
 
-static bool Mail_FillTask(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
-{
-	int64 sent = sqlite3_column_int64(stmt, 8);
-	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		ValueSetInt(row, "memberId", sqlite3_column_int64(stmt, 1)) &&
-		DB_SetColumnText(row, "toEmail", stmt, 2, remaining) &&
-		DB_SetColumnText(row, "subject", stmt, 3, remaining) &&
-		DB_SetColumnText(row, "status", stmt, 4, remaining) &&
-		ValueSetInt(row, "retryCount", sqlite3_column_int64(stmt, 5)) &&
-		ValueSetInt(row, "maxRetryCount", sqlite3_column_int64(stmt, 6)) &&
-		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7)) &&
-		(sent > 0 ? DB_SetTimeText(row, "sendTime", sent) : ValueSetText(row, "sendTime", "-")) &&
-		DB_SetColumnText(row, "errorMessage", stmt, 9, remaining);
-}
+static const TableColumn Mail_TaskColumns[] = {
+	{"id", TABLE_INT}, {"memberId", TABLE_INT}, {"toEmail"}, {"subject"}, {"status"},
+	{"retryCount", TABLE_INT}, {"maxRetryCount", TABLE_INT}, {"createTime", TABLE_TIME},
+	{"sendTime", TABLE_OPTIONAL_TIME, "-"}, {"errorMessage"}
+};
 
 // 邮件任务管理接口（GET 列表 / POST 创建发送任务）
 void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -26,11 +17,10 @@ void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
 		int64 taskId = XA_QueryInteger(objReq, "taskId");
 		TableQuery query = {
-			"id,memberId,ifnull(toEmail,''),ifnull(subject,''),ifnull(status,''),retryCount,maxRetryCount,"
-			"createTime,sendTime,ifnull(errorMessage,'')",
-			taskId > 0 ? "mail_task WHERE id=?1" : "mail_task", "id DESC", .id=taskId, .readLargeRow=Mail_FillTask
+			"id,memberId,toEmail,subject,status,retryCount,maxRetryCount,createTime,sendTime,errorMessage",
+			taskId > 0 ? "mail_task WHERE id=?1" : "mail_task", "id DESC", .id=taskId,
+			.format={TABLE_FIELDS(Mail_TaskColumns)}, .maxLimit=INT32_MAX
 		};
-		query.maxLimit = INT32_MAX;
 		if (taskId > 0) Table_Page(objReq, objResp, &query);
 		else Table_SearchPage(objReq, objResp, &query, "mail_task WHERE toEmail LIKE '%'||?1||'%' "
 			"OR subject LIKE '%'||?1||'%' OR errorMessage LIKE '%'||?1||'%'");
