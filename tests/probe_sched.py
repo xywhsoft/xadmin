@@ -92,8 +92,8 @@ def check_recovery(site, port):
                     db.execute("UPDATE logs SET body=? WHERE uri='/large-log'", (b'\xff' * 800,))
                     db.execute("UPDATE sched_run_log SET stdoutText=?,stderrText='' WHERE taskId=?",
                                (b'\xff' * 800, task))
-                    db.execute("UPDATE sched_run_log SET message=? WHERE taskId=0", (b'\xff' * 800,))
-                for url in (logs + '2', export):
+                    db.execute("UPDATE sched_run_log SET message=?", (b'\xff' * 800,))
+                for url in (logs + '2', export, '/admin/sched/logs', '/admin/sched/dashboard'):
                     code, headers, body = smoke.request(port, 'GET', url, cookie=cookie)
                     assert code == 500 and 'Content-Disposition' not in headers and not json.loads(body)['result']
                 code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)

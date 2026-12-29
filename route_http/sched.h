@@ -132,10 +132,9 @@ static void Sched_ExportCommon(XS_RequestObject req, XS_ResponseObject resp, boo
 		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", Sched_ConfigRow);
 }
 
-static void Sched_SetTimeText(xvalue* row, const char* key, int64 us)
+static bool Sched_SetTimeText(xvalue* row, const char* key, int64 us)
 {
-	if (us > 0) ValueSetOwnedText(row, key, TimeText(us, TIME_TEXT_DATETIME));
-	else ValueSetText(row, key, "");
+	return us > 0 ? ValueSetOwnedText(row, key, TimeText(us, TIME_TEXT_DATETIME)) : ValueSetText(row, key, "");
 }
 
 static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
@@ -412,20 +411,28 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	Sched_Reply(objResp, ret);
 }
 
-static const char Sched_LogColumns[] = "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,message";
+#define SCHED_LOG_COLUMNS "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,message"
 
-static void Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt)
+static bool Sched_ReadLogRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining, bool exporting)
 {
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1));
-	ValueSetText(row, "taskName", Sched_SQLiteTextOrEmpty(stmt, 2));
-	ValueSetText(row, "triggerSource", Sched_SQLiteTextOrEmpty(stmt, 3));
-	Sched_SetTimeText(row, "startTimeText", sqlite3_column_int64(stmt, 4));
-	Sched_SetTimeText(row, "finishTimeText", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6));
-	ValueSetText(row, "status", Sched_SQLiteTextOrEmpty(stmt, 7));
-	ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8));
-	ValueSetText(row, "message", Sched_SQLiteTextOrEmpty(stmt, 9));
+	int64 start = sqlite3_column_int64(stmt, 4), finish = sqlite3_column_int64(stmt, 5);
+	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
+		ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1)) &&
+		Table_LogText(row, "taskName", stmt, 2, remaining) &&
+		Table_LogText(row, "triggerSource", stmt, 3, remaining) &&
+		(exporting ? ValueSetInt(row, "startTime", start) && ValueSetInt(row, "finishTime", finish) :
+			Sched_SetTimeText(row, "startTimeText", start) && Sched_SetTimeText(row, "finishTimeText", finish)) &&
+		ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6)) &&
+		Table_LogText(row, "status", stmt, 7, remaining) &&
+		ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8)) &&
+		(!exporting || (Table_LogText(row, "stdout", stmt, 10, remaining) &&
+			Table_LogText(row, "stderr", stmt, 11, remaining))) &&
+		Table_LogText(row, "message", stmt, 9, remaining);
+}
+
+static bool Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
+{
+	return Sched_ReadLogRow(row, stmt, remaining, false);
 }
 
 static void Sched_FillUpcoming(xvalue* row, sqlite3_stmt* stmt)
@@ -463,8 +470,8 @@ static bool Sched_DashboardRuns(xvalue* data, xvalue* stats)
 		const char* status = (const char*)sqlite3_column_text(stmt, 0);
 		if (!status && sqlite3_column_type(stmt, 0) != SQLITE_NULL) break;
 		if (!status) status = "";
-		/* 键包含终止符，迭代时可直接作为 JSON 字段名。 */
-		RunCounts* count = xrtMapGetOrAdd(counts, KeyViewN(status, strlen(status) + 1), NULL);
+		/* 空状态也需要非空的映射键，输出时仅去掉末尾的终止符。 */
+		RunCounts* count = xrtMapGetOrAdd(counts, KeyViewN(status, (size_t)sqlite3_column_bytes(stmt, 0) + 1), NULL);
 		if (!count) break;
 		int64 at = sqlite3_column_int64(stmt, 1);
 		count->recent += at > since;
@@ -477,10 +484,11 @@ static bool Sched_DashboardRuns(xvalue* data, xvalue* stats)
 		xbytesview key;
 		RunCounts* count;
 		while (ok && (count = xrtMapIterNext(&it, &key))) {
-			const char* status = (const char*)key.Data;
+			xstrview status = xrtStrViewN((const char*)key.Data, key.Size - 1);
 			recent += count->recent;
 			runs += count->today;
-			ok = (!count->recent || ValueSetInt(last, status, count->recent)) && ValueSetInt(today, status, count->today);
+			ok = (!count->recent || xrtValueObjectSetNew(last, status, xrtValueInt(count->recent))) &&
+				xrtValueObjectSetNew(today, status, xrtValueInt(count->today));
 		}
 		xrtMapIterEnd(&it);
 	}
@@ -501,7 +509,7 @@ void Request_Sched_Dashboard(XS_ServerObject objServer, XS_HostObject objHost, X
 	static const char* const flat[] = {"total", "enabled", "disabled", "running", "pending"};
 	TableQuery upcoming = {"id,name,scheduleType,execType,runningCount,nextRunAt",
 		"sched_task WHERE enabled=1 AND isDelete=0 AND nextRunAt>0", "nextRunAt,id", Sched_FillUpcoming};
-	TableQuery logs = {Sched_LogColumns, "sched_run_log", "id DESC", Sched_FillLogRow};
+	TableQuery logs = {SCHED_LOG_COLUMNS, "sched_run_log", "id DESC", .readLargeRow=Sched_FillLogRow};
 	xvalue* data = ValueObject(), *stats = ValueObject();
 	sqlite3_stmt* stmt = NULL;
 	/* Keep the task cursor open so both lists and the counts share its snapshot. */
@@ -520,11 +528,8 @@ void Request_Sched_Dashboard(XS_ServerObject objServer, XS_HostObject objHost, X
 		ValueSetOwn(data, "recentRuns", Table_Rows(&logs, 8, 0));
 	sqlite3_finalize(stmt);
 	ok = ValueSetOwn(data, "stats", stats) && ok;
-	if (!ok) { xrtValueRelease(data); Table_Error(objResp); return; }
-	xvalue* ret = ValueObject();
-	ValueSetBool(ret, "result", true);
-	ValueSetOwn(ret, "data", data);
-	Sched_Reply(objResp, ret);
+	Table_ReplyData(objResp, ok ? data : NULL, "{\"result\":false,\"message\":\"仪表盘读取失败\"}");
+	xrtValueRelease(data);
 }
 
 typedef struct {
@@ -610,8 +615,8 @@ void Request_Sched_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		Sched_ReplyMessage(objResp, false, xrtStrDup("日志筛选条件无效"));
 		return;
 	}
-	f.query.columns = Sched_LogColumns;
-	f.query.fill = Sched_FillLogRow;
+	f.query.columns = SCHED_LOG_COLUMNS;
+	f.query.readLargeRow = Sched_FillLogRow;
 	Table_Page(objReq, objResp, &f.query);
 }
 
@@ -652,18 +657,7 @@ void Request_Sched_Logs_Clear(XS_ServerObject objServer, XS_HostObject objHost, 
 static xvalue* Sched_ExportLogRow(sqlite3_stmt* stmt, size_t* remaining)
 {
 	xvalue* row = ValueObject();
-	if (row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1)) &&
-		Table_LogText(row, "taskName", stmt, 2, remaining) &&
-		Table_LogText(row, "triggerSource", stmt, 3, remaining) &&
-		ValueSetInt(row, "startTime", sqlite3_column_int64(stmt, 4)) &&
-		ValueSetInt(row, "finishTime", sqlite3_column_int64(stmt, 5)) &&
-		ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6)) &&
-		Table_LogText(row, "status", stmt, 7, remaining) &&
-		ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8)) &&
-		Table_LogText(row, "stdout", stmt, 9, remaining) &&
-		Table_LogText(row, "stderr", stmt, 10, remaining) &&
-		Table_LogText(row, "message", stmt, 11, remaining)) return row;
+	if (row && Sched_ReadLogRow(row, stmt, remaining, true)) return row;
 	xrtValueRelease(row);
 	return NULL;
 }
@@ -677,10 +671,12 @@ void Request_Sched_Logs_Export(XS_ServerObject objServer, XS_HostObject objHost,
 		Sched_ReplyMessage(objResp, false, xrtStrDup("日志筛选条件无效"));
 		return;
 	}
-	f.query.columns = "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,stdoutText,stderrText,message";
+	f.query.columns = SCHED_LOG_COLUMNS ",stdoutText,stderrText";
 	Sched_SendExport(objResp, Table_Prepare(&f.query, 5000, 0), "Content-Type: application/json; charset=utf-8\r\n"
 		"Content-Disposition: attachment; filename=\"sched_logs.json\"\r\n", Sched_ExportLogRow);
 }
+
+#undef SCHED_LOG_COLUMNS
 
 // 任务导出（全量 JSON 附件）
 void Request_Sched_Export(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

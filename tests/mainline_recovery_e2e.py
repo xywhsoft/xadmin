@@ -470,11 +470,19 @@ def main():
         assert code == 200 and entry['stdout'] == out and entry['stderr'] == err
         assert entry['exitCode'] == -1 and entry['taskName'] == entry['message'] == ''
         assert 'stdoutEncoding' not in entry and 'stderrEncoding' not in entry
-        sql("UPDATE sched_run_log SET stderrText=CAST(x'E7AC' AS TEXT) WHERE taskId=?", (once,))
+        sql("UPDATE sched_run_log SET stderrText=CAST(x'E7AC' AS TEXT),taskName=?,message=?,status=?,startTime=? "
+            "WHERE taskId=?", (out, b'\xff\0A', 'success\0other', time.time_ns() // 1000 - 1000000, once))
         code, _, raw = request(port, 'GET', logs + '/export', cookie=cookie)
         entry, = json.loads(raw)
         assert code == 200 and entry['stdout'] == out and 'stdoutEncoding' not in entry
         assert (entry['stderrEncoding'], entry['stderr']) == ('base64', '56w=')
+        dashboard = admin('GET', '/admin/sched/dashboard')['data']
+        assert dashboard['lastDayStatus'] == {'success\0other': 1} and dashboard['health']['success24h'] == 0
+        page, = admin('GET', logs)['data']
+        assert dashboard['recentRuns'] == [page] and 'stdout' not in page and 'stderr' not in page
+        for row in (page, entry):
+            assert row['taskName'] == out and row['status'] == 'success\0other'
+            assert (row['messageEncoding'], row['message']) == ('base64', '/wBB')
         admin('POST', logs + '/clear', {})
 
         now = int(time.time())
