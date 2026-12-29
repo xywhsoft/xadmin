@@ -51,7 +51,10 @@ static bool ContentDB_Init(void)
 		");"
 		"CREATE INDEX IF NOT EXISTS idx_content_model_update_time ON content_model(update_time DESC);"
 		"CREATE INDEX IF NOT EXISTS idx_content_model_status ON content_model(status);"
-		"CREATE INDEX IF NOT EXISTS idx_content_model_generated_plugin ON content_model(generated_plugin_xid);"
+		/* 对齐 Content_TargetAvailable 的回退和大小写规则，保留历史重复目标。 */
+		"CREATE INDEX IF NOT EXISTS idx_content_model_target ON content_model("
+		"COALESCE(NULLIF(generated_plugin_xid,''),xid) COLLATE NOCASE) WHERE status<>'deleted';"
+		"DROP INDEX IF EXISTS idx_content_model_generated_plugin;"
 		"CREATE TABLE IF NOT EXISTS content_model_revision ("
 		"id INTEGER PRIMARY KEY AUTOINCREMENT,"
 		"model_id INTEGER NOT NULL,"

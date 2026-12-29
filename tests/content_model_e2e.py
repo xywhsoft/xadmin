@@ -81,6 +81,9 @@ def main():
         assert sql("SELECT id FROM menu WHERE title='内容管理' AND isDelete=0") == old[:1]
         assert not sql("SELECT id FROM menu WHERE title='Content Model' AND isDelete=0")
         assert sql(f"SELECT count(*) FROM menu WHERE parent={old[0][0]} AND href LIKE '/admin/view/content%'") == [(4,)]
+    # Simulate a previous installation with the raw target column index.
+    sql("DROP INDEX idx_content_model_target")
+    sql("CREATE INDEX idx_content_model_generated_plugin ON content_model(generated_plugin_xid)")
     # A restored group can have a higher ID than its model link. Keep both IDs and skip unchanged writes.
     group = sql("SELECT max(id)+1 FROM menu")[0][0]
     sql(f"UPDATE menu SET id={group} WHERE id={old[0][0]}")
@@ -90,6 +93,10 @@ def main():
         f"OR OLD.id={group} OR OLD.parent={group} BEGIN SELECT RAISE(ABORT,'unexpected menu update'); END")
     with server(site, port):
         assert sql(mail) == [(2**32, 'custom', 0)]
+        assert not sql("SELECT 1 FROM sqlite_master WHERE name='idx_content_model_generated_plugin'")
+        plan = sql("EXPLAIN QUERY PLAN SELECT 1 FROM content_model WHERE status<>'deleted' AND xid<>'qa.other' "
+                   "AND COALESCE(NULLIF(generated_plugin_xid,''),xid)='QA.MODEL' COLLATE NOCASE LIMIT 1")
+        assert any('SEARCH' in row[3] and 'idx_content_model_target' in row[3] for row in plan), plan
         assert sql(f"SELECT count(*) FROM menu WHERE parent={group} AND href LIKE '/admin/view/content%'") == [(4,)]
         sql("DROP TRIGGER unchanged")
         _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
