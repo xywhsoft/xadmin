@@ -28,7 +28,7 @@ static char* ContentCatalog_Path(const char* digest)
 
 static bool ContentCatalog_Register(xvalue* body)
 {
-	const char* key = ValueText(body, "packId");
+	const char* key = XA_Text(body, "packId", INT_MAX);
 	const char* hash = ValueText(body, "sha256");
 	const char* previous = ValueText(body, "expectedSha256");
 	if (!key || !hash || !previous) return false;
@@ -44,9 +44,9 @@ static bool ContentCatalog_Register(xvalue* body)
 		}
 	}
 	char* path = version ? ContentCatalog_Path(hash) : NULL;
-	char* raw = path ? ContentPack_ReadTextOrDefault(path, "pack.json", "{}") : NULL;
-	xvalue* manifest = raw ? JsonParseN(raw, 0) : NULL;
-	xrtFree(raw);
+	char* file = path ? xrtPathJoin(path, "pack.json") : NULL;
+	xvalue* manifest = file ? JsonParseFile(file) : NULL;
+	xrtFree(file);
 	bool ok = path && manifest && !strcmp(key, ContentPack_TextOr(ValueText(manifest, "packId"), "")) &&
 		!strcmp(version, ContentPack_TextOr(ValueText(manifest, "version"), "")) &&
 		ValueInt(ValueGet(manifest, "native"), "version") == 1 &&

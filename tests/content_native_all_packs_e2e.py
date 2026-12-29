@@ -24,9 +24,10 @@ def main():
     legacy_root.mkdir()
     custom = legacy_root / 'qa.legacy_local'
     custom.mkdir()
+    (custom / 'hooks.json').write_bytes(b'')
     (custom / 'pack.json').write_text(json.dumps({
         'formatVersion': 1, 'packId': custom.name, 'name': custom.name,
-        'title': 'Local capability', 'version': '1.0.0',
+        'title': 'Local\0capability', 'version': '1.0.0', 'description': '本地\0说明', 'author': 'A\0B',
     }), encoding='utf-8')
     duplicate = legacy_root / 'old-category-copy'
     duplicate.mkdir()
@@ -71,10 +72,25 @@ def main():
         for key in manifests:
             assert Path(packages[key]['path']).resolve() == pack_root / key
         assert Path(packages[custom.name]['path']).resolve() == custom
+        detail = call('/admin/content/pack?packId=' + custom.name)['data']
+        for key in ('title', 'description', 'author'):
+            assert packages[custom.name][key] == detail[key] == json.loads(detail['manifestJson'])[key]
+        assert detail['effectsJson'] == detail['hooksJson'] == '{}'
         assert packages['content.category']['title'] == manifests['content.category']['title']
         with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
             original_id, = db.execute("SELECT id FROM content_pack WHERE pack_id='content.category'").fetchone()
         call('/admin/content/pack/options', {'packId': 'content.category', 'options': {'maxDepth': 8}})
+
+    # An unreadable file is different from an absent optional file. Restore the prior catalog on failure.
+    with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+        saved = db.execute('SELECT * FROM content_pack ORDER BY id').fetchall()
+        unreadable = custom / 'effects.json'
+        unreadable.mkdir()
+        try:
+            with server(site, port, ready_status=503):
+                assert db.execute('SELECT * FROM content_pack ORDER BY id').fetchall() == saved
+        finally:
+            unreadable.rmdir()
 
     # Register a package from its old location, then move it while the server is down.
     moved = pack_root / 'content.category'

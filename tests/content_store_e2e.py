@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 from unittest.mock import patch
+from write_regression import db_transaction
 
 from mainline_recovery_e2e import server, spare_port
 from smoke import USER, PASSWORD, client_hash, fixture, request
@@ -84,6 +85,15 @@ def main():
         assert row['packId'] == 'qa.note'
         entry = dict(packId=row['packId'], sha256=row['sha256'], expectedSha256='')
         api('content/catalog/install', dict(entry, sha256='0' * 64), False)
+        api('content/catalog/install', dict(entry, packId=row['packId'] + '\0other'), False)
+        with db_transaction(site / 'data/db/main.db') as db:
+            db.execute("CREATE TRIGGER skip_pack BEFORE INSERT ON content_pack BEGIN SELECT RAISE(IGNORE); END")
+        try:
+            api('content/catalog/install', entry, False)
+            assert not any(item['packId'] == 'qa.note' for item in api('content/packs'))
+        finally:
+            with db_transaction(site / 'data/db/main.db') as db:
+                db.execute('DROP TRIGGER skip_pack')
         api('content/catalog/install', entry)
         api('content/catalog/install', entry, False)
         local = {p['packId']: p for p in api('content/packs')}

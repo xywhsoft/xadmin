@@ -160,120 +160,83 @@ static const char* ContentPack_TextOr(const char* text, const char* fallback)
 	return (text && text[0]) ? text : fallback;
 }
 
-static char* ContentPack_ReadTextOrDefault(const char* dir, const char* name, const char* fallbackJson)
+static xstrview Content_ModelText(const xvalue* spec, const char* key)
 {
-	char* path = xrtPathJoin((char*)dir, (char*)name);
-	char* text = NULL;
-	size_t size = 0;
-	if (path) {
-		if (xrtPathExists(path)) text = (char*)xrtFileReadAll(path, &size);
-		xrtFree(path);
-	}
-	return text ? text : xrtStrDup(ContentPack_TextOr(fallbackJson, "{}"));
+	xstrview text = {0};
+	xrtValueGetString(ValueGet(spec, key), &text);
+	return text;
 }
 
-static char* ContentPack_ReadManifestFile(xvalue* pack, const char* dir, const char* key, const char* defaultName, const char* fallbackJson)
+/* The caller keeps all bound views alive through sqlite3_finalize. */
+static bool Content_BindView(sqlite3_stmt* stmt, int index, xstrview text)
 {
-	str name = ValueText(pack, key);
-	return ContentPack_ReadTextOrDefault(dir, ContentPack_TextOr(name, defaultName), fallbackJson);
+	return text.Size <= INT_MAX &&
+		sqlite3_bind_text(stmt, index, text.Data ? text.Data : "", (int)text.Size, SQLITE_STATIC) == SQLITE_OK;
+}
+
+static xstrview ContentPack_TextField(const xvalue* pack, const char* key, const char* fallback)
+{
+	xstrview value = Content_ModelText(pack, key);
+	return value.Size ? value : xrtStrView(fallback);
 }
 
 static bool ContentPack_UpsertManifest(xvalue* pack, const char* dir)
 {
-	sqlite3_stmt* stmt = NULL;
-	str packId, name, title, description, version, author, source, installType, status;
-	char* manifestJson = NULL; char* globalFormJson = NULL; char* instanceFormJson = NULL;
-	char* effectsJson = NULL; char* hooksJson = NULL; char* symbolsJson = NULL;
-	char* patchesJson = NULL; char* contractsJson = NULL;
-	xvalue* update; xvalue* protection; xvalue* config;
-	str updateChannel = NULL, updatePackageId = NULL;
-	int canUpdate = 0, canUninstall = 0, readonly = 0, system = 0, sort;
+	static const char* const files[][2] = {
+		{"globalForm", "global.xform.json"}, {"instanceForm", "instance.xform.json"},
+		{"effects", "effects.json"}, {"hooks", "hooks.json"}, {"symbols", "symbols.json"},
+		{"patches", "patches.json"}, {"contracts", "contracts.json"}
+	};
+	const char* id = XA_Text(pack, "packId", INT_MAX);
+	xstrview title = Content_ModelText(pack, "title");
+	if (!id || !*id || !title.Size || !*title.Data || !dir) return false;
+	const xvalue* update = ValueGet(pack, "update");
+	const xvalue* protection = ValueGet(pack, "protection");
+	const xvalue* config = ValueGet(pack, "config");
+	int sort = (int)ValueInt(pack, "sort");
 	int64 now = XAdmin_UnixNowUs();
-	bool ok = false;
-
-	if (!G_DB || !pack || xrtValueType(pack) != XVALUE_OBJECT) return false;
-	packId = ValueText(pack, "packId");
-	name = ValueText(pack, "name");
-	title = ValueText(pack, "title");
-	description = ValueText(pack, "description");
-	version = ValueText(pack, "version");
-	author = ValueText(pack, "author");
-	source = ValueText(pack, "source");
-	installType = ValueText(pack, "installType");
-	status = ValueText(pack, "status");
-	sort = (int)ValueInt(pack, "sort");
-	update = ValueGet(pack, "update");
-	protection = ValueGet(pack, "protection");
-	config = ValueGet(pack, "config");
-	if (!packId || !packId[0] || !title || !title[0]) return false;
-	if (sort <= 0) sort = 1000;
-	if (update && xrtValueType(update) == XVALUE_OBJECT) {
-		updateChannel = ValueText(update, "channel");
-		updatePackageId = ValueText(update, "packageId");
-		canUpdate = ValueBool(update, "canUpdate") ? 1 : 0;
-		canUninstall = ValueBool(update, "canUninstall") ? 1 : 0;
-	}
-	if (protection && xrtValueType(protection) == XVALUE_OBJECT) {
-		readonly = ValueBool(protection, "readonly") ? 1 : 0;
-		system = ValueBool(protection, "system") ? 1 : 0;
-	}
-	{
-		size_t size = 0;
-		manifestJson = xrtJsonStringify(pack, false, &size);
-	}
-	if (config && xrtValueType(config) == XVALUE_OBJECT) {
-		str globalForm = ValueText(config, "globalForm");
-		str instanceForm = ValueText(config, "instanceForm");
-		globalFormJson = ContentPack_ReadTextOrDefault(dir, ContentPack_TextOr(globalForm, "global.xform.json"), "{}");
-		instanceFormJson = ContentPack_ReadTextOrDefault(dir, ContentPack_TextOr(instanceForm, "instance.xform.json"), "{}");
-	} else {
-		globalFormJson = ContentPack_ReadTextOrDefault(dir, "global.xform.json", "{}");
-		instanceFormJson = ContentPack_ReadTextOrDefault(dir, "instance.xform.json", "{}");
-	}
-	effectsJson = ContentPack_ReadManifestFile(pack, dir, "effects", "effects.json", "{}");
-	hooksJson = ContentPack_ReadManifestFile(pack, dir, "hooks", "hooks.json", "{}");
-	symbolsJson = ContentPack_ReadManifestFile(pack, dir, "symbols", "symbols.json", "{}");
-	patchesJson = ContentPack_ReadManifestFile(pack, dir, "patches", "patches.json", "{}");
-	contractsJson = ContentPack_ReadManifestFile(pack, dir, "contracts", "contracts.json", "{}");
-
-	if (sqlite3_prepare_v2(G_DB,
+	size_t length = 0;
+	char* json = xrtJsonStringify(pack, false, &length);
+	char* contents[sizeof(files) / sizeof(*files)] = {0};
+	sqlite3_stmt* stmt = XA_SQL(
 		"INSERT INTO content_pack (pack_id,name,title,description,version,author,source,install_type,status,path,manifest_json,global_form_json,instance_form_json,effects_json,hooks_json,symbols_json,patches_json,contracts_json,update_channel,update_package_id,can_update,can_uninstall,readonly,system,sort,create_time,update_time) "
 		"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-		"ON CONFLICT(pack_id) DO UPDATE SET name=excluded.name,title=excluded.title,description=excluded.description,version=excluded.version,author=excluded.author,source=excluded.source,install_type=excluded.install_type,status=excluded.status,path=excluded.path,manifest_json=excluded.manifest_json,global_form_json=excluded.global_form_json,instance_form_json=excluded.instance_form_json,effects_json=excluded.effects_json,hooks_json=excluded.hooks_json,symbols_json=excluded.symbols_json,patches_json=excluded.patches_json,contracts_json=excluded.contracts_json,update_channel=excluded.update_channel,update_package_id=excluded.update_package_id,can_update=excluded.can_update,can_uninstall=excluded.can_uninstall,readonly=excluded.readonly,system=excluded.system,sort=excluded.sort,update_time=excluded.update_time",
-		-1, &stmt, NULL) == SQLITE_OK) {
-		Plugin_BindText(stmt, 1, packId);
-		Plugin_BindText(stmt, 2, ContentPack_TextOr(name, packId));
-		Plugin_BindText(stmt, 3, title);
-		Plugin_BindText(stmt, 4, ContentPack_TextOr(description, ""));
-		Plugin_BindText(stmt, 5, ContentPack_TextOr(version, ""));
-		Plugin_BindText(stmt, 6, ContentPack_TextOr(author, ""));
-		Plugin_BindText(stmt, 7, ContentPack_TextOr(source, "local"));
-		Plugin_BindText(stmt, 8, ContentPack_TextOr(installType, "local"));
-		Plugin_BindText(stmt, 9, ContentPack_TextOr(status, "active"));
-		Plugin_BindText(stmt, 10, ContentPack_TextOr(dir, ""));
-		Plugin_BindText(stmt, 11, ContentPack_TextOr(manifestJson, "{}"));
-		Plugin_BindText(stmt, 12, ContentPack_TextOr(globalFormJson, "{}"));
-		Plugin_BindText(stmt, 13, ContentPack_TextOr(instanceFormJson, "{}"));
-		Plugin_BindText(stmt, 14, ContentPack_TextOr(effectsJson, "{}"));
-		Plugin_BindText(stmt, 15, ContentPack_TextOr(hooksJson, "{}"));
-		Plugin_BindText(stmt, 16, ContentPack_TextOr(symbolsJson, "{}"));
-		Plugin_BindText(stmt, 17, ContentPack_TextOr(patchesJson, "{}"));
-		Plugin_BindText(stmt, 18, ContentPack_TextOr(contractsJson, "{}"));
-		Plugin_BindText(stmt, 19, ContentPack_TextOr(updateChannel, ""));
-		Plugin_BindText(stmt, 20, ContentPack_TextOr(updatePackageId, ""));
-		sqlite3_bind_int(stmt, 21, canUpdate);
-		sqlite3_bind_int(stmt, 22, canUninstall);
-		sqlite3_bind_int(stmt, 23, readonly);
-		sqlite3_bind_int(stmt, 24, system);
-		sqlite3_bind_int(stmt, 25, sort);
-		sqlite3_bind_int64(stmt, 26, now);
-		sqlite3_bind_int64(stmt, 27, now);
-		ok = sqlite3_step(stmt) == SQLITE_DONE;
-		sqlite3_finalize(stmt);
+		"ON CONFLICT(pack_id) DO UPDATE SET name=excluded.name,title=excluded.title,description=excluded.description,version=excluded.version,author=excluded.author,source=excluded.source,install_type=excluded.install_type,status=excluded.status,path=excluded.path,manifest_json=excluded.manifest_json,global_form_json=excluded.global_form_json,instance_form_json=excluded.instance_form_json,effects_json=excluded.effects_json,hooks_json=excluded.hooks_json,symbols_json=excluded.symbols_json,patches_json=excluded.patches_json,contracts_json=excluded.contracts_json,update_channel=excluded.update_channel,update_package_id=excluded.update_package_id,can_update=excluded.can_update,can_uninstall=excluded.can_uninstall,readonly=excluded.readonly,system=excluded.system,sort=excluded.sort,update_time=excluded.update_time");
+	bool ok = stmt && json && Content_BindView(stmt, 1, xrtStrView(id)) &&
+		Content_BindView(stmt, 2, ContentPack_TextField(pack, "name", id)) &&
+		Content_BindView(stmt, 3, title) &&
+		Content_BindView(stmt, 4, Content_ModelText(pack, "description")) &&
+		Content_BindView(stmt, 5, Content_ModelText(pack, "version")) &&
+		Content_BindView(stmt, 6, Content_ModelText(pack, "author")) &&
+		Content_BindView(stmt, 7, ContentPack_TextField(pack, "source", "local")) &&
+		Content_BindView(stmt, 8, ContentPack_TextField(pack, "installType", "local")) &&
+		Content_BindView(stmt, 9, ContentPack_TextField(pack, "status", "active")) &&
+		Content_BindView(stmt, 10, xrtStrView(dir)) &&
+		Content_BindView(stmt, 11, xrtStrViewN(json, length));
+	/* Missing or empty optional files default to {}. Never replace an unreadable file with empty settings. */
+	for (size_t i = 0; ok && i < sizeof(files) / sizeof(*files); ++i) {
+		xstrview name = ContentPack_TextField(i < 2 ? config : pack, files[i][0], files[i][1]);
+		char* path = memchr(name.Data, 0, name.Size) ? NULL : xrtPathJoin(dir, name.Data);
+		if (!path) { ok = false; break; }
+		size_t size = 0;
+		contents[i] = (char*)xrtFileReadAll(path, &size);
+		bool missing = !contents[i] && xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND;
+		xrtFree(path);
+		ok = (contents[i] || missing) && Content_BindView(stmt, 12 + (int)i,
+			(missing || !size) ? XRT_STR_LITERAL("{}") : xrtStrViewN(contents[i], size));
 	}
-	xrtFree(manifestJson); xrtFree(globalFormJson); xrtFree(instanceFormJson);
-	xrtFree(effectsJson); xrtFree(hooksJson); xrtFree(symbolsJson);
-	xrtFree(patchesJson); xrtFree(contractsJson);
+	ok = ok && Content_BindView(stmt, 19, Content_ModelText(update, "channel")) &&
+		Content_BindView(stmt, 20, Content_ModelText(update, "packageId")) &&
+		sqlite3_bind_int(stmt, 21, ValueBool(update, "canUpdate")) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 22, ValueBool(update, "canUninstall")) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 23, ValueBool(protection, "readonly")) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 24, ValueBool(protection, "system")) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 25, sort > 0 ? sort : 1000) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 26, now) == SQLITE_OK && sqlite3_bind_int64(stmt, 27, now) == SQLITE_OK &&
+		DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	xrtFree(json);
+	for (size_t i = 0; i < sizeof(files) / sizeof(*files); ++i) xrtFree(contents[i]);
 	return ok;
 }
 
@@ -292,7 +255,7 @@ static bool ContentPack_LoadDir(const char* path, xvalue* currentIds, bool legac
 	size_t bom = size >= 3 && !memcmp(json, "\xef\xbb\xbf", 3) ? 3 : 0;
 	xvalue* pack = xrtJsonParse(xrtStrViewN(json + bom, size - bom));
 	xrtFree(json);
-	const char* id = ValueText(pack, "packId");
+	const char* id = XA_Text(pack, "packId", INT_MAX);
 	bool ok = id && *id;
 	if (ok && !(legacy && ValueHas(currentIds, id)))
 		ok = ContentPack_UpsertManifest(pack, path) && (legacy || ValueSetBool(currentIds, id, true));
@@ -842,20 +805,6 @@ static str Content_SpecHashText(const char* specJson)
 static void Content_BindText(sqlite3_stmt* stmt, int index, const char* text)
 {
 	sqlite3_bind_text(stmt, index, text ? text : "", -1, SQLITE_TRANSIENT);
-}
-
-static xstrview Content_ModelText(const xvalue* spec, const char* key)
-{
-	xstrview text = {0};
-	xrtValueGetString(ValueGet(spec, key), &text);
-	return text;
-}
-
-/* The request and serialized spec outlive both statements. Preserve embedded NULs in metadata. */
-static bool Content_BindView(sqlite3_stmt* stmt, int index, xstrview text)
-{
-	return text.Size <= INT_MAX &&
-		sqlite3_bind_text(stmt, index, text.Data ? text.Data : "", (int)text.Size, SQLITE_STATIC) == SQLITE_OK;
 }
 
 /* 同一事务内确认旧关联已清空。触发器可以跳过删除而不返回 SQL 错误。 */
