@@ -89,7 +89,10 @@ def main():
         bad = dict(spec, fields=spec['fields'] + [dict(name='a', storage={'key': 'TITLE'})])
         assert call('content/advisor', bad)['status'] == 'error'
         call('content/save', bad, False)
-        assert call('content/save', dict(spec=spec, expectedRevision=0))['revision'] == 1
+        model_id = 2**32 + 1
+        sql(f"INSERT INTO sqlite_sequence(name,seq) VALUES('content_model',{model_id-1})")
+        saved = call('content/save', dict(spec=spec, expectedRevision=0))
+        assert saved['revision'] == 1 and saved['id'] == model_id
         listing = call('content/types?limit=1')
         assert listing['count'] == 1 and listing['items'] == [call('content/type?xid=' + xid)]
 
@@ -145,6 +148,11 @@ def main():
         assert call('content/save', restore)['revision'] == 5
         restored = call('content/type?xid=' + xid)
         assert restored['title'] == 'Library' and restored['appliedRevision'] == 4
+        assert restored['id'] == model_id
+        assert [r['revision'] for r in call('content/revisions?xid=' + xid)] == [5, 4, 3, 2, 1]
+        assert [g['targetRevision'] for g in call('content/generations?xid=' + xid)] == [4, 3, 2]
+        for table in ('content_model_revision', 'content_model_pack', 'content_generation'):
+            assert sql(f'SELECT DISTINCT model_id FROM {table}') == [(model_id,)]
         call('content/delete', {'xid': xid}, False)
         call('content/delete', {'xid': xid, 'expectedRevision': 4}, False)
         assert call('content/type?xid=' + xid)['currentRevision'] == 5
@@ -152,12 +160,16 @@ def main():
         call('content/delete', {'xid': xid, 'expectedRevision': 5}, False)
         assert sql('SELECT status FROM content_model') == [('active',)]
         sql('DROP TRIGGER reject_cleanup')
+        # An unrelated model shares the low 32 bits and the expected revision.
+        sql("INSERT INTO content_model(id,xid,name,title,current_revision,spec_json,create_time,update_time) "
+            "VALUES(1,'qa.other','Other','Other',5,'{}',1,1)")
         call('content/delete', {'xid': xid, 'expectedRevision': 5})
+        assert sql('SELECT status FROM content_model WHERE id=1') == [('active',)]
         assert not sql('SELECT * FROM content_model_pack')
         assert call('content/revisions?deleted=1') == [dict(xid=xid,revision=5)]
         call('content/save', dict(xid=xid,undeleteRevision=1),False)
         assert call('content/save', dict(xid=xid,undeleteRevision=5))['currentRevision'] == 5
-        assert sql('SELECT pack_id FROM content_model_pack') == [('content.category',)]
+        assert sql('SELECT model_id,pack_id FROM content_model_pack') == [(model_id,'content.category')]
         print('PASS schema preview, historical restore, undelete and stale revision rejection')
     print('PASS model preflight, revision conflicts, busy commit rollback, deletion atomicity and retry')
 

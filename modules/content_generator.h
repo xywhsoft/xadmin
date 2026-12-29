@@ -2463,7 +2463,7 @@ static void Content_BuildCapabilityDefines(xvalue* defines, xvalue* capabilities
 }
 
 static char* Content_BuildGeneratedPluginJson(const char* pluginXid, const char* title, const char* description,
-	xvalue* capabilities, xvalue* sources, xvalue* includeDirs, int modelId, int revision, sqlite3_int64 record,
+	xvalue* capabilities, xvalue* sources, xvalue* includeDirs, int64 modelId, int revision, sqlite3_int64 record,
 	bool nativeCore, const xvalue* sourceGroups)
 {
 	xvalue* m = ValueObject();
@@ -2680,14 +2680,14 @@ static void Content_AppendDeclaredPackFiles(XAdminGeneratedFile* files, int* fil
 
 /* ==================== 生成台账（事务性：pending → success/failed） ==================== */
 
-static sqlite3_int64 Content_InsertGenerationPending(int modelId, int revision, const char* pluginXid, int64 now)
+static sqlite3_int64 Content_InsertGenerationPending(int64 modelId, int revision, const char* pluginXid, int64 now)
 {
 	sqlite3_stmt* stmt = NULL;
 	if (sqlite3_prepare_v2(G_DB,
 		"INSERT INTO content_generation (model_id,target_revision,plugin_xid,status,output_json,advisor_json,error_message,create_time,finish_time) "
 		"VALUES (?,?,?,'pending','{}','{}','',?,0)", -1, &stmt, NULL) != SQLITE_OK)
 		return 0;
-	sqlite3_bind_int(stmt, 1, modelId);
+	sqlite3_bind_int64(stmt, 1, modelId);
 	sqlite3_bind_int(stmt, 2, revision);
 	Content_BindText(stmt, 3, pluginXid);
 	sqlite3_bind_int64(stmt, 4, now);
@@ -2956,7 +2956,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 	XAdminGeneratedPluginSpec genSpec;
 	char* ownedPaths[CONTENT_GEN_OWNED_MAX];
 	bytes ownedData[CONTENT_GEN_OWNED_MAX];
-	int modelId = 0;
+	int64 modelId = 0;
 	int revision = 0;
 	str pluginXid = NULL;
 	str modelTitle = NULL;
@@ -3029,7 +3029,7 @@ static xvalue* Content_GeneratePluginForModel(const char* xid, str* error)
 		if (error) *error = xrtStrDup("model not found");
 		return NULL;
 	}
-	modelId = (int)ValueInt(model, "id");
+	modelId = ValueInt(model, "id");
 	revision = (int)ValueInt(model, "currentRevision");
 	pluginXid = ValueText(model, "generatedPluginXid");
 	if (!pluginXid || !pluginXid[0]) pluginXid = (str)xid;

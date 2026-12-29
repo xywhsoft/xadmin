@@ -131,7 +131,7 @@ void Request_Content_Delete(XS_ServerObject objServer, XS_HostObject objHost, XS
 void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	char xid[128] = {0};
-	int modelId = 0;
+	int64 modelId = 0;
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
 	char deleted[8] = {0};
@@ -155,7 +155,7 @@ void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost,
 void Request_Content_Generations(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	char xid[128] = {0};
-	int modelId = 0;
+	int64 modelId = 0;
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
 	xsReqQueryValue(objReq, "xid", xid, sizeof(xid));

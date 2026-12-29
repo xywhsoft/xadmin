@@ -831,14 +831,14 @@ static int Content_CountFields(xvalue* spec)
 	return 0;
 }
 
-static bool Content_SyncModelCapabilities(int modelId, xvalue* spec, int64 now)
+static bool Content_SyncModelCapabilities(int64 modelId, xvalue* spec, int64 now)
 {
 	sqlite3_stmt* stmt = NULL;
 	xvalue* capabilities;
 	if (!G_DB || modelId <= 0) return false;
 	if (sqlite3_prepare_v2(G_DB, "DELETE FROM content_model_pack WHERE model_id=?", -1, &stmt, NULL) != SQLITE_OK)
 		return false;
-	sqlite3_bind_int(stmt, 1, modelId);
+	sqlite3_bind_int64(stmt, 1, modelId);
 	if (sqlite3_step(stmt) != SQLITE_DONE) { sqlite3_finalize(stmt); return false; }
 	sqlite3_finalize(stmt);
 	if (!spec || xrtValueType(spec) != XVALUE_OBJECT) return true;
@@ -868,7 +868,7 @@ static bool Content_SyncModelCapabilities(int modelId, xvalue* spec, int64 now)
 				xrtFree(configJson); xrtFree(mountJson);
 				return false;
 			}
-			sqlite3_bind_int(stmt, 1, modelId);
+			sqlite3_bind_int64(stmt, 1, modelId);
 			Content_BindText(stmt, 2, key);
 			Content_BindText(stmt, 3, configJson);
 			Content_BindText(stmt, 4, mountJson);
@@ -890,7 +890,7 @@ static bool Content_SyncModelCapabilities(int modelId, xvalue* spec, int64 now)
 static xvalue* Content_RowToModel(sqlite3_stmt* stmt, bool overview)
 {
 	xvalue* row = ValueObject();
-	ValueSetInt(row, "id", sqlite3_column_int(stmt, 0));
+	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
 	ValueSetText(row, "xid", (const char*)sqlite3_column_text(stmt, 1));
 	ValueSetText(row, "name", (const char*)sqlite3_column_text(stmt, 2));
 	ValueSetText(row, "namespace", (const char*)sqlite3_column_text(stmt, 3));
@@ -914,7 +914,7 @@ static xvalue* Content_RowToModel(sqlite3_stmt* stmt, bool overview)
 	return row;
 }
 
-static bool Content_FindModelIdAndRevision(const char* xid, int* pModelId, int* pRevision)
+static bool Content_FindModelIdAndRevision(const char* xid, int64* pModelId, int* pRevision)
 {
 	sqlite3_stmt* stmt = NULL;
 	bool found = false;
@@ -923,7 +923,7 @@ static bool Content_FindModelIdAndRevision(const char* xid, int* pModelId, int* 
 		return false;
 	Content_BindText(stmt, 1, xid);
 	if (sqlite3_step(stmt) == SQLITE_ROW) {
-		if (pModelId) *pModelId = sqlite3_column_int(stmt, 0);
+		if (pModelId) *pModelId = sqlite3_column_int64(stmt, 0);
 		if (pRevision) *pRevision = sqlite3_column_int(stmt, 1);
 		found = true;
 	}
@@ -980,7 +980,7 @@ static xvalue* Content_GetModelByXid(const char* xid)
 static bool Content_DeleteModelByXid(const char* xid, int64 expected, str* error)
 {
 	sqlite3_stmt* stmt = NULL;
-	int modelId = 0;
+	int64 modelId = 0;
 	int64 now = XAdmin_UnixNowUs();
 	bool ok;
 	if (error) *error = NULL;
@@ -1002,7 +1002,7 @@ static bool Content_DeleteModelByXid(const char* xid, int64 expected, str* error
 		return false;
 	}
 	sqlite3_bind_int64(stmt, 1, now);
-	sqlite3_bind_int(stmt, 2, modelId);
+	sqlite3_bind_int64(stmt, 2, modelId);
 	sqlite3_bind_int64(stmt, 3, expected);
 	ok = (sqlite3_step(stmt) == SQLITE_DONE) && (sqlite3_changes(G_DB) > 0);
 	sqlite3_finalize(stmt);
@@ -1013,7 +1013,7 @@ static bool Content_DeleteModelByXid(const char* xid, int64 expected, str* error
 	}
 	ok = sqlite3_prepare_v2(G_DB, "DELETE FROM content_model_pack WHERE model_id=?", -1, &stmt, NULL) == SQLITE_OK;
 	if (ok) {
-		ok = sqlite3_bind_int(stmt, 1, modelId) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
+		ok = sqlite3_bind_int64(stmt, 1, modelId) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
 		sqlite3_finalize(stmt);
 	}
 	if (!ok || !ContentDB_Commit()) {
@@ -1040,7 +1040,8 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 	char* specJson; str specHash; char* oldSpecHash = NULL;
 	size_t specSize = 0;
 	str xid, name, title, ns, description, icon, tableName, generatedPluginXid, note;
-	int fieldCount, modelId = 0, currentRevision = 0, newRevision;
+	int64 modelId = 0;
+	int fieldCount, currentRevision = 0, newRevision;
 	int64 now = XAdmin_UnixNowUs();
 	sqlite3_stmt* stmt = NULL;
 	xvalue* data;
@@ -1086,7 +1087,7 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 	newRevision = currentRevision + 1;
 	if (modelId > 0) {
 		if (sqlite3_prepare_v2(G_DB, "SELECT spec_hash FROM content_model WHERE id=? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int(stmt, 1, modelId);
+			sqlite3_bind_int64(stmt, 1, modelId);
 			if (sqlite3_step(stmt) == SQLITE_ROW) oldSpecHash = xrtStrDup((const char*)sqlite3_column_text(stmt, 0));
 			sqlite3_finalize(stmt);
 		}
@@ -1127,7 +1128,7 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		Content_BindText(stmt, 10, specJson);
 		Content_BindText(stmt, 11, specHash);
 		sqlite3_bind_int64(stmt, 12, now);
-		sqlite3_bind_int(stmt, 13, modelId);
+		sqlite3_bind_int64(stmt, 13, modelId);
 	} else {
 		if (sqlite3_prepare_v2(G_DB, "INSERT INTO content_model (xid,name,namespace,title,description,icon,table_name,status,field_count,current_revision,applied_revision,generated_plugin_xid,spec_json,spec_hash,create_time,update_time) VALUES (?,?,?,?,?,?,?,'active',?,1,0,?,?,?,?,?)", -1, &stmt, NULL) != SQLITE_OK) {
 			ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
@@ -1155,13 +1156,13 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		return NULL;
 	}
 	sqlite3_finalize(stmt);
-	if (modelId <= 0) modelId = (int)sqlite3_last_insert_rowid(G_DB);
+	if (modelId <= 0) modelId = sqlite3_last_insert_rowid(G_DB);
 	if (sqlite3_prepare_v2(G_DB, "INSERT INTO content_model_revision (model_id,revision,spec_json,spec_hash,note,generator_version,create_time) VALUES (?,?,?,?,?,'builtin-0.1',?)", -1, &stmt, NULL) != SQLITE_OK) {
 		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 		if (error) *error = xrtStrDup("prepare revision failed");
 		return NULL;
 	}
-	sqlite3_bind_int(stmt, 1, modelId);
+	sqlite3_bind_int64(stmt, 1, modelId);
 	sqlite3_bind_int(stmt, 2, newRevision);
 	Content_BindText(stmt, 3, specJson);
 	Content_BindText(stmt, 4, specHash);
@@ -1197,13 +1198,13 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 	return data;
 }
 
-static xvalue* Content_ListRevisions(int modelId)
+static xvalue* Content_ListRevisions(int64 modelId)
 {
 	sqlite3_stmt* stmt = NULL;
 	xvalue* rows = ValueArray();
 	if (modelId <= 0) return rows;
 	if (sqlite3_prepare_v2(G_DB, "SELECT revision,note,generator_version,create_time FROM content_model_revision WHERE model_id=? ORDER BY revision DESC", -1, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int(stmt, 1, modelId);
+		sqlite3_bind_int64(stmt, 1, modelId);
 		while (sqlite3_step(stmt) == SQLITE_ROW) {
 			xvalue* row = ValueObject();
 			ValueSetInt(row, "revision", sqlite3_column_int(stmt, 0));
@@ -1217,13 +1218,13 @@ static xvalue* Content_ListRevisions(int modelId)
 	return rows;
 }
 
-static xvalue* Content_ListGenerations(int modelId)
+static xvalue* Content_ListGenerations(int64 modelId)
 {
 	sqlite3_stmt* stmt = NULL;
 	xvalue* rows = ValueArray();
 	if (modelId <= 0) return rows;
 	if (sqlite3_prepare_v2(G_DB, "SELECT target_revision,plugin_xid,status,output_json,error_message,create_time,finish_time FROM content_generation WHERE model_id=? ORDER BY create_time DESC,id DESC LIMIT 20", -1, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int(stmt, 1, modelId);
+		sqlite3_bind_int64(stmt, 1, modelId);
 		while (sqlite3_step(stmt) == SQLITE_ROW) {
 			xvalue* row = ValueObject();
 			ValueSetInt(row, "targetRevision", sqlite3_column_int(stmt, 0));

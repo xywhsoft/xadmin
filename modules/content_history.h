@@ -52,7 +52,7 @@ static xvalue* Content_Undelete(const char* xid, int64 revision, str* error)
 		ok = sqlite3_step(q) == SQLITE_DONE && sqlite3_changes(G_DB) == 1;
 	}
 	sqlite3_finalize(q);
-	int id = 0;
+	int64 id = 0;
 	ok = ok && Content_FindModelIdAndRevision(xid, &id, NULL) &&
 		Content_SyncModelCapabilities(id, spec, XAdmin_UnixNowUs()) && ContentDB_Commit();
 	xrtValueRelease(spec);
