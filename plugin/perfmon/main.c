@@ -116,6 +116,18 @@ void PM_SendError(XS_ResponseObject objResp, const char* sMessage)
 	PM_SendJson(objResp, PM_CreateResult(false, sMessage));
 }
 
+/* Both successful and failed reads transfer ownership of the entire array. */
+static void PM_SendList(XS_ResponseObject resp, xvalue* rows, bool complete, const char* error)
+{
+	xvalue* result = complete ? PM_CreateResult(true, NULL) : NULL;
+	if ( result && ValueSetRef(result, "data", rows) ) PM_SendJson(resp, result);
+	else {
+		xrtValueRelease(result);
+		PM_SendError(resp, error);
+	}
+	xrtValueRelease(rows);
+}
+
 bool PM_SendAssetHtml(XS_ResponseObject objResp, const char* sFileName)
 {
 	str sPath;
@@ -170,6 +182,17 @@ bool PM_EnsureSchema()
 	if ( sError ) sqlite3_free(sError);
 	PM_CloseDb(pDb);
 	return true;
+}
+
+static bool PM_AddDisk(xvalue* disks, const char* mount, int64 total, int64 used, int64 available)
+{
+	xvalue* row = ValueObject();
+	if ( !row || !ValueSetText(row, "mount", mount) || !ValueSetInt(row, "total", total) ||
+		!ValueSetInt(row, "used", used) || !ValueSetInt(row, "available", available) ) {
+		xrtValueRelease(row);
+		return false;
+	}
+	return ValueArrayOwn(disks, row);
 }
 
 #ifdef _WIN32
@@ -298,35 +321,22 @@ static void PM_GetDiskIOStats(int64* pRead, int64* pWrite)
 	*pWrite = 0;
 }
 
-static int PM_GetDiskList(str** ppMounts, int64** ppTotals, int64** ppUseds, int64** ppAvailables)
+static bool PM_GetDiskList(xvalue* disks)
 {
-	int iCount = 0;
 	DWORD drives = GetLogicalDrives();
-	int i;
-	str* pMounts = (str*)xrtMalloc(sizeof(str) * 26);
-	int64* pTotals = (int64*)xrtMalloc(sizeof(int64) * 26);
-	int64* pUseds = (int64*)xrtMalloc(sizeof(int64) * 26);
-	int64* pAvailables = (int64*)xrtMalloc(sizeof(int64) * 26);
-
-	for ( i = 0; i < 26; i++ ) {
+	if ( !drives ) return false;
+	for ( int i = 0; i < 26; i++ ) {
 		if ( drives & (1 << i) ) {
 			char root[4] = {(char)('A' + i), ':', '\\', '\0'};
 			ULARGE_INTEGER freeBytes, totalBytes, totalFree;
 			if ( GetDiskFreeSpaceExA(root, &freeBytes, &totalBytes, &totalFree) ) {
-				pMounts[iCount] = xrtFormat("%c:", 'A' + i);
-				pTotals[iCount] = (int64)totalBytes.QuadPart;
-				pAvailables[iCount] = (int64)freeBytes.QuadPart;
-				pUseds[iCount] = (int64)(totalBytes.QuadPart - totalFree.QuadPart);
-				iCount++;
+				root[2] = '\0';
+				if ( !PM_AddDisk(disks, root, (int64)totalBytes.QuadPart,
+					(int64)(totalBytes.QuadPart - totalFree.QuadPart), (int64)freeBytes.QuadPart) ) return false;
 			}
 		}
 	}
-
-	*ppMounts = pMounts;
-	*ppTotals = pTotals;
-	*ppUseds = pUseds;
-	*ppAvailables = pAvailables;
-	return iCount;
+	return true;
 }
 
 #else
@@ -433,47 +443,29 @@ static void PM_GetDiskIOStats(int64* pRead, int64* pWrite)
 	*pWrite = totalWrite;
 }
 
-static int PM_GetDiskList(str** ppMounts, int64** ppTotals, int64** ppUseds, int64** ppAvailables)
+static bool PM_GetDiskList(xvalue* disks)
 {
 	FILE* file = fopen("/proc/mounts", "r");
-	int iCount = 0;
 	char buffer[512];
-	str* pMounts;
-	int64* pTotals;
-	int64* pUseds;
-	int64* pAvailables;
-
-	if ( !file ) { *ppMounts = NULL; *ppTotals = NULL; *ppUseds = NULL; *ppAvailables = NULL; return 0; }
-
-	pMounts = (str*)xrtMalloc(sizeof(str) * 32);
-	pTotals = (int64*)xrtMalloc(sizeof(int64) * 32);
-	pUseds = (int64*)xrtMalloc(sizeof(int64) * 32);
-	pAvailables = (int64*)xrtMalloc(sizeof(int64) * 32);
-
-	while ( fgets(buffer, sizeof(buffer), file) && iCount < 32 ) {
+	if ( !file ) return false;
+	bool ok = true;
+	while ( ok && ValueCount(disks) < 32 && fgets(buffer, sizeof(buffer), file) ) {
 		char dev[128], mount[256], type[32];
-		if ( sscanf(buffer, "%s %s %s", dev, mount, type) == 3 ) {
+		if ( sscanf(buffer, "%127s %255s %31s", dev, mount, type) == 3 ) {
 			if ( strncmp(dev, "/dev/", 5) == 0 &&
 				(strcmp(type, "ext4") == 0 || strcmp(type, "ext3") == 0 ||
 				strcmp(type, "xfs") == 0 || strcmp(type, "btrfs") == 0) ) {
 				struct statvfs vfs;
 				if ( statvfs(mount, &vfs) == 0 ) {
-					pMounts[iCount] = xrtStrDup(mount);
-					pTotals[iCount] = (int64)(vfs.f_blocks * vfs.f_frsize);
-					pAvailables[iCount] = (int64)(vfs.f_bavail * vfs.f_frsize);
-					pUseds[iCount] = (int64)((vfs.f_blocks - vfs.f_bfree) * vfs.f_frsize);
-					iCount++;
+					ok = PM_AddDisk(disks, mount, (int64)(vfs.f_blocks * vfs.f_frsize),
+						(int64)((vfs.f_blocks - vfs.f_bfree) * vfs.f_frsize), (int64)(vfs.f_bavail * vfs.f_frsize));
 				}
 			}
 		}
 	}
+	ok = ok && !ferror(file);
 	fclose(file);
-
-	*ppMounts = pMounts;
-	*ppTotals = pTotals;
-	*ppUseds = pUseds;
-	*ppAvailables = pAvailables;
-	return iCount;
+	return ok;
 }
 
 #endif
@@ -934,35 +926,9 @@ void PM_Req_ApiCurrent(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 void PM_Req_ApiDisk(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	str* pMounts = NULL;
-	int64* pTotals = NULL;
-	int64* pUseds = NULL;
-	int64* pAvailables = NULL;
-	int iCount, i;
-	xvalue* tblRet; xvalue* arrData;
-
 	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
-
-	iCount = PM_GetDiskList(&pMounts, &pTotals, &pUseds, &pAvailables);
-
-	tblRet = PM_CreateResult(true, NULL);
-	arrData = ValueArray();
-	for ( i = 0; i < iCount; i++ ) {
-		xvalue* tblDisk = ValueObject();
-		ValueSetText(tblDisk, "mount", pMounts[i]);
-		ValueSetInt(tblDisk, "total", pTotals[i]);
-		ValueSetInt(tblDisk, "used", pUseds[i]);
-		ValueSetInt(tblDisk, "available", pAvailables[i]);
-		ValueArrayOwn(arrData, tblDisk);
-	}
-	ValueSetOwn(tblRet, "data", arrData);
-	PM_SendJson(objResp, tblRet);
-
-	for ( i = 0; i < iCount; i++ ) xrtFree(pMounts[i]);
-	xrtFree(pMounts);
-	xrtFree(pTotals);
-	xrtFree(pUseds);
-	xrtFree(pAvailables);
+	xvalue* disks = ValueArray();
+	PM_SendList(objResp, disks, disks && PM_GetDiskList(disks), "Disk list unavailable");
 }
 
 void PM_Req_ApiHistory(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -1004,13 +970,7 @@ void PM_Req_ApiHistory(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	}
 	if ( sqlite3_finalize(stmt) != SQLITE_OK ) rc = SQLITE_ERROR;
 	PM_CloseDb(pDb);
-	xvalue* result = rc == SQLITE_DONE ? PM_CreateResult(true, NULL) : NULL;
-	if ( result && ValueSetRef(result, "data", arrData) ) PM_SendJson(objResp, result);
-	else {
-		xrtValueRelease(result);
-		PM_SendError(objResp, "Performance history unavailable");
-	}
-	xrtValueRelease(arrData);
+	PM_SendList(objResp, arrData, rc == SQLITE_DONE, "Performance history unavailable");
 }
 
 void PM_Req_ApiServerInfo(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

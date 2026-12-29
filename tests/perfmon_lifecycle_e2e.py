@@ -120,6 +120,13 @@ def exercise(site, port, process):
     assert installed() == 1
     until(rows)
     assert sample() > 0
+    status, _, raw = request(port, 'GET', '/admin/api/plugin/perfmon/disk', cookie=cookie)
+    disks = json.loads(raw)
+    assert status == 200 and disks['result'] and isinstance(disks['data'], list)
+    if os.name == 'nt':
+        assert any(d['mount'] == site.drive for d in disks['data'])
+    for disk in disks['data']:
+        assert disk['mount'] and 0 <= disk['used'] <= disk['total'] and disk['available'] >= 0
 
     history = '/admin/api/plugin/perfmon/history'
     now = time.time_ns() // 1000
