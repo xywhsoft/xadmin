@@ -116,14 +116,40 @@ static void Menu_ReplyList(XS_ResponseObject resp)
 	xrtValueRelease(result);
 }
 
+/* 缺省字段保持原默认值。显式提供的字段不能截短或溢出后再保存。 */
+static bool Menu_ReadText(xvalue* body, const char* key, const char** out)
+{
+	xvalue* value = ValueGet(body, key);
+	if (!value || xrtValueType(value) == XVALUE_NULL) return true;
+	xstrview text;
+	if (!xrtValueGetString(value, &text) || memchr(text.Data, 0, text.Size)) return false;
+	*out = text.Data;
+	return true;
+}
+
+static bool Menu_ReadInt(xvalue* body, const char* key, int* out)
+{
+	xvalue* value = ValueGet(body, key);
+	int64 n;
+	if (!value) return true;
+	if (!xrtValueGetInt(value, &n) || n < INT_MIN || n > INT_MAX) return false;
+	*out = (int)n;
+	return true;
+}
+
 static const char* Menu_Edit(xvalue* body, bool update)
 {
 	if (!body) return "请求数据格式错误";
 	int64 id = update ? ValueInt(body, "id") : 0;
 	if (update && id <= 0) return "菜单ID无效";
-	MenuFields item = {ValueInt(body, "parent"), ValueText(body, "title"), ValueText(body, "icon"),
-		(int)ValueInt(body, "type"), ValueText(body, "openType"), ValueText(body, "href"),
-		(int)ValueInt(body, "sort"), (int)ValueInt(body, "visible"), ValueText(body, "remark")};
+	MenuFields item = {0};
+	xvalue* parent = ValueGet(body, "parent");
+	if ((parent && !xrtValueGetInt(parent, &item.parent)) ||
+		!Menu_ReadInt(body, "type", &item.type) || !Menu_ReadInt(body, "sort", &item.sort) ||
+		!Menu_ReadInt(body, "visible", &item.visible) || !Menu_ReadText(body, "title", &item.title) ||
+		!Menu_ReadText(body, "icon", &item.icon) || !Menu_ReadText(body, "openType", &item.openType) ||
+		!Menu_ReadText(body, "href", &item.href) || !Menu_ReadText(body, "remark", &item.remark))
+		return "菜单字段无效";
 	if (!item.title || !*item.title) return "菜单标题不能为空";
 	if (update && item.parent == id) return "不能将菜单设置为自己的子菜单";
 	if (Menu_Save(id, &item, false)) return NULL;

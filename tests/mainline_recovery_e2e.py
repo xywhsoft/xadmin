@@ -160,7 +160,17 @@ def check_menu_tree(port, db):
     for parent in (-1, root+1, root+6, root+999):
         edit('POST', dict(parent=parent, title='orphan'), expected=False)
         edit('PUT', dict(rows[root+2], parent=parent), expected=False)
+    invalid = [(key, 'before\0after') for key in ('title', 'icon', 'openType', 'href', 'remark')]
+    invalid += [('parent', 'bad'), ('parent', 1.5), ('type', 1-2**32), ('visible', 2**32+1),
+                ('sort', 2**31), ('sort', -2**31-1), ('sort', 0.5)]
+    for key, value in invalid:
+        fields = dict(rows[root+2], **{key: value})
+        edit('PUT', fields, expected=False)
+        edit('POST', fields, expected=False)
     assert db.execute('SELECT * FROM menu ORDER BY id').fetchall() == before
+    for sort in (-2**31, 2**31-1):
+        edit('PUT', dict(rows[root+2], sort=sort, icon=None))
+        assert db.execute('SELECT sort,icon FROM menu WHERE id=?', (root+2,)).fetchone() == (sort, '')
     edit('POST', dict(parent=12345, title='child of legacy NULL root'))
     edit('PUT', dict(rows[root+5], parent=root+4))  # hidden parent remains valid
     current = {row['id']: row for row in edit('GET')}
