@@ -49,6 +49,146 @@ static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int 
 	return ok;
 }
 
+typedef struct {
+	const char* key;
+	enum { TABLE_TEXT, TABLE_INT, TABLE_INT32, TABLE_LOG } type;
+} TableColumn;
+
+#define TABLE_COLUMN_COUNT(columns) ((int)(sizeof(columns) / sizeof((columns)[0])))
+
+static int64 Table_Number(sqlite3_stmt* stmt, int i, const TableColumn* col)
+{
+	return col->type == TABLE_INT32 ? sqlite3_column_int(stmt, i) : sqlite3_column_int64(stmt, i);
+}
+
+static xvalue* Table_ReadObject(sqlite3_stmt* stmt, const TableColumn* columns, int count, size_t remaining)
+{
+	xvalue* row = ValueObject();
+	for (int i = 0; row && i < count; ++i) {
+		const TableColumn* col = columns + i;
+		xstrview value;
+		bool ok;
+		if (col->type == TABLE_LOG) ok = Table_LogText(row, col->key, stmt, i, &remaining);
+		else if (col->type == TABLE_TEXT) ok = Table_ReadText(stmt, i, &remaining, &value, NULL) &&
+			ValueSetOwn(row, col->key, xrtValueString(value));
+		else ok = ValueSetInt(row, col->key, Table_Number(stmt, i, col));
+		if (ok) continue;
+		xrtValueRelease(row);
+		return NULL;
+	}
+	return row;
+}
+
+/* 三种固定查询中，调度配置的列数最多。先验证列数，再使用栈上临时空间。 */
+enum { TABLE_SNAPSHOT_COLUMNS = 18 };
+typedef union {
+	int64 number;
+	struct { uint32 size; bool base64; } text;
+} TableCell;
+
+/* 每行一次分配。先取得 SQLite 借用视图，再把文本依次写入字段表后面。 */
+static TableCell* Table_CopyRow(sqlite3_stmt* stmt, const TableColumn* columns, int count, size_t* remaining)
+{
+	xstrview raw[TABLE_SNAPSHOT_COLUMNS];
+	TableCell fields[TABLE_SNAPSHOT_COLUMNS] = {0};
+	size_t header = count * sizeof(TableCell), bytes = 0;
+	for (int i = 0; i < count; ++i) {
+		if (columns[i].type == TABLE_INT || columns[i].type == TABLE_INT32)
+			fields[i].number = Table_Number(stmt, i, columns + i);
+		else {
+			size_t encoded = 0;
+			if (!Table_ReadText(stmt, i, remaining, &raw[i], columns[i].type == TABLE_LOG ? &encoded : NULL)) return NULL;
+			fields[i].text.base64 = encoded != 0;
+			fields[i].text.size = (uint32)(encoded ? encoded : raw[i].Size);
+			bytes += fields[i].text.size;
+		}
+	}
+	/* Base64 写入器需要一个额外的终止字节，后续字段可覆盖它。 */
+	TableCell* row = xrtMalloc(header + bytes + 1);
+	if (!row) return NULL;
+	memcpy(row, fields, header);
+	char* out = (char*)row + header;
+	for (int i = 0; i < count; ++i) {
+		if (columns[i].type != TABLE_TEXT && columns[i].type != TABLE_LOG) continue;
+		size_t size = row[i].text.size;
+		if (row[i].text.base64) {
+			size_t written;
+			if (!xrtBase64Encode(raw[i].Data, raw[i].Size, out, size + 1, &written, NULL) || written != size) {
+				xrtFree(row);
+				return NULL;
+			}
+		} else if (size) memcpy(out, raw[i].Data, size);
+		out += size;
+	}
+	return row;
+}
+
+static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int count, const TableCell* row)
+{
+	if (!xrtJsonWriterObject(writer)) return false;
+	const char* data = (const char*)(row + count);
+	for (int i = 0; i < count; ++i) {
+		const char* key = columns[i].key;
+		if (columns[i].type == TABLE_INT || columns[i].type == TABLE_INT32) {
+			if (!xrtJsonWriterName(writer, xrtStrView(key)) || !xrtJsonWriterInt(writer, row[i].number)) return false;
+			continue;
+		}
+		if (row[i].text.base64) {
+			char* field = xrtFormat("%sEncoding", key);
+			bool ok = field && xrtJsonWriterName(writer, xrtStrView(field)) && xrtJsonWriterString(writer, xrtStrView("base64"));
+			xrtFree(field);
+			if (!ok) return false;
+		}
+		if (!xrtJsonWriterName(writer, xrtStrView(key)) || !xrtJsonWriterString(writer, xrtStrViewN(data, row[i].text.size))) return false;
+		data += row[i].text.size;
+	}
+	return xrtJsonWriterEnd(writer);
+}
+
+/* 先读完快照并释放游标，避免 JSON 编码阻塞写入。预编译语句归调用者复用。
+ * 有 message 时输出带 count 的列表，否则输出附件数组。失败时不发送残缺结果。 */
+static char* Table_JsonRows(XS_ResponseObject resp, sqlite3_stmt* stmt, const TableColumn* columns, int count,
+	bool prepared, const char* message, size_t* size)
+{
+	xjsonwriteconfig config = Http_JsonConfig(resp);
+	size_t remaining = config.MaxOutputBytes;
+	/* 每列至少一个逗号或左括号、键名及引号、冒号、最短的字段值。 */
+	size_t rowMin = 1;
+	for (int i = 0; i < count; ++i)
+		rowMin += strlen(columns[i].key) + (columns[i].type == TABLE_TEXT || columns[i].type == TABLE_LOG ? 6 : 5);
+	xptrarray rows = {0};
+	bool ok = stmt && count <= TABLE_SNAPSHOT_COLUMNS && sqlite3_column_count(stmt) == count && xrtPtrArrayInit(&rows);
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		if (remaining < rowMin) break;
+		remaining -= rowMin;
+		TableCell* row = Table_CopyRow(stmt, columns, count, &remaining);
+		ok = row && xrtPtrArrayPush(&rows, row);
+		if (!ok) xrtFree(row);
+	}
+	if (prepared) sqlite3_reset(stmt);
+	else sqlite3_finalize(stmt);
+
+	xjsonwriter* writer = ok && rc == SQLITE_DONE ? xrtJsonWriterCreate(&config) : NULL;
+	ok = writer != NULL;
+	if (ok && message) ok = xrtJsonWriterObject(writer) &&
+		xrtJsonWriterName(writer, xrtStrView("result")) && xrtJsonWriterBool(writer, true) &&
+		xrtJsonWriterName(writer, xrtStrView("message")) && xrtJsonWriterString(writer, xrtStrView(message)) &&
+		xrtJsonWriterName(writer, xrtStrView("count")) && xrtJsonWriterInt(writer, rows.Count) &&
+		xrtJsonWriterName(writer, xrtStrView("data"));
+	ok = ok && xrtJsonWriterArray(writer);
+	for (size_t i = 0; i < rows.Count; ++i) {
+		TableCell* row = xrtPtrArrayGet(&rows, i);
+		ok = ok && Table_WriteRow(writer, columns, count, row);
+		xrtFree(row);
+	}
+	xrtPtrArrayUnit(&rows);
+	ok = ok && xrtJsonWriterEnd(writer) && (!message || xrtJsonWriterEnd(writer));
+	char* json = ok && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, size) : NULL;
+	xrtJsonWriterFree(writer);
+	return json;
+}
+
 /* data 由调用方持有，失败时不发布空结果。 */
 static void Table_ReplyData(XS_ResponseObject resp, const xvalue* data, const char* errorJson)
 {

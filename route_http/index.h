@@ -48,11 +48,11 @@ void Request_Menu(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestOb
 		
 		// 生成 JSON 并返回
 		size_t iRetSize = 0;
-		char* sRet = arrMenu ? xrtJsonStringify(arrMenu, false, &iRetSize) : NULL;
+		char* sRet = Http_JsonBody(objResp, arrMenu, &iRetSize);
+		xrtValueRelease(arrMenu);
 		if (sRet) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
 		else xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Menu unavailable\"}", 0);
 		xrtFree(sRet);
-		xrtValueRelease(arrMenu);
 		
 	} else {
 		

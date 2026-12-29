@@ -11,7 +11,7 @@ import time
 from urllib.parse import urlencode
 
 from probe_attachment import multipart, post
-from smoke import DEFAULT_EXECUTABLE, PASSWORD, ROOT, USER, client_hash, fixture, request
+from smoke import DEFAULT_EXECUTABLE, PASSWORD, ROOT, USER, client_hash, fixture, limited_json, request
 
 
 def spare_port():
@@ -177,6 +177,19 @@ def check_menu_tree(port, db):
     assert current[12345] == rows[12345] and current[12346] == rows[12346]
     assert current[root]['title'] == 'updated' and root+1 not in current
     assert [row['parent'] for row in current.values() if row['title'] == 'added'] == [root]
+    # Exercise both raw field and escaped JSON overflow, then reuse the same statements.
+    for title in ('x' * 65536, '\t' * 33000):
+        with db:
+            db.execute('UPDATE menu SET title=? WHERE id=?', (title, root))
+        for path in ('/admin/option/menu', '/admin/menu'):
+            status, headers, raw = request(port, 'GET', path, cookie=cookie)
+            assert status == 500 and headers['Content-Type'].startswith('application/json')
+            assert not json.loads(raw)['result'] and 'data' not in json.loads(raw)
+    with db:
+        db.execute("UPDATE menu SET title='updated',remark=? WHERE id=?", ('a\0b', root))
+    assert {row['id']: row for row in edit('GET')}[root] == dict(current[root], remark='a\0b')
+    assert json.loads(request(port, 'GET', '/admin/menu', cookie=cookie)[2])[0]['id'] == 'home'
+    print('PASS bounded menu JSON, complete remarks and cursor reuse after overflow')
     with db:
         db.executemany('INSERT INTO menu(id,parent,title) VALUES(?,?,?)',
                        [(root+i, root+i-1 if i > 20 else root, 'level') for i in range(20, 90)])
@@ -243,7 +256,7 @@ def route_recovery():
               WHEN OLD.uri='/features' OR OLD.uri LIKE '/admin/trace%'
               BEGIN SELECT RAISE(ABORT,'unexpected update'); END;
         """)
-        with server(site, port):
+        with limited_json(site, 65536), server(site, port):
             assert db.execute("SELECT authID,isBackend,needAuth,needLog FROM uris WHERE uri='/attachment'").fetchone() == (12,0,0,1)
             assert member_routes() == current
             check_menu_tree(port, db)

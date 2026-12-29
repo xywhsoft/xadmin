@@ -57,29 +57,17 @@ static int64 Menu_QueryID(XS_RequestObject req)
 	return n > 0 && n < (int)sizeof(text)-1 && xrtIntParse(xrtStrViewN(text, n), 10, 0, &id) && id > 0 ? id : 0;
 }
 
-static xvalue* Menu_EditorRow(sqlite3_stmt* stmt)
-{
-	xvalue* row = ValueObject();
-	if (row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		ValueSetInt(row, "parent", sqlite3_column_int64(stmt, 1)) &&
-		ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 2)) &&
-		ValueSetText(row, "icon", (const char*)sqlite3_column_text(stmt, 3)) &&
-		ValueSetInt(row, "type", sqlite3_column_int(stmt, 4)) &&
-		ValueSetText(row, "openType", (const char*)sqlite3_column_text(stmt, 5)) &&
-		ValueSetText(row, "href", (const char*)sqlite3_column_text(stmt, 6)) &&
-		ValueSetInt(row, "sort", sqlite3_column_int(stmt, 7)) &&
-		ValueSetInt(row, "visible", sqlite3_column_int(stmt, 8)) &&
-		ValueSetText(row, "remark", (const char*)sqlite3_column_text(stmt, 9))) return row;
-	xrtValueRelease(row);
-	return NULL;
-}
+static const TableColumn Menu_Columns[] = {
+	{"id", TABLE_INT}, {"parent", TABLE_INT}, {"title"}, {"icon"}, {"type", TABLE_INT32},
+	{"openType"}, {"href"}, {"sort", TABLE_INT32}, {"visible", TABLE_INT32}, {"remark"}
+};
 
 void Request_View_Option_Menu_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	int64 id = xsReqMethodID(objReq) == XHTTP_METHOD_GET ? Menu_QueryID(objReq) : 0;
 	xvalue* row = NULL;
 	if (id && sqlite3_bind_int64(stmt_menu_get, 1, id) == SQLITE_OK && sqlite3_step(stmt_menu_get) == SQLITE_ROW)
-		row = Menu_EditorRow(stmt_menu_get);
+		row = Table_ReadObject(stmt_menu_get, Menu_Columns, TABLE_COLUMN_COUNT(Menu_Columns), INT_MAX);
 	sqlite3_reset(stmt_menu_get);
 	if (!row) {
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
@@ -95,25 +83,12 @@ void Request_View_Option_Menu_Edit(XS_ServerObject objServer, XS_HostObject objH
 
 static void Menu_ReplyList(XS_ResponseObject resp)
 {
-	xvalue* data = ValueArray();
-	xvalue* result = ValueObject();
-	bool ok = data && result;
-	int rc = SQLITE_DONE;
-	while (ok && (rc = sqlite3_step(stmt_menu_all)) == SQLITE_ROW) {
-		xvalue* row = Menu_EditorRow(stmt_menu_all);
-		ok = row && ValueArrayOwn(data, row);
-	}
-	sqlite3_reset(stmt_menu_all);
-	ok = ok && rc == SQLITE_DONE && ValueSetBool(result, "result", true) &&
-		ValueSetText(result, "message", "菜单数据获取成功") && ValueSetInt(result, "count", ValueCount(data));
-	if (ok) ok = ValueSetOwn(result, "data", data);
-	else xrtValueRelease(data);
 	size_t size = 0;
-	char* json = ok ? xrtJsonStringify(result, false, &size) : NULL;
+	char* json = Table_JsonRows(resp, stmt_menu_all, Menu_Columns, TABLE_COLUMN_COUNT(Menu_Columns),
+		true, "菜单数据获取成功", &size);
 	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
 	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"菜单数据获取失败\"}", 0);
 	xrtFree(json);
-	xrtValueRelease(result);
 }
 
 /* 缺省字段保持原默认值。显式提供的字段不能截短或溢出后再保存。 */

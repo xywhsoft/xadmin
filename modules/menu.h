@@ -8,7 +8,7 @@ static sqlite3_stmt *stmt_menu_del, *stmt_menu_chk, *stmt_menu_tree;
 
 static bool Menu_CompileSQL(void)
 {
-#define MENU_ROW "SELECT id,parent,title,icon,type,openType,href,sort,visible,remark,createTime,updateTime FROM menu WHERE isDelete=0"
+#define MENU_ROW "SELECT id,parent,title,icon,type,openType,href,sort,visible,remark FROM menu WHERE isDelete=0"
 	static const struct { sqlite3_stmt** stmt; const char* sql; } queries[] = {
 		{&stmt_menu_all, MENU_ROW " ORDER BY sort,id"},
 		{&stmt_menu_get, MENU_ROW " AND id=?"},
