@@ -711,93 +711,55 @@ static void Auth_FillGroup(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 6));
 }
 
+/* 分类与分组的新增、编辑使用相同的字段顺序。分组多一个前置 groupID，
+ * 末项在新增时为更新时间，编辑时为记录 ID。保留前后台不同的缺省描述。 */
+static bool Auth_SavePermission(XS_RequestObject req, XS_ResponseObject resp,
+	sqlite3_stmt* add, sqlite3_stmt* update, const char* label, bool grouped, const char* missingDesc)
+{
+	bool create = xsReqMethodID(req) == XHTTP_METHOD_POST;
+	sqlite3_stmt* stmt = create ? add : update;
+	xvalue* form = JsonParseN((str)xsReqBody(req), xsReqBodyLen(req));
+	if (xrtValueType(form) != XVALUE_OBJECT) {
+		xrtValueRelease(form);
+		xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
+		return false;
+	}
+	const char* name = ValueText(form, "name");
+	const char* desc = ValueText(form, "desc");
+	size_t nameLen = name ? strlen(name) : 0, descLen = desc ? strlen(desc) : 0;
+	if (nameLen > 64 || descLen > 1024) {
+		xrtValueRelease(form);
+		xsHttpReplyFormat(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"%s\"}",
+			nameLen > 64 ? "名称最多64个字符！" : "描述最多1024个字符！");
+		return false;
+	}
+
+	int64 now = XAdmin_UnixNowUs();
+	int i = 1;
+	bool ok = stmt && (!grouped || sqlite3_bind_int64(stmt, i++, ValueInt(form, "groupID")) == SQLITE_OK) &&
+		sqlite3_bind_text(stmt, i++, name, (int)nameLen, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, i++, desc ? desc : missingDesc, (int)descLen, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, i++, ValueInt(form, "sort")) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, i++, now) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, i, create ? now : ValueInt(form, "id")) == SQLITE_OK;
+	if (ok) ok = DB_Write(stmt, true);
+	else DB_ResetStatement(stmt);
+	xrtValueRelease(form);
+	if (ReplyIfWriteFailed(resp, ok)) return false;
+	if (create) xsHttpReplyFormat(resp, 200, HTTP_CT_JSON,
+		"{\"result\": true, \"message\": \"%s添加成功！\", \"data\": {\"id\": %lld}}", label, sqlite3_last_insert_rowid(G_DB));
+	else xsHttpReplyFormat(resp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"%s更新成功！\"}", label);
+	return true;
+}
+
 // group 主接口
 void Request_Auth_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		Table_List(objReq, objResp, &authGroups, "权限分类数据获取成功！", Auth_FillGroup, NULL, NULL);
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
-		
-		// 添加权限分类
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		str name = ValueText(tblForm, "name");
-		str desc = ValueText(tblForm, "desc");
-		int64 sort = ValueInt(tblForm, "sort");
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( name && (strlen(name) > 64) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"名称最多64个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		if ( desc && (strlen(desc) > 1024) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"描述最多1024个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		xtime now = XAdmin_UnixNowUs();
-		
-		sqlite3_bind_text(stmt_group_add, 1, name, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt_group_add, 2, desc, -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt_group_add, 3, sort);
-		sqlite3_bind_int64(stmt_group_add, 4, now);
-		sqlite3_bind_int64(stmt_group_add, 5, now);
-		bool written = DB_Write(stmt_group_add, true);
-		int64 newId = written ? sqlite3_last_insert_rowid(G_DB) : 0;
-		xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		
-		// 返回成功信息和新创建的ID
-		xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分类添加成功！\", \"data\": {\"id\": %lld}}", newId);
-		
-		// 刷新权限分类缓存
+	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
+		if (!Auth_SavePermission(objReq, objResp, stmt_group_add, stmt_group_put, "权限分类", false, NULL)) return;
 		ReloadCache_Auth_Group();
-		
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
-		
-		// 更新权限分类
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		int64 id = ValueInt(tblForm, "id");
-		str name = ValueText(tblForm, "name");
-		str desc = ValueText(tblForm, "desc");
-		int64 sort = ValueInt(tblForm, "sort");
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( name && (strlen(name) > 64) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"名称最多64个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		if ( desc && (strlen(desc) > 1024) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"描述最多1024个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		xtime now = XAdmin_UnixNowUs();
-		
-		sqlite3_bind_text(stmt_group_put, 1, name, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt_group_put, 2, desc, -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt_group_put, 3, sort);
-		sqlite3_bind_int64(stmt_group_put, 4, now);
-		sqlite3_bind_int64(stmt_group_put, 5, id);
-		bool written = DB_Write(stmt_group_put, true);
-		xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		
-		// 返回成功信息
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分类更新成功！\"}", 0);
-		
-		// 刷新权限分类缓存
-		ReloadCache_Auth_Group();
-		
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		
 		// 删除权限分类（软删除）
@@ -935,94 +897,10 @@ void Request_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		Table_List(objReq, objResp, &authPermissions, "权限分组数据获取成功！", Auth_FillAuth, NULL, NULL);
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
-		
-		// 添加权限组
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		int64 groupID = ValueInt(tblForm, "groupID");
-		str name = ValueText(tblForm, "name");
-		str desc = ValueText(tblForm, "desc");
-		int64 sort = ValueInt(tblForm, "sort");
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( name && (strlen(name) > 64) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"名称最多64个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		if ( desc && (strlen(desc) > 1024) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"描述最多1024个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		xtime now = XAdmin_UnixNowUs();
-		
-		sqlite3_bind_int64(stmt_auth_add, 1, groupID);
-		sqlite3_bind_text(stmt_auth_add, 2, name, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt_auth_add, 3, desc, -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt_auth_add, 4, sort);
-		sqlite3_bind_int64(stmt_auth_add, 5, now);
-		sqlite3_bind_int64(stmt_auth_add, 6, now);
-		bool written = DB_Write(stmt_auth_add, true);
-		int64 newId = written ? sqlite3_last_insert_rowid(G_DB) : 0;
-		xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		
-		// 返回成功信息和新创建的ID
-		xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限组添加成功！\", \"data\": {\"id\": %lld}}", newId);
-		
-		// 刷新权限分组 + 权限分类缓存
+	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
+		if (!Auth_SavePermission(objReq, objResp, stmt_auth_add, stmt_auth_put, "权限组", true, NULL)) return;
 		ReloadCache_Auth_Auth();
 		ReloadCache_Auth_Group();
-		
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
-		
-		// 更新权限组
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		int64 id = ValueInt(tblForm, "id");
-		int64 groupID = ValueInt(tblForm, "groupID");
-		str name = ValueText(tblForm, "name");
-		str desc = ValueText(tblForm, "desc");
-		int64 sort = ValueInt(tblForm, "sort");
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( name && (strlen(name) > 64) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"名称最多64个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		if ( desc && (strlen(desc) > 1024) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"描述最多1024个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		xtime now = XAdmin_UnixNowUs();
-		
-		sqlite3_bind_int64(stmt_auth_put, 1, groupID);
-		sqlite3_bind_text(stmt_auth_put, 2, name, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt_auth_put, 3, desc, -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt_auth_put, 4, sort);
-		sqlite3_bind_int64(stmt_auth_put, 5, now);
-		sqlite3_bind_int64(stmt_auth_put, 6, id);
-		bool written = DB_Write(stmt_auth_put, true);
-		xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		
-		// 返回成功信息
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限组更新成功！\"}", 0);
-		
-		// 刷新权限分组 + 权限分类缓存
-		ReloadCache_Auth_Auth();
-		ReloadCache_Auth_Group();
-		
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		
 		// 删除权限组（软删除）

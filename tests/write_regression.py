@@ -99,6 +99,8 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     )
     for table, path, key, fields in families:
         payload = {'desc': '', 'authList': '[]', 'authLevel': 0, 'sort': 0, **fields}
+        if table in ('authGroup', 'auth', 'memberAuthGroup', 'memberAuth'):
+            del payload['desc']  # The two editors persist different defaults.
         if 'username' in payload:
             payload['password'] = password if table == 'member' else client_hash(payload['username'], password)
         before = snapshot(table)
@@ -145,6 +147,9 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 call('PUT', path, update, success=False)
             assert snapshot(table) == before, table
         call('PUT', path, update)
+        if 'desc' not in payload:
+            expected = '' if table.startswith('member') else None
+            assert query(f'SELECT "desc",sort FROM "{table}" WHERE id=?', (row_id,)) == [(expected, 12)]
         call('PUT', path, {**update, 'id': 2147483647}, success=False)
         sessions = [login(fields['username'], table == 'member') for _ in range(2)] if table in ('user', 'member') else []
         if sessions:
