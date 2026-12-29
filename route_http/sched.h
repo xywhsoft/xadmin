@@ -21,36 +21,31 @@ static void Sched_ReplyMessage(XS_ResponseObject resp, bool ok, str message)
 	"name,scheduleType,execType,shellType,codeText,customText,cronExpr,onceAt,intervalValue," \
 	"intervalUnit,startAt,timeoutSec,overlapPolicy,misfirePolicy,workDir,parallelLimit,retryCount,retryDelaySec"
 #define SCHED_NAME_FILTER " AND name LIKE '%' || ? || '%'"
-static xvalue* Sched_ConfigRow(sqlite3_stmt* stmt, size_t* remaining)
+typedef struct {
+	const char* key;
+	enum { SCHED_TEXT, SCHED_INT, SCHED_INT32, SCHED_LOG } type;
+} SchedColumn;
+
+static const SchedColumn Sched_ConfigColumns[] = {
+	{"name"}, {"scheduleType"}, {"execType"}, {"shellType"}, {"codeText"}, {"customText"}, {"cronExpr"},
+	{"onceAt", SCHED_INT}, {"intervalValue", SCHED_INT}, {"intervalUnit"}, {"startAt", SCHED_INT}, {"timeoutSec", SCHED_INT},
+	{"overlapPolicy"}, {"misfirePolicy"}, {"workDir"},
+	{"parallelLimit", SCHED_INT}, {"retryCount", SCHED_INT}, {"retryDelaySec", SCHED_INT}
+};
+#define SCHED_CONFIG_COUNT ((int)(sizeof(Sched_ConfigColumns) / sizeof(Sched_ConfigColumns[0])))
+
+static xvalue* Sched_ConfigRow(sqlite3_stmt* stmt, size_t remaining)
 {
-	if (remaining) {
-		size_t bytes = (size_t)sqlite3_column_bytes(stmt, 4) + sqlite3_column_bytes(stmt, 5);
-		if (bytes > *remaining) return NULL;
-		*remaining -= bytes;
-	}
 	xvalue* row = ValueObject();
-	bool ok = row &&
-		ValueSetText(row, "name", Sched_SQLiteTextOrEmpty(stmt, 0)) &&
-		ValueSetText(row, "scheduleType", Sched_SQLiteTextOrEmpty(stmt, 1)) &&
-		ValueSetText(row, "execType", Sched_SQLiteTextOrEmpty(stmt, 2)) &&
-		ValueSetText(row, "shellType", Sched_SQLiteTextOrEmpty(stmt, 3)) &&
-		ValueSetText(row, "codeText", Sched_SQLiteTextOrEmpty(stmt, 4)) &&
-		ValueSetText(row, "customText", Sched_SQLiteTextOrEmpty(stmt, 5)) &&
-		ValueSetText(row, "cronExpr", Sched_SQLiteTextOrEmpty(stmt, 6)) &&
-		ValueSetInt(row, "onceAt", sqlite3_column_int64(stmt, 7)) &&
-		ValueSetInt(row, "intervalValue", sqlite3_column_int64(stmt, 8)) &&
-		ValueSetText(row, "intervalUnit", Sched_SQLiteTextOrEmpty(stmt, 9)) &&
-		ValueSetInt(row, "startAt", sqlite3_column_int64(stmt, 10)) &&
-		ValueSetInt(row, "timeoutSec", sqlite3_column_int64(stmt, 11)) &&
-		ValueSetText(row, "overlapPolicy", Sched_SQLiteTextOrEmpty(stmt, 12)) &&
-		ValueSetText(row, "misfirePolicy", Sched_SQLiteTextOrEmpty(stmt, 13)) &&
-		ValueSetText(row, "workDir", Sched_SQLiteTextOrEmpty(stmt, 14)) &&
-		ValueSetInt(row, "parallelLimit", sqlite3_column_int64(stmt, 15)) &&
-		ValueSetInt(row, "retryCount", sqlite3_column_int64(stmt, 16)) &&
-		ValueSetInt(row, "retryDelaySec", sqlite3_column_int64(stmt, 17));
-	if (ok) return row;
-	xrtValueRelease(row);
-	return NULL;
+	for (int i = 0; row && i < SCHED_CONFIG_COUNT; ++i) {
+		const SchedColumn* col = Sched_ConfigColumns + i;
+		xstrview value;
+		if (col->type == SCHED_INT ? ValueSetInt(row, col->key, sqlite3_column_int64(stmt, i)) :
+			Table_ReadText(stmt, i, &remaining, &value, NULL) && ValueSetOwn(row, col->key, xrtValueString(value))) continue;
+		xrtValueRelease(row);
+		return NULL;
+	}
+	return row;
 }
 
 static bool Sched_ReadSearch(XS_RequestObject req, char* text, size_t capacity)
@@ -59,28 +54,98 @@ static bool Sched_ReadSearch(XS_RequestObject req, char* text, size_t capacity)
 	return n < 0 || ((size_t)n < capacity - 1 && (size_t)n == strlen(text));
 }
 
+typedef union {
+	int64 number;
+	struct { uint32 size; bool base64; } text;
+} SchedCell;
+
+/* 每行一次分配。先取得 SQLite 借用视图，再把文本依次写入字段表后面。 */
+static SchedCell* Sched_CopyRow(sqlite3_stmt* stmt, const SchedColumn* columns, int count, size_t* remaining)
+{
+	xstrview raw[SCHED_CONFIG_COUNT];
+	SchedCell fields[SCHED_CONFIG_COUNT] = {0};
+	size_t header = count * sizeof(SchedCell), bytes = 0;
+	for (int i = 0; i < count; ++i) {
+		if (columns[i].type == SCHED_INT) fields[i].number = sqlite3_column_int64(stmt, i);
+		else if (columns[i].type == SCHED_INT32) fields[i].number = sqlite3_column_int(stmt, i);
+		else {
+			size_t encoded = 0;
+			if (!Table_ReadText(stmt, i, remaining, &raw[i], columns[i].type == SCHED_LOG ? &encoded : NULL)) return NULL;
+			fields[i].text.base64 = encoded != 0;
+			fields[i].text.size = (uint32)(encoded ? encoded : raw[i].Size);
+			bytes += fields[i].text.size;
+		}
+	}
+	/* Base64 写入器需要一个额外的终止字节，后续字段可覆盖它。 */
+	SchedCell* row = xrtMalloc(header + bytes + 1);
+	if (!row) return NULL;
+	memcpy(row, fields, header);
+	char* out = (char*)row + header;
+	for (int i = 0; i < count; ++i) {
+		if (columns[i].type != SCHED_TEXT && columns[i].type != SCHED_LOG) continue;
+		size_t size = row[i].text.size;
+		if (row[i].text.base64) {
+			size_t written;
+			if (!xrtBase64Encode(raw[i].Data, raw[i].Size, out, size + 1, &written, NULL) || written != size) {
+				xrtFree(row);
+				return NULL;
+			}
+		} else if (size) memcpy(out, raw[i].Data, size);
+		out += size;
+	}
+	return row;
+}
+
+static bool Sched_WriteRow(xjsonwriter* writer, const SchedColumn* columns, int count, const SchedCell* row)
+{
+	if (!xrtJsonWriterObject(writer)) return false;
+	const char* data = (const char*)(row + count);
+	for (int i = 0; i < count; ++i) {
+		const char* key = columns[i].key;
+		if (columns[i].type == SCHED_INT || columns[i].type == SCHED_INT32) {
+			if (!xrtJsonWriterName(writer, xrtStrView(key)) || !xrtJsonWriterInt(writer, row[i].number)) return false;
+			continue;
+		}
+		if (row[i].text.base64) {
+			char* field = xrtFormat("%sEncoding", key);
+			bool ok = field && xrtJsonWriterName(writer, xrtStrView(field)) && xrtJsonWriterString(writer, xrtStrView("base64"));
+			xrtFree(field);
+			if (!ok) return false;
+		}
+		if (!xrtJsonWriterName(writer, xrtStrView(key)) || !xrtJsonWriterString(writer, xrtStrViewN(data, row[i].text.size))) return false;
+		data += row[i].text.size;
+	}
+	return xrtJsonWriterEnd(writer);
+}
+
 /* 先读完快照并释放游标，避免 JSON 编码阻塞写入。编码逐行释放，失败时不发送残缺附件。 */
 static void Sched_SendExport(XS_ResponseObject resp, sqlite3_stmt* stmt, const char* headers,
-	xvalue* (*readRow)(sqlite3_stmt*, size_t*))
+	const SchedColumn* columns, int count)
 {
 	xjsonwriteconfig config = Http_JsonConfig(resp);
 	size_t remaining = config.MaxOutputBytes;
+	/* 每列至少一个逗号或左括号、键名及引号、冒号、最短的字段值。 */
+	size_t rowMin = 1;
+	for (int i = 0; i < count; ++i)
+		rowMin += strlen(columns[i].key) + (columns[i].type == SCHED_TEXT || columns[i].type == SCHED_LOG ? 6 : 5);
 	xptrarray rows = {0};
-	bool ok = stmt && xrtPtrArrayInit(&rows);
+	bool ok = stmt && count <= SCHED_CONFIG_COUNT && sqlite3_column_count(stmt) == count && xrtPtrArrayInit(&rows);
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		xvalue* row = readRow(stmt, &remaining);
+		if (remaining < rowMin) break;
+		remaining -= rowMin;
+		SchedCell* row = Sched_CopyRow(stmt, columns, count, &remaining);
 		ok = row && xrtPtrArrayPush(&rows, row);
-		if (!ok) xrtValueRelease(row);
+		if (!ok) xrtFree(row);
 	}
 	sqlite3_finalize(stmt);
 
 	xjsonwriter* writer = ok && rc == SQLITE_DONE ? xrtJsonWriterCreate(&config) : NULL;
 	ok = writer && xrtJsonWriterArray(writer);
 	for (size_t i = 0; i < rows.Count; ++i) {
-		xvalue* row = xrtPtrArrayGet(&rows, i);
-		ok = ok && xrtJsonWriterValue(writer, row);
-		xrtValueRelease(row);
+		SchedCell* row = xrtPtrArrayGet(&rows, i);
+		ok = ok && Sched_WriteRow(writer, columns, count, row);
+		xrtFree(row);
 	}
 	xrtPtrArrayUnit(&rows);
 	size_t size = 0;
@@ -119,7 +184,7 @@ static void Sched_ExportCommon(XS_RequestObject req, XS_ResponseObject resp, boo
 	else if (ok && *search) ok = sqlite3_bind_text(stmt, 1, search, -1, SQLITE_STATIC) == SQLITE_OK;
 	if (!ok) { sqlite3_finalize(stmt); Table_Error(resp); return; }
 	Sched_SendExport(resp, stmt, "Content-Type: application/json; charset=utf-8\r\n"
-		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", Sched_ConfigRow);
+		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", Sched_ConfigColumns, SCHED_CONFIG_COUNT);
 }
 
 static bool Sched_SetTimeText(xvalue* row, const char* key, int64 us)
@@ -205,8 +270,8 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		Sched_ReplyMessage(objResp, false, xrtStrDup("任务不存在"));
 		return;
 	}
-	row = Sched_ConfigRow(stmt, NULL);
-	bool ok = row && ValueSetInt(row, "id", id) && ValueSetBool(row, "enabled", sqlite3_column_int(stmt, 18) != 0);
+	row = Sched_ConfigRow(stmt, Http_JsonConfig(objResp).MaxOutputBytes);
+	bool ok = row && ValueSetInt(row, "id", id) && ValueSetBool(row, "enabled", sqlite3_column_int(stmt, SCHED_CONFIG_COUNT) != 0);
 	sqlite3_finalize(stmt);
 	if (!ok) { xrtValueRelease(row); Table_Error(objResp); return; }
 	int64 once = ValueInt(row, "onceAt"), start = ValueInt(row, "startAt");
@@ -218,6 +283,7 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, ret);
 }
 #undef SCHED_CONFIG_COLUMNS
+#undef SCHED_CONFIG_COUNT
 #undef SCHED_NAME_FILTER
 
 // 任务保存（POST 新建 / PUT 更新）
@@ -401,28 +467,20 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, ret);
 }
 
-#define SCHED_LOG_COLUMNS "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,message"
+#define SCHED_LOG_COLUMNS "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode"
 
-static bool Sched_ReadLogRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining, bool exporting)
+static bool Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
 {
 	int64 start = sqlite3_column_int64(stmt, 4), finish = sqlite3_column_int64(stmt, 5);
 	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
 		ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1)) &&
 		Table_LogText(row, "taskName", stmt, 2, remaining) &&
 		Table_LogText(row, "triggerSource", stmt, 3, remaining) &&
-		(exporting ? ValueSetInt(row, "startTime", start) && ValueSetInt(row, "finishTime", finish) :
-			Sched_SetTimeText(row, "startTimeText", start) && Sched_SetTimeText(row, "finishTimeText", finish)) &&
+		Sched_SetTimeText(row, "startTimeText", start) && Sched_SetTimeText(row, "finishTimeText", finish) &&
 		ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6)) &&
 		Table_LogText(row, "status", stmt, 7, remaining) &&
 		ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8)) &&
-		(!exporting || (Table_LogText(row, "stdout", stmt, 10, remaining) &&
-			Table_LogText(row, "stderr", stmt, 11, remaining))) &&
 		Table_LogText(row, "message", stmt, 9, remaining);
-}
-
-static bool Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
-{
-	return Sched_ReadLogRow(row, stmt, remaining, false);
 }
 
 static void Sched_FillUpcoming(xvalue* row, sqlite3_stmt* stmt)
@@ -499,7 +557,7 @@ void Request_Sched_Dashboard(XS_ServerObject objServer, XS_HostObject objHost, X
 	static const char* const flat[] = {"total", "enabled", "disabled", "running", "pending"};
 	TableQuery upcoming = {"id,name,scheduleType,execType,runningCount,nextRunAt",
 		"sched_task WHERE enabled=1 AND isDelete=0 AND nextRunAt>0", "nextRunAt,id", Sched_FillUpcoming};
-	TableQuery logs = {SCHED_LOG_COLUMNS, "sched_run_log", "id DESC", .readLargeRow=Sched_FillLogRow};
+	TableQuery logs = {SCHED_LOG_COLUMNS ",message", "sched_run_log", "id DESC", .readLargeRow=Sched_FillLogRow};
 	xvalue* data = ValueObject(), *stats = ValueObject();
 	sqlite3_stmt* stmt = NULL;
 	/* Keep the task cursor open so both lists and the counts share its snapshot. */
@@ -605,7 +663,7 @@ void Request_Sched_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		Sched_ReplyMessage(objResp, false, xrtStrDup("日志筛选条件无效"));
 		return;
 	}
-	f.query.columns = SCHED_LOG_COLUMNS;
+	f.query.columns = SCHED_LOG_COLUMNS ",message";
 	f.query.readLargeRow = Sched_FillLogRow;
 	Table_Page(objReq, objResp, &f.query);
 }
@@ -644,13 +702,11 @@ void Request_Sched_Logs_Clear(XS_ServerObject objServer, XS_HostObject objHost, 
 	Sched_ReplyMessage(objResp, ok, ok ? xrtFormat("已清空 %d 条运行日志", affected) : xrtStrDup("清空失败"));
 }
 
-static xvalue* Sched_ExportLogRow(sqlite3_stmt* stmt, size_t* remaining)
-{
-	xvalue* row = ValueObject();
-	if (row && Sched_ReadLogRow(row, stmt, remaining, true)) return row;
-	xrtValueRelease(row);
-	return NULL;
-}
+static const SchedColumn Sched_LogColumns[] = {
+	{"id", SCHED_INT}, {"taskId", SCHED_INT}, {"taskName", SCHED_LOG}, {"triggerSource", SCHED_LOG},
+	{"startTime", SCHED_INT}, {"finishTime", SCHED_INT}, {"durationMs", SCHED_INT}, {"status", SCHED_LOG}, {"exitCode", SCHED_INT32},
+	{"stdout", SCHED_LOG}, {"stderr", SCHED_LOG}, {"message", SCHED_LOG}
+};
 
 // 日志导出（JSON 附件）
 void Request_Sched_Logs_Export(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -661,9 +717,10 @@ void Request_Sched_Logs_Export(XS_ServerObject objServer, XS_HostObject objHost,
 		Sched_ReplyMessage(objResp, false, xrtStrDup("日志筛选条件无效"));
 		return;
 	}
-	f.query.columns = SCHED_LOG_COLUMNS ",stdoutText,stderrText";
+	f.query.columns = SCHED_LOG_COLUMNS ",stdoutText,stderrText,message";
 	Sched_SendExport(objResp, Table_Prepare(&f.query, 5000, 0), "Content-Type: application/json; charset=utf-8\r\n"
-		"Content-Disposition: attachment; filename=\"sched_logs.json\"\r\n", Sched_ExportLogRow);
+		"Content-Disposition: attachment; filename=\"sched_logs.json\"\r\n",
+		Sched_LogColumns, sizeof(Sched_LogColumns) / sizeof(Sched_LogColumns[0]));
 }
 
 #undef SCHED_LOG_COLUMNS

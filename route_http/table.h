@@ -17,19 +17,29 @@ typedef struct TableQuery {
 	bool (*readLargeRow)(xvalue*, sqlite3_stmt*, size_t*); /* 大字段按页累计，失败时丢弃整页。 */
 } TableQuery;
 
-/* 请求体和进程输出按字节保存。仅非 UTF-8 值改用 Base64，并在同一行标明编码。 */
-static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
+/* 在复制前扣除字段占用的输出字节。日志字段允许非 UTF-8，按带补位的 Base64 长度计算。 */
+static bool Table_ReadText(sqlite3_stmt* stmt, int col, size_t* remaining, xstrview* raw, size_t* base64Size)
 {
 	const char* text = (const char*)sqlite3_column_text(stmt, col);
 	if (!text && sqlite3_column_type(stmt, col) != SQLITE_NULL) return false;
-	xstrview raw = xrtStrViewN(text ? text : "", sqlite3_column_bytes(stmt, col));
-	if (raw.Size >= *remaining) return false;
-	bool utf8 = xrtUtf8Valid(raw, NULL);
-	size_t bytes = raw.Size;
-	/* Base64 长度含补位。UTF-8 转义的额外开销仍由 JSON 编码器检查。 */
-	if (!utf8 && (!xrtBase64Encode(raw.Data, raw.Size, NULL, 0, &bytes, NULL) || bytes >= *remaining)) return false;
+	*raw = xrtStrViewN(text ? text : "", sqlite3_column_bytes(stmt, col));
+	size_t bytes = raw->Size;
+	if (bytes >= *remaining) return false;
+	if (base64Size) *base64Size = 0;
+	if (base64Size && !xrtUtf8Valid(*raw, NULL)) {
+		if (!xrtBase64Encode(raw->Data, raw->Size, NULL, 0, &bytes, NULL) || bytes >= *remaining) return false;
+		*base64Size = bytes;
+	}
 	*remaining -= bytes;
-	if (utf8) return ValueSetOwn(row, key, xrtValueString(raw));
+	return true;
+}
+
+static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
+{
+	xstrview raw;
+	size_t bytes;
+	if (!Table_ReadText(stmt, col, remaining, &raw, &bytes)) return false;
+	if (!bytes) return ValueSetOwn(row, key, xrtValueString(raw));
 	char* encoded = xrtBase64EncodeNew(raw.Data, raw.Size, NULL);
 	char* field = xrtFormat("%sEncoding", key);
 	bool ok = encoded && field && ValueSetText(row, field, "base64") &&

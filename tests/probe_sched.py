@@ -62,10 +62,31 @@ def check_recovery(site, port):
                 for text in (b'\xff', b'\t' * 1100):
                     with db:
                         db.execute('UPDATE sched_task SET customText=CAST(? AS TEXT) WHERE id=?', (text, task))
-                    code, _, body = smoke.request(port, 'GET', detail, cookie=cookie)
-                    assert code == 500 and not json.loads(body)['result']
+                    for url in (detail, f'/admin/sched/export?id={task}'):
+                        code, headers, body = smoke.request(port, 'GET', url, cookie=cookie)
+                        assert code == 500 and 'Content-Disposition' not in headers and not json.loads(body)['result']
+                # A stored NUL must not silently shorten either the detail or the exported configuration.
                 with db:
-                    db.execute("UPDATE sched_task SET customText='' WHERE id=?", (task,))
+                    db.execute('UPDATE sched_task SET customText=?,onceAt=? WHERE id=?', ('a\0b', 2**54 + 7, task))
+                code, _, body = smoke.request(port, 'GET', detail, cookie=cookie)
+                config = json.loads(body)['data']
+                assert code == 200 and config['customText'] == 'a\0b' and config['onceAt'] == 2**54 + 7
+                selected = '/admin/sched/export_selected'
+                code, headers, body = smoke.request(port, 'POST', selected, {'ids': [task, task]}, cookie)
+                assert code == 200 and 'sched_tasks.json' in headers['Content-Disposition']
+                assert json.loads(body) == [{k: v for k, v in config.items() if k not in ('id', 'enabled', 'onceAtText')}]
+                # Replacing the escaped NUL with plain ASCII saves five bytes.
+                exact = 2048 - len(body) + 8
+                for extra in (0, 1):
+                    with db:
+                        db.execute('UPDATE sched_task SET customText=? WHERE id=?', ('x' * (exact + extra), task))
+                    code, headers, edge = smoke.request(port, 'GET', f'/admin/sched/export?id={task}', cookie=cookie)
+                    if extra:
+                        assert code == 500 and 'Content-Disposition' not in headers and not json.loads(edge)['result']
+                    else:
+                        assert code == 200 and len(edge) == 2048 and json.loads(edge)[0]['customText'] == 'x' * exact
+                with db:
+                    db.execute("UPDATE sched_task SET customText='',onceAt=0 WHERE id=?", (task,))
                 code, _, body = smoke.request(port, 'GET', detail, cookie=cookie)
                 assert code == 200 and json.loads(body)['data']['codeText'] == 'echo lost'
                 # Fail while reading the older row or while escaping it. Never publish a prefix.
@@ -117,6 +138,14 @@ def check_recovery(site, port):
                 code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)
                 binary, = json.loads(body)
                 assert code == 200 and binary['messageEncoding'] == 'base64' and len(binary['message']) == 1068
+                with db:
+                    db.execute('UPDATE sched_run_log SET stdoutText=?,stderrText=?,message=? WHERE taskId=0',
+                               (b'\xff', b'\x80\x81', '中\0文'))
+                code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)
+                mixed, = json.loads(body)
+                assert code == 200 and mixed['stdoutEncoding'] == mixed['stderrEncoding'] == 'base64'
+                assert (mixed['stdout'], mixed['stderr'], mixed['message']) == ('/w==', 'gIE=', '中\0文')
+                assert 'messageEncoding' not in mixed
                 print('PASS oversized audit pages discard partial results and release the cursor')
                 for lock in ('writer', 'reader'):
                     check_worker(site, port, cookie, lock)
