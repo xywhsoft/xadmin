@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from mainline_recovery_e2e import server, spare_port
+from write_regression import without_audit
 import smoke
 
 
@@ -420,7 +421,16 @@ def main(tls=False):
             sent = send(kind, ids)
             recipients = sql('SELECT memberId FROM notify_recipient WHERE messageId=? ORDER BY id', (sent['id'],))
             assert sent['recipientCount'] == len(expected) and [r[0] for r in recipients] == expected
-        assert send('groups', f'{group},2,2', mail=True) == {'created': 2, 'skipped': 1}
+        database = target / 'data/db/main.db'
+        with without_audit(port, database, ck, r, '/admin/member/mail'), \
+                closing(sqlite3.connect(database)) as writer, ThreadPoolExecutor(1) as pool:
+            with writer:
+                writer.execute("UPDATE member SET email='new@example.invalid' WHERE id=9101")
+                batch = pool.submit(send, 'groups', f'{group},2,2', mail=True)
+                time.sleep(.2)
+                assert not batch.done()
+            assert batch.result() == {'created': 2, 'skipped': 1}
+        assert sql('SELECT toEmail FROM mail_task WHERE memberId=9101') == [('new@example.invalid',)]
         assert sql('SELECT memberId,status FROM mail_task ORDER BY id') == [(mid, 'pending'), (9101, 'pending')]
         queue = '/admin/member/mail/status'
         sql('ALTER TABLE mail_task RENAME TO offline')
