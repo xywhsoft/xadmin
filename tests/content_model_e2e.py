@@ -82,6 +82,7 @@ def main():
         assert not sql("SELECT id FROM menu WHERE title='Content Model' AND isDelete=0")
         assert sql(f"SELECT count(*) FROM menu WHERE parent={old[0][0]} AND href LIKE '/admin/view/content%'") == [(4,)]
     # Simulate a previous installation with the raw target column index.
+    sql("DROP INDEX idx_content_model_active_time")
     sql("DROP INDEX idx_content_model_target")
     sql("CREATE INDEX idx_content_model_generated_plugin ON content_model(generated_plugin_xid)")
     # A restored group can have a higher ID than its model link. Keep both IDs and skip unchanged writes.
@@ -97,6 +98,9 @@ def main():
         plan = sql("EXPLAIN QUERY PLAN SELECT 1 FROM content_model WHERE status<>'deleted' AND xid<>'qa.other' "
                    "AND COALESCE(NULLIF(generated_plugin_xid,''),xid)='QA.MODEL' COLLATE NOCASE LIMIT 1")
         assert any('SEARCH' in row[3] and 'idx_content_model_target' in row[3] for row in plan), plan
+        plan = sql("EXPLAIN QUERY PLAN SELECT id,spec_json FROM content_model WHERE status<>'deleted' "
+                   "ORDER BY update_time DESC,id DESC LIMIT 20 OFFSET 100")
+        assert 'idx_content_model_active_time' in str(plan) and 'TEMP B-TREE' not in str(plan), plan
         assert sql(f"SELECT count(*) FROM menu WHERE parent={group} AND href LIKE '/admin/view/content%'") == [(4,)]
         sql("DROP TRIGGER unchanged")
         _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
@@ -263,6 +267,11 @@ def main():
             call('content/save', conflict, False)
             assert call('content/advisor', conflict)['status'] == 'error'
         assert call('content/save', wide)['unchanged']
+        sql('UPDATE content_model SET update_time=123')
+        visible = sql("SELECT id FROM content_model WHERE status<>'deleted' ORDER BY id DESC")
+        for page, (expected_id,) in enumerate(visible, 1):
+            listing = call(f'content/types?overview=1&limit=1&page={page}')
+            assert listing['count'] == len(visible) and listing['items'][0]['id'] == expected_id
     print('PASS model preflight, revision conflicts, busy commit rollback, deletion atomicity and retry')
 
 
