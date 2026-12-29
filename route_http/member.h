@@ -46,7 +46,8 @@ void Request_View_Member_User_Edit(XS_ServerObject objServer, XS_HostObject objH
 			ValueSetText(tblInfo, "username", (str)sqlite3_column_text(stmt_member_get, 1));
 			ValueSetInt(tblInfo, "groupId", sqlite3_column_int64(stmt_member_get, 2));
 			ValueSetInt(tblInfo, "authLevel", sqlite3_column_int64(stmt_member_get, 3));
-			Member_SetBalance(tblInfo,id,sqlite3_column_int64(stmt_member_get,4));
+			if (!Member_SetBalance(tblInfo,id,sqlite3_column_int64(stmt_member_get,4)))
+				ValueSetText(tblInfo, "balance", "不可用");
 			ValueSetText(tblInfo, "nickname", (str)sqlite3_column_text(stmt_member_get, 5));
 			ValueSetText(tblInfo, "email", (str)sqlite3_column_text(stmt_member_get, 6));
 			ValueSetText(tblInfo, "phone", (str)sqlite3_column_text(stmt_member_get, 7));
@@ -82,15 +83,13 @@ void Request_View_Member_User_Balance(XS_ServerObject objServer, XS_HostObject o
 		if ( sqlite3_step(stmt_member_get) == SQLITE_ROW ) {
 			ValueSetInt(tblInfo, "id", sqlite3_column_int64(stmt_member_get, 0));
 			ValueSetText(tblInfo, "username", (str)sqlite3_column_text(stmt_member_get, 1));
-			Member_SetBalance(tblInfo,id,sqlite3_column_int64(stmt_member_get,4));
-			int64 balance=ValueInt(tblInfo,"balance");
-			// 转换为元，保留两位小数
-			char sBalanceYuan[32];
-			snprintf(sBalanceYuan, sizeof(sBalanceYuan), "%.2f", balance / 100.0);
-			ValueSetText(tblInfo, "balanceYuan", sBalanceYuan);
+			char balance[32] = "不可用";
+			if (Member_SetBalance(tblInfo,id,sqlite3_column_int64(stmt_member_get,4)))
+				snprintf(balance, sizeof(balance), "%.2f 元", ValueInt(tblInfo,"balance") / 100.0);
+			ValueSetText(tblInfo, "balanceYuan", balance);
 		}
 		sqlite3_reset(stmt_member_get);
-		if ( sqlite3_column_count(stmt_member_get) >= 0 && ValueCount(tblInfo) == 0 ) {
+		if ( ValueCount(tblInfo) == 0 ) {
 			/* L6：查无记录渲染 404（与 edit 视图守卫同款，原为空表单 200） */
 			xrtValueRelease(tblInfo);
 			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");

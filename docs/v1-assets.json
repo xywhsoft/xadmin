@@ -140,7 +140,7 @@
     "source": "dev/v1/hosts/xadmin/data/page/member/user.html",
     "target": "page/member/user.html",
     "sha256": "daa590af12d61c21b403875c72b40834e3f349436395bf636dc61c2872b22890",
-    "target_sha256": "294c81ff043781bf5a5611a475cf8090caca05b9d381e49f59569273d5aacfb4"
+    "target_sha256": "8c65949e1cdf508e1512c28f119f2ced2f1035fa8ecdcab001678109e3ca46ba"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/model/add.html",
@@ -369,7 +369,7 @@
     "source": "dev/v1/hosts/xadmin/data/template/member/user_balance.html",
     "target": "template/member/user_balance.html",
     "sha256": "f62abdd8f6b04096bfb534bb47242d87d1f57eecc861fa71d5311b8fdf3a314e",
-    "target_sha256": "2c6d1700535edd2e1673ea58e8e79255e36f82a205f3de9adaafdf44585d4a2b"
+    "target_sha256": "6226ae3767c921cbe700da3743bfc0a7c0a77e3a8d74970a232fa77e1265c243"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/template/member/user_edit.html",

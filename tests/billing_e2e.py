@@ -85,6 +85,15 @@ def main():
         db=target/'data/db/plugin/billing/plugin.db'
         assert account()['cash_micros']==1230000
         balance_path='/admin/member/user/balance'
+        def check_views(cents):
+            rows=call('GET','/admin/member/user?search=billing_member',cookie=admin)[0]
+            row,=rows
+            assert row['id']==owner and row['balance_available'] is (cents is not None) and row['balance']==cents
+            for view,value in [('balance',f'{cents / 100:.2f} 元' if cents is not None else '不可用'),
+                               ('edit',str(cents) if cents is not None else '不可用')]:
+                status,_,page=request(args.port,'GET',f'/admin/view/member/user/{view}?id={owner}',cookie=admin)
+                assert status==200 and f'value="{value}"'.encode() in page, (view,status,value)
+        check_views(123)
         def change(kind,amount):
             return call('POST',balance_path,{'id':owner,'type':kind,'amount':amount,'remark':'admin test'},admin)[2]['result']
         assert change(2,30) and account()['cash_micros']==930000
@@ -93,6 +102,9 @@ def main():
         assert not change(2,84) and snapshot()==before
         assert change(1,40) and account()['cash_micros']==1230000
         assert sql(db,'SELECT amount FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT 3',(owner,))==[(400000,),(-100000,),(-300000,)]
+        assert change(2,123)
+        check_views(0)
+        assert change(1,123)
         print('PASS managed admin debits, overdraft and signed cash ledger')
         adjust={'member_id':owner,'amount_micros':1000000,'operation_id':'topup.1','reason':'Test topup'}
         mutate('/admin/billing/adjust',adjust,status=200);mutate('/admin/billing/adjust',adjust)
@@ -285,6 +297,9 @@ def main():
         manage('disable','billing')
         call('GET','/api/v1/balance',headers=bearer,status=503)
         call('GET',history+'9223372036854775807',headers=bearer,status=503)
+        check_views(None)
+        assert not change(2,1)
+        print('PASS unavailable wallet remains distinct from zero and rejects changes')
         assert sql(target/'data/db/main.db','SELECT balance FROM member WHERE id=?',(owner,))[0][0]==123
         print('PASS migration, single balance authority, micro-unit cash, atomic holds, insufficient funds, idempotent settle/refund, credit expiry, unknown-cost release, membership renewal, restart and immutable ledger')
     finally:

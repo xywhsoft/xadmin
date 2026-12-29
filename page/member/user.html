@@ -95,7 +95,10 @@
 					{field:'nickname', width:140, title: '昵称'},
 					{width:120, title: '用户组', templet: function(d){ return '<span class="layui-badge layui-bg-blue">' + getGroupName(d.groupId, d.groupName) + '</span>'; }},
 					{width:100, title: '权限级别', templet: '<span class="layui-badge layui-bg-orange">{{= d.authLevel }}</span>'},
-					{width:120, title: '余额(元)', templet: function(d){ return '<span class="layui-badge layui-bg-green">' + (d.balance / 100).toFixed(2) + '</span>'; }},
+					{width:120, title: '余额(元)', templet: function(d){
+						if (d.balance_available === false || d.balance == null) return '不可用';
+						return '<span class="layui-badge layui-bg-green">' + (d.balance / 100).toFixed(2) + '</span>';
+					}},
 					{width:100, title: '状态', templet: function(d){ return d.status == 1 ? '<span class="layui-badge layui-bg-green">正常</span>' : '<span class="layui-badge layui-bg-gray">禁用</span>'; }},
 					{field:'phone_verified', width:110, title:'手机验证', templet: function(d){return securityBadge(d.phone_verified, d.phone);}},
                     {field:'email_verified', width:110, title:'邮箱验证', templet: function(d){return securityBadge(d.email_verified, d.email);}},
