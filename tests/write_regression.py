@@ -116,6 +116,13 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             search = f'{path}?search={value}&limit=1'
             _, page = call('GET', search)
             assert page['count'] == 1 and page['data'][0]['id'] == row_id, page
+            if table == 'user':
+                assert page['data'][0]['user'] == value and page['data'][0]['role'] == fields['role']
+            elif table != 'member':
+                desc = '中文\0tail\n"test"'
+                execute(f'UPDATE {table} SET desc=? WHERE id=?', (desc, row_id))
+                assert call('GET', search)[1]['data'][0]['desc'] == desc
+                execute(f'UPDATE {table} SET desc=? WHERE id=?', (page['data'][0]['desc'], row_id))
             # The distinguishing suffix must survive a long URL-encoded LIKE pattern.
             pattern = path + '?search=' + '%25' * 130
             assert call('GET', pattern + value)[1]['data'][0]['id'] == row_id
@@ -494,7 +501,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     execute('DELETE FROM auth WHERE id=?', (orphan,))
     uri_id = execute("INSERT INTO uris(uri,plugin_xid,namespace,isPersistent) VALUES('/__write/plugin','write_demo','write_ns',1)")
     path = '/admin/auth/uris?plugin=write_demo&search=write_ns'
-    owners = ['2', '10', '', None, '10']
+    owners = ['2', '10', '', None, '10', 'test\0plugin']
     for i, owner in enumerate(owners):
         execute('INSERT INTO uris(uri,plugin_xid) VALUES(?,?)', (f'/__write/owner/{i}', owner))
     expected = query("SELECT DISTINCT plugin_xid FROM uris WHERE plugin_xid<>'' ORDER BY plugin_xid")
@@ -502,6 +509,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     execute("DELETE FROM uris WHERE uri GLOB '/__write/owner/*'")
     _, listing = call('GET', path)
     assert listing['count'] == 1 and listing['data'][0]['id'] == uri_id and 'write_demo' in listing['plugins']
+    assert listing['data'][0]['routeActive'] is True
     _, empty = call('GET', path + '&limit=100&page=9223372036854775807')
     assert empty['count'] == 1 and not empty['data'] and empty['plugins'] == listing['plugins']
     assert call('GET', '/admin/auth/uris?plugin=__core__&search=write_ns')[1]['count'] == 0

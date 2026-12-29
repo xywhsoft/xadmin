@@ -293,6 +293,18 @@ def route_recovery():
             _, headers, _ = request(port, 'POST', '/admin/login',
                                     {'username': USER, 'password': client_hash(USER, PASSWORD)})
             cookie = headers['Set-Cookie'].split(';')[0]
+            # A later row can fail in the snapshot or while writing escaped JSON.
+            with db:
+                db.execute("INSERT INTO role(name,isDelete) VALUES('first',0),('second',0)")
+            for text in ('x' * 65536, '\t' * 33000, 'valid'):
+                with db:
+                    db.execute("UPDATE role SET desc=? WHERE name='second'", (text,))
+                status, _, raw = request(port, 'GET', '/admin/auth/role?limit=100', cookie=cookie)
+                reply = json.loads(raw)
+                if text == 'valid':
+                    assert status == 200 and reply['data'][-1]['desc'] == text
+                else:
+                    assert status == 500 and not reply['result'] and 'data' not in reply
             check_form_limit(site, port, cookie)
             check_menu_tree(port, db, cookie)
     print('PASS route synchronization rollback, legacy rows and restart')

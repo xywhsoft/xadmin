@@ -95,17 +95,16 @@ void API_Notify_List(XS_ServerObject objServer, XS_HostObject objHost, XS_Reques
 	query.id = ValueInt(objSession, "id");
 	query.prepared = &notifyInbox;
 	query.maxLimit = INT64_MAX;
-	int64 count;
-	xvalue* data = Table_Read(objReq, &query, &count);
-	if (!data) {
+	TablePage page = {0};
+	if (!Table_Read(objReq, &query, &page)) {
 		XA_Reply(objResp, 500, "Inbox query failed", NULL, NULL);
 		return;
 	}
 	xvalue* result = ValueObject();
 	bool ok = result && ValueSetInt(result, "code", 0) && ValueSetText(result, "msg", "success")
-		&& ValueSetInt(result, "count", count);
-	if (ok) ok = ValueSetOwn(result, "data", data);
-	else xrtValueRelease(data);
+		&& ValueSetInt(result, "count", page.count);
+	if (ok) ok = ValueSetOwn(result, "data", page.data);
+	else xrtValueRelease(page.data);
 	size_t size = 0;
 	char* json = ok ? Http_JsonBody(objResp, result, &size) : NULL;
 	if (json) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, size);

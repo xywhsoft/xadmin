@@ -358,22 +358,10 @@ void Request_View_Member_Group_Edit(XS_ServerObject objServer, XS_HostObject obj
 	Auth_EditSubject(objReq, objResp, stmt_mgroup_get, &G_MemberCatalog, "member/group_edit.html");
 }
 
-static void Member_FillNamedRow(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "name", (str)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 2));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 3));
-	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 4));
-}
-
-static void Member_FillGroup(xvalue* row, sqlite3_stmt* stmt)
-{
-	Member_FillNamedRow(row, stmt);
-	ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 6));
-	ValueSetInt(row, "userCount", sqlite3_column_int64(stmt, 7));
-}
+static const TableColumn Member_GroupColumns[] = {
+	{"id", TABLE_INT}, {"name"}, {"desc"}, {"createTime", TABLE_TIME}, {"updateTime", TABLE_TIME},
+	{"authLevel", TABLE_INT}, {"authCount", TABLE_INT}, {"userCount", TABLE_INT}
+};
 
 void Request_Member_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
@@ -382,7 +370,8 @@ void Request_Member_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.authLevel,"
 			"CASE WHEN json_valid(m.authList) THEN json_array_length(m.authList) ELSE 0 END,"
 			"(SELECT count(*) FROM member u WHERE u.groupId=m.id AND u.isDelete=0)",
-			"memberGroup m WHERE m.isDelete=0", "m.id", Member_FillGroup, 0, {NULL}, 10
+			"memberGroup m WHERE m.isDelete=0", "m.id", .defaultLimit=10,
+			.format={TABLE_FIELDS(Member_GroupColumns)}
 		};
 		Table_SearchPage(objReq, objResp, &query, "memberGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
@@ -488,12 +477,10 @@ void Request_View_Member_AuthGroup_Edit(XS_ServerObject objServer, XS_HostObject
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
-static void Member_FillAuthGroup(xvalue* row, sqlite3_stmt* stmt)
-{
-	Member_FillNamedRow(row, stmt);
-	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 6));
-}
+static const TableColumn Member_AuthGroupColumns[] = {
+	{"id", TABLE_INT}, {"name"}, {"desc"}, {"createTime", TABLE_TIME}, {"updateTime", TABLE_TIME},
+	{"sort", TABLE_INT}, {"authCount", TABLE_INT}
+};
 
 void Request_Member_AuthGroup(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
@@ -501,7 +488,8 @@ void Request_Member_AuthGroup(XS_ServerObject objServer, XS_HostObject objHost, 
 		TableQuery query = {
 			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.sort,"
 			"(SELECT count(*) FROM memberAuth a WHERE a.groupID=m.id AND a.isDelete=0)",
-			"memberAuthGroup m WHERE m.isDelete=0", "m.sort,m.id", Member_FillAuthGroup, 0, {NULL}, 10
+			"memberAuthGroup m WHERE m.isDelete=0", "m.sort,m.id", .defaultLimit=10,
+			.format={TABLE_FIELDS(Member_AuthGroupColumns)}
 		};
 		Table_SearchPage(objReq, objResp, &query, "memberAuthGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
@@ -569,13 +557,10 @@ void Request_View_Member_Auth_Edit(XS_ServerObject objServer, XS_HostObject objH
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
-static void Member_FillAuth(xvalue* row, sqlite3_stmt* stmt)
-{
-	Member_FillNamedRow(row, stmt);
-	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(row, "groupID", sqlite3_column_int64(stmt, 6));
-	ValueSetText(row, "groupName", (str)sqlite3_column_text(stmt, 7));
-}
+static const TableColumn Member_AuthColumns[] = {
+	{"id", TABLE_INT}, {"name"}, {"desc"}, {"createTime", TABLE_TIME}, {"updateTime", TABLE_TIME},
+	{"sort", TABLE_INT}, {"groupID", TABLE_INT}, {"groupName"}
+};
 
 void Request_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
@@ -583,7 +568,8 @@ void Request_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		TableQuery query = {
 			"m.id,m.name,m.desc,m.createTime,m.updateTime,m.sort,m.groupID,"
 			"(SELECT g.name FROM memberAuthGroup g WHERE g.id=m.groupID)",
-			"memberAuth m WHERE m.isDelete=0", "m.sort,m.id", Member_FillAuth, 0, {NULL}, 10
+			"memberAuth m WHERE m.isDelete=0", "m.sort,m.id", .defaultLimit=10,
+			.format={TABLE_FIELDS(Member_AuthColumns)}
 		};
 		Table_SearchPage(objReq, objResp, &query, "memberAuth m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {

@@ -16,7 +16,7 @@ static bool Auth_CompileSQL(void)
 		printf("[auth] list indexes: %s\n", sqlite3_errmsg(G_DB));
 
 	if (!DB_PrepareList(&authUsers,
-		"u.id,u.user,u.role,u.authLevel,u.createTime,u.updateTime,(SELECT name FROM role WHERE id=u.role)",
+		"u.id,u.role,u.authLevel,u.user,u.createTime,u.updateTime,(SELECT name FROM role WHERE id=u.role)",
 		"user u WHERE u.isDelete=0", " AND u.user LIKE ?1", "u.id")) return false;
 	if (!DB_PrepareList(&authRoles,
 		"r.id,r.name,r.desc,r.authList,r.authLevel,r.createTime,r.updateTime,"

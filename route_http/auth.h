@@ -84,22 +84,17 @@ void Request_View_Auth_User_Edit(XS_ServerObject objServer, XS_HostObject objHos
 
 
 
-static void Auth_FillUser(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetInt(row, "role", sqlite3_column_int64(stmt, 2));
-	ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 3));
-	ValueSetText(row, "user", (str)sqlite3_column_text(stmt, 1));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 4));
-	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 5));
-	ValueSetText(row, "roleName", (str)sqlite3_column_text(stmt, 6));
-}
+static const TableColumn Auth_UserColumns[] = {
+	{"id", TABLE_INT}, {"role", TABLE_INT}, {"authLevel", TABLE_INT}, {"user"}, {"createTime", TABLE_TIME},
+	{"updateTime", TABLE_TIME}, {"roleName"}
+};
 
 // user 主接口
 void Request_Auth_User(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &authUsers, (TableQuery){.fill=Auth_FillUser, .message="用户数据获取成功！"});
+		Table_List(objReq, objResp, &authUsers, (TableQuery){
+			.format={TABLE_FIELDS(Auth_UserColumns), "用户数据获取成功！"}});
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		
 		// 添加用户
@@ -460,24 +455,18 @@ void Request_View_Auth_Role_Edit(XS_ServerObject objServer, XS_HostObject objHos
 	Auth_EditSubject(objReq, objResp, stmt_role_get, &G_AdminCatalog, "auth/role_edit.html");
 }
 
-static void Auth_FillRole(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "name", (str)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 2));
-	ValueSetText(row, "authList", (str)sqlite3_column_text(stmt, 3));
-	ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 4));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5));
-	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 6));
-	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 7));
-	ValueSetInt(row, "userCount", sqlite3_column_int64(stmt, 8));
-}
+static const TableColumn Auth_RoleColumns[] = {
+	{"id", TABLE_INT}, {"name"}, {"desc"}, {"authList"}, {"authLevel", TABLE_INT},
+	{"createTime", TABLE_TIME}, {"updateTime", TABLE_TIME}, {"authCount", TABLE_INT},
+	{"userCount", TABLE_INT}
+};
 
 // role 主接口
 void Request_Auth_Role(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &authRoles, (TableQuery){.fill=Auth_FillRole, .message="角色数据获取成功！"});
+		Table_List(objReq, objResp, &authRoles, (TableQuery){
+			.format={TABLE_FIELDS(Auth_RoleColumns), "角色数据获取成功！"}});
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		
 		// 添加角色
@@ -695,16 +684,10 @@ void Request_View_Auth_Group_Edit(XS_ServerObject objServer, XS_HostObject objHo
 
 
 
-static void Auth_FillGroup(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "name", (str)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 2));
-	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 3));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 4));
-	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 6));
-}
+static const TableColumn Auth_GroupColumns[] = {
+	{"id", TABLE_INT}, {"name"}, {"desc"}, {"sort", TABLE_INT}, {"createTime", TABLE_TIME},
+	{"updateTime", TABLE_TIME}, {"authCount", TABLE_INT}
+};
 
 /* 分类与分组的新增、编辑使用相同的字段顺序。分组多一个前置 groupID，
  * 末项在新增时为更新时间，编辑时为记录 ID。保留前后台不同的缺省描述。 */
@@ -751,7 +734,8 @@ static bool Auth_SavePermission(XS_RequestObject req, XS_ResponseObject resp,
 void Request_Auth_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &authGroups, (TableQuery){.fill=Auth_FillGroup, .message="权限分类数据获取成功！"});
+		Table_List(objReq, objResp, &authGroups, (TableQuery){
+			.format={TABLE_FIELDS(Auth_GroupColumns), "权限分类数据获取成功！"}});
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		if (!Auth_SavePermission(objReq, objResp, stmt_group_add, stmt_group_put, "权限分类", false, NULL)) return;
 		Auth_ClearCatalog(&G_AdminCatalog);
@@ -875,23 +859,17 @@ void Request_View_Auth_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHos
 
 
 
-static void Auth_FillAuth(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetInt(row, "groupID", sqlite3_column_int64(stmt, 1));
-	ValueSetText(row, "name", (str)sqlite3_column_text(stmt, 2));
-	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 3));
-	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 4));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5));
-	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 6));
-	ValueSetText(row, "groupName", (str)sqlite3_column_text(stmt, 7));
-}
+static const TableColumn Auth_AuthColumns[] = {
+	{"id", TABLE_INT}, {"groupID", TABLE_INT}, {"name"}, {"desc"}, {"sort", TABLE_INT},
+	{"createTime", TABLE_TIME}, {"updateTime", TABLE_TIME}, {"groupName"}
+};
 
 // auth 主接口
 void Request_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &authPermissions, (TableQuery){.fill=Auth_FillAuth, .message="权限分组数据获取成功！"});
+		Table_List(objReq, objResp, &authPermissions, (TableQuery){
+			.format={TABLE_FIELDS(Auth_AuthColumns), "权限分组数据获取成功！"}});
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		if (!Auth_SavePermission(objReq, objResp, stmt_auth_add, stmt_auth_put, "权限组", true, NULL)) return;
 		Auth_ClearCatalog(&G_AdminCatalog);
@@ -1001,41 +979,24 @@ void Request_View_Auth_URIs_Edit(XS_ServerObject objServer, XS_HostObject objHos
 
 
 
-static void Auth_FillURIs(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetInt(row, "authID", sqlite3_column_int64(stmt, 1));
-	ValueSetText(row, "uri", (str)sqlite3_column_text(stmt, 2));
-	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 3));
-	ValueSetInt(row, "isBackend", sqlite3_column_int64(stmt, 4));
-	ValueSetInt(row, "needAuth", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(row, "needLog", sqlite3_column_int64(stmt, 6));
-	ValueSetInt(row, "keepActive", sqlite3_column_int64(stmt, 7));
-	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 8));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 9));
-	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 10));
-	ValueSetText(row, "authName", (str)sqlite3_column_text(stmt, 11));
-	ValueSetText(row, "memberAuthName", (str)sqlite3_column_text(stmt, 12));
-	ValueSetInt(row, "isPersistent", sqlite3_column_int64(stmt, 13));
-	ValueSetText(row, "namespace", (str)sqlite3_column_text(stmt, 14));
-	ValueSetText(row, "pluginXid", (str)sqlite3_column_text(stmt, 15));
-	ValueSetInt(row, "pluginGeneration", sqlite3_column_int64(stmt, 16));
-	ValueSetBool(row, "routeActive", sqlite3_column_int(stmt, 17) != 0);
-}
+static const TableColumn Auth_URIsColumns[] = {
+	{"id", TABLE_INT}, {"authID", TABLE_INT}, {"uri"}, {"desc"}, {"isBackend", TABLE_INT},
+	{"needAuth", TABLE_INT}, {"needLog", TABLE_INT}, {"keepActive", TABLE_INT}, {"sort", TABLE_INT},
+	{"createTime", TABLE_TIME}, {"updateTime", TABLE_TIME}, {"authName"}, {"memberAuthName"},
+	{"isPersistent", TABLE_INT}, {"namespace"}, {"pluginXid"}, {"pluginGeneration", TABLE_INT},
+	{"routeActive", TABLE_BOOL}
+};
 
-static bool Auth_URIPlugins(xvalue* result)
+static bool Auth_URIPlugins(xjsonwriter* writer)
 {
-	xvalue* plugins = ValueArray();
-	if (!plugins) return false;
+	if (!xrtJsonWriterName(writer, xrtStrView("plugins")) || !xrtJsonWriterArray(writer)) return false;
 	int rc;
 	while ((rc = sqlite3_step(stmt_uris_plugins)) == SQLITE_ROW) {
-		str xid = (str)sqlite3_column_text(stmt_uris_plugins, 0);
-		if (!ValueArrayOwn(plugins, xrtValueString(xrtStrView(xid ? xid : "")))) break;
+		const char* xid = (const char*)sqlite3_column_text(stmt_uris_plugins, 0);
+		if (!xid || !xrtJsonWriterString(writer, xrtStrViewN(xid, sqlite3_column_bytes(stmt_uris_plugins, 0)))) break;
 	}
 	sqlite3_reset(stmt_uris_plugins);
-	if (rc == SQLITE_DONE) return ValueSetOwn(result, "plugins", plugins);
-	xrtValueRelease(plugins);
-	return false;
+	return rc == SQLITE_DONE && xrtJsonWriterEnd(writer);
 }
 
 // uris 主接口
@@ -1047,9 +1008,10 @@ void Request_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		bool single = *plugin && strcmp(plugin, "__all__") && strcmp(plugin, "__core__");
 		/* A current plugin fits one registration batch. For larger historical
 		 * results, read in sort order instead of sorting the entire plugin. */
-		Table_List(objReq, objResp, single ? &authPluginUris : &authUris, (TableQuery){.fill=Auth_FillURIs, .message="接口数据获取成功！",
+		Table_List(objReq, objResp, single ? &authPluginUris : &authUris, (TableQuery){
+			.format={TABLE_FIELDS(Auth_URIsColumns), "接口数据获取成功！", Auth_URIPlugins},
 			.orderedList=single ? &authUris : NULL, .maxSort=PLUGIN_ROUTES_MAX,
-			.filters={*plugin ? plugin : "__all__"}, .extra=Auth_URIPlugins});
+			.filters={*plugin ? plugin : "__all__"}});
 		if (plugin != local) xrtFree(plugin);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
 		

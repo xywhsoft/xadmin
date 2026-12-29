@@ -19,26 +19,22 @@ void Request_View_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 
 
-static bool Logs_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
-{
-	static const char* const fields[] = {"user", "ip", "uri", "method", "param", "body"};
-	if (!ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0))) return false;
-	for (int i = 0; i < TABLE_COLUMN_COUNT(fields); ++i)
-		if (!Table_LogText(row, fields[i], stmt, i + 1, remaining)) return false;
-	return DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7));
-}
+static const TableColumn Logs_Columns[] = {
+	{"id", TABLE_INT}, {"user", TABLE_LOG}, {"ip", TABLE_LOG}, {"uri", TABLE_LOG},
+	{"method", TABLE_LOG}, {"param", TABLE_LOG}, {"body", TABLE_LOG}, {"createTime", TABLE_TIME}
+};
 
-static bool Logs_ListInfo(xvalue* result)
+static bool Logs_ListInfo(xjsonwriter* writer)
 {
-	return ValueSetInt(result, "retentionDays", Global_Int("admin_log_retention_days"));
+	return xrtJsonWriterName(writer, xrtStrView("retentionDays")) && xrtJsonWriterInt(writer, Global_Int("admin_log_retention_days"));
 }
 
 // logs 主接口
 void Request_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Table_List(objReq, objResp, &logList, (TableQuery){.readLargeRow=Logs_FillRow,
-			.message="日志数据获取成功！", .extra=Logs_ListInfo});
+		Table_List(objReq, objResp, &logList, (TableQuery){
+			.format={TABLE_FIELDS(Logs_Columns), "日志数据获取成功！", Logs_ListInfo}});
 	} else {
 		
 		// 其他请求方法返回 404 页面
