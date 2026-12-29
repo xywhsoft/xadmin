@@ -1,14 +1,21 @@
 """Exercise real HTTP writes and inject failures only into the smoke database."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import sqlite3
 
 
 @contextmanager
+def db_transaction(database, **options):
+    # sqlite3's transaction context alone leaves the handle open while a traceback retains the frame.
+    with closing(sqlite3.connect(database, **options)) as db, db:
+        yield db
+
+
+@contextmanager
 def without_audit(port, database, cookie, request, uri):
     # Let a held reader reach the business commit instead of blocking the audit first.
-    with sqlite3.connect(database) as db:
+    with db_transaction(database) as db:
         db.row_factory = sqlite3.Row
         original = dict(db.execute('SELECT * FROM uris WHERE uri=?', (uri,)).fetchone())
 
@@ -27,14 +34,12 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     database = target / 'data/db/main.db'
 
     def query(sql, params=()):
-        with sqlite3.connect(database) as db:
+        with db_transaction(database) as db:
             return db.execute(sql, params).fetchall()
 
     def execute(sql, params=()):
-        with sqlite3.connect(database) as db:
-            cursor = db.execute(sql, params)
-            db.commit()
-            return cursor.lastrowid
+        with db_transaction(database) as db:
+            return db.execute(sql, params).lastrowid
 
     def call(method, path, data=None, auth=cookie, success=True):
         status, headers, body = request(port, method, path, data, auth)
@@ -486,7 +491,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     with fail('memberBalanceLog', 'INSERT'):
         call('POST', balance_path, payload, success=False)
     # An outer savepoint can fail to commit while another connection holds a reader.
-    with without_audit(port, database, cookie, request, balance_path), sqlite3.connect(database, timeout=0.5) as reader:
+    with without_audit(port, database, cookie, request, balance_path), db_transaction(database, timeout=0.5) as reader:
         reader.execute('BEGIN')
         reader.execute('SELECT id FROM member LIMIT 1').fetchone()
         status, _, waits = request(port, 'POST', '/__test/write-scope')

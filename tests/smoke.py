@@ -23,7 +23,7 @@ import importlib.util
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
-from write_regression import checks as write_checks, without_audit
+from write_regression import checks as write_checks, db_transaction, without_audit
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_EXECUTABLE = ROOT / ('xs.exe' if os.name == 'nt' else 'xs')
@@ -153,7 +153,7 @@ def fixture(port, protected=False, register_interval=0, source_db=None, *, legac
         uri = Path(source_db).resolve().as_uri() + '?mode=ro'
         with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(database)) as dst:
             src.backup(dst)
-    with closing(sqlite3.connect(database)) as db, db:
+    with db_transaction(database) as db:
         salt = 'migration-test-salt'
         pwd = hashlib.sha256((USER + salt + client_hash(USER, PASSWORD)).encode()).hexdigest().upper()
         now = legacy_now()
@@ -328,7 +328,7 @@ def checks(port, target, protected=False, functional_only=False):
     status, _, body = request(port, 'GET', '/admin/auth/user?search=smoke_added', cookie=cookie)
     rows = json.loads(body)['data']
     assert len(rows) == 1 and rows[0]['authLevel'] == 12 and 'pwd' not in rows[0] and 'salt' not in rows[0], rows
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         assert db.execute('select authLevel,isDelete from user where id=?', (uid,)).fetchone() == (12, 0)
         now = db.execute('select createTime from user where id=?', (uid,)).fetchone()[0]
         assert abs(now - time.time() * 1000000) < 10000000, now
@@ -336,7 +336,7 @@ def checks(port, target, protected=False, functional_only=False):
     assert status == 200 and b'smoke_added' in body
     status, _, body = request(port, 'DELETE', '/admin/auth/user?id=' + str(uid), cookie=cookie)
     assert status == 200 and json.loads(body)['result']
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         assert db.execute('select isDelete from user where id=?', (uid,)).fetchone()[0] == 1
     print('PASS administrator CRUD, template edit, old time format, soft deletion')
     # Read regression for all connected management families, including nested
@@ -531,12 +531,12 @@ def checks(port, target, protected=False, functional_only=False):
     global_menu = files['global.json']
     peer = global_menu['menuId']
     upper = 2**32 + peer
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         db.execute('UPDATE menu SET parent=? WHERE id=?', (upper + 1, peer))
     status, _, body = request(port, 'POST', '/admin/option/file/menu',
                               {'file': 'smoke_opt.json'}, cookie=cookie)
     assert json.loads(body)['result'] is True, body
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         link = db.execute("SELECT id FROM menu WHERE href='/admin/view/option?file=smoke_opt.json' AND isDelete=0").fetchone()[0]
         db.execute('UPDATE menu SET id=? WHERE id=?', (upper, link))
         db.execute('UPDATE menu SET parent=? WHERE id=?', (global_menu['menuParent'], peer))
@@ -551,7 +551,7 @@ def checks(port, target, protected=False, functional_only=False):
     option = target / 'data/options/smoke_opt.json'
     original = option.read_bytes()
     database = target / 'data/db/main.db'
-    with without_audit(port, database, cookie, request, '/admin/option/file'), sqlite3.connect(database) as db:
+    with without_audit(port, database, cookie, request, '/admin/option/file'), db_transaction(database) as db:
         db.execute(f'CREATE TRIGGER skip_menu BEFORE UPDATE ON menu WHEN OLD.id={upper} BEGIN SELECT RAISE(IGNORE); END')
         db.commit()
         for busy in (False, True):
@@ -567,7 +567,7 @@ def checks(port, target, protected=False, functional_only=False):
     status, _, body = request(port, 'DELETE', '/admin/option/file?file=smoke_opt.json', cookie=cookie)
     assert json.loads(body)['result'] is True, body
     assert not (target / 'data/options/smoke_opt.json').exists()
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         assert db.execute("SELECT COUNT(*) FROM menu WHERE href = "
                           "'/admin/view/option?file=smoke_opt.json' AND isDelete = 0").fetchone()[0] == 0
         assert db.execute('SELECT isDelete FROM menu WHERE id=?', (peer,)).fetchone() == (0,)
@@ -605,9 +605,9 @@ def checks(port, target, protected=False, functional_only=False):
     for field in ('phone', 'email', 'phone_verified_at', 'email_verified_at'):
         status, _, body = request(port, 'PUT', '/admin/member/user', {'id': 1, field: ''}, cookie=cookie)
         assert status == 400 and json.loads(body)['result'] is False, (field, status, body)
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         assert db.execute('SELECT count(*) FROM xadmin_migration WHERE component=?', ('identity',)).fetchone() == (1,)
-    with sqlite3.connect(target / 'data/db/identity-before-v1.db') as db:
+    with db_transaction(target / 'data/db/identity-before-v1.db') as db:
         assert db.execute("SELECT count(*) FROM sqlite_master WHERE name='xadmin_migration'").fetchone() == (0,)
     print('PASS account rules, case-insensitive uniqueness, dedicated-contact boundary and migration backup')
     status, _, body = request(port, 'POST', login_path, {'username': 'smoke_added', 'password': client_hash('smoke_added', PASSWORD)})
@@ -679,7 +679,7 @@ def checks(port, target, protected=False, functional_only=False):
     status, headers, body = request(port, 'POST', '/api/v1/login', {**fixed_payload, 'identifier': fixed_member})
     assert 'SameSite=Lax' in headers.get('Set-Cookie', ''), headers.get('Set-Cookie')
     fix_cookie = headers['Set-Cookie'].split(';')[0]
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         fix_id = db.execute('SELECT id FROM member WHERE username=?', (fixed_member,)).fetchone()[0]
     status, _, body = request(port, 'PUT', '/admin/member/user', {
         'id': fix_id, 'groupId': 1, 'authLevel': 0, 'nickname': 'n', 'avatar': '', 'status': 0}, cookie=cookie)
@@ -687,28 +687,28 @@ def checks(port, target, protected=False, functional_only=False):
     assert request(port, 'GET', '/api/v1/profile', cookie=fix_cookie)[0] == 401
     status, _, body = request(port, 'POST', '/api/v1/login', {**fixed_payload, 'identifier': fixed_member})
     assert json.loads(body)['code'] != 0, body
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         assert db.execute('SELECT status FROM member WHERE id=?', (fix_id,)).fetchone()[0] == 0
     # F2: masked routes keep no body; unmasked routes keep byte-exact bodies.
     status, _, body = request(port, 'POST', '/admin/member/user', {
         'username': 'fix_masked', 'password': PASSWORD,
         'groupId': 1}, cookie=cookie)
     assert json.loads(body)['result'], body
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         row = db.execute("SELECT body FROM logs WHERE uri='/admin/member/user' "
                          'ORDER BY id DESC LIMIT 1').fetchone()
         assert row == ('',), row
     status, _, body = request(port, 'POST', '/admin/auth/role', {
         'name': 'fix_role', 'desc': 'd', 'authList': '[]', 'authLevel': 0}, cookie=cookie)
     assert json.loads(body)['result'], body
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         row = db.execute("SELECT body FROM logs WHERE uri='/admin/auth/role' "
                          'ORDER BY id DESC LIMIT 1').fetchone()
         assert row and 'fix_role' in row[0], row
     # F7: guarded login attempts are audited with empty body.
     status, headers, _ = request(port, 'POST', login_path, {
         'username': USER, 'password': client_hash(USER, PASSWORD)})
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         rows = db.execute("SELECT body FROM logs WHERE uri = ? "
                           'ORDER BY id DESC LIMIT 1', (login_path,)).fetchall()
         assert rows and rows[0][0] == '', rows
@@ -717,11 +717,10 @@ def checks(port, target, protected=False, functional_only=False):
     assert status == 200 and len(json.loads(body)['data']) <= 100
     # F6: permission rebuild is O(routes+ΣauthList); a write stays fast with 20k roles.
     if not functional_only:
-        with sqlite3.connect(target / 'data/db/main.db') as db:
+        with db_transaction(target / 'data/db/main.db') as db:
             db.execute("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<20000) "
                        'INSERT INTO role(name,desc,authList,authLevel,createTime,updateTime,isDelete) '
                        "SELECT 'perf_seed_'||x,'','[]',0,?,?,0 FROM c", (legacy_now(), legacy_now()))
-            db.commit()
     status, _, body = request(port, 'POST', '/admin/auth/role', {
         'name': 'perf_gate', 'desc': '', 'authList': '[]', 'authLevel': 0}, cookie=cookie)
     gate_id = json.loads(body)['data']['id']
@@ -791,7 +790,7 @@ def checks(port, target, protected=False, functional_only=False):
     status, _, body = request(port, 'GET', '/api/plugin/hello-sdk/ping')
     assert json.loads(body)['message'] == 'changed-by-smoke', body
     # DB ledger: menu/auth/uris ownership + generation row
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         assert db.execute("SELECT COUNT(*) FROM menu WHERE plugin_xid='hello-sdk' AND isDelete=0").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM auth WHERE plugin_xid='hello-sdk' AND isDelete=0").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM authGroup WHERE plugin_xid='hello-sdk' AND isDelete=0").fetchone()[0] == 1
@@ -806,11 +805,11 @@ def checks(port, target, protected=False, functional_only=False):
     # reload = 全新插件镜像：插件内静态计数器归零，配置跨代保留
     state = json.loads(body)
     assert state['starts'] == 1 and state['message'] == 'changed-by-smoke', state
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         gen = db.execute("SELECT MAX(generation) FROM plugin_generation WHERE xid='hello-sdk'").fetchone()[0]
         assert gen == 2, gen
     # 注册幂等 upsert：reload 后 menu/authGroup/auth/uris 不累积重复行
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         q = lambda sql: db.execute(sql).fetchone()[0]
         assert q("SELECT COUNT(*) FROM menu WHERE plugin_xid='hello-sdk'") == 1, 'menu accumulated'
         assert q("SELECT COUNT(*) FROM authGroup WHERE plugin_xid='hello-sdk'") == 1, 'authGroup accumulated'
@@ -821,7 +820,7 @@ def checks(port, target, protected=False, functional_only=False):
     status, _, body = request(port, 'POST', '/admin/plugin/disable', {'name': 'hello-sdk'}, cookie=cookie)
     assert json.loads(body)['result'], body
     assert request(port, 'GET', '/api/plugin/hello-sdk/ping')[0] == 404
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         assert db.execute("SELECT COUNT(*) FROM menu WHERE plugin_xid='hello-sdk' AND isDelete=0").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM uris WHERE plugin_xid='hello-sdk'").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM plugin_resource WHERE xid='hello-sdk' AND status='active'").fetchone()[0] == 0
@@ -844,7 +843,7 @@ def checks(port, target, protected=False, functional_only=False):
     assert request(port, 'GET', '/api/v1/profile', cookie=cookies[0])[0] == 401, 'oldest session not evicted'
     assert request(port, 'GET', '/api/v1/profile', cookie=cookies[5])[0] == 200
     # R3: 管理员重置密码 -> 该账号全部会话撤销；当前会话自助改密 -> 保留自己
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with db_transaction(target / 'data/db/main.db') as db:
         r_id = db.execute('SELECT id FROM member WHERE username=?', (r_member,)).fetchone()[0]
     status, _, body = request(port, 'POST', '/admin/member/user/repwd', {
         'id': r_id, 'username': r_member, 'password': r_payload['password']}, cookie=cookie)
