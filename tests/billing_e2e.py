@@ -105,6 +105,15 @@ def main():
         assert change(2,123)
         check_views(0)
         assert change(1,123)
+        operation('reserve','admin.hold',1000000)
+        assert not change(2,30)
+        sql(db,"UPDATE reservation SET expires_at=1 WHERE request_id='admin.hold'")
+        with ignored('UPDATE OF state ON reservation'):
+            assert not change(2,30)
+        assert change(2,30)
+        assert sql(db,"SELECT state FROM reservation WHERE request_id='admin.hold'")==[('released',)]
+        assert sql(db,'SELECT cash,reserved FROM account WHERE member_id=?',(owner,))==[(930000,0)]
+        assert change(1,30)
         print('PASS managed admin debits, overdraft and signed cash ledger')
         adjust={'member_id':owner,'amount_micros':1000000,'operation_id':'topup.1','reason':'Test topup'}
         mutate('/admin/billing/adjust',adjust,status=200);mutate('/admin/billing/adjust',adjust)

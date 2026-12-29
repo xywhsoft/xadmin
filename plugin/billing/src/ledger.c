@@ -1,8 +1,9 @@
+static bool Billing_ReleaseHolds(int64_t owner);
 static int Billing_AdjustCash(int64_t owner,int64_t amount,const char* key,const char* reason,const char* actor)
 {
     if(!XP_Id(key,96) || !reason || strlen(reason)>256 || !actor || strlen(actor)>128 ||
         !amount || amount>XBILL_MAX_AMOUNT || amount<-XBILL_MAX_AMOUNT)return XBILL_INVALID;
-    if(!Billing_Ensure(owner) || !Billing_Begin())return XBILL_UNAVAILABLE;
+    if(!Billing_Ensure(owner) || (amount<0 && !Billing_ReleaseHolds(owner)) || !Billing_Begin())return XBILL_UNAVAILABLE;
     sqlite3_stmt* s=XP_SQL(G_DB,"SELECT member_id,amount,kind FROM ledger WHERE entry_key=?");XP_Bind(s,1,key);
     int rc=s?sqlite3_step(s):SQLITE_ERROR;
     if(rc==SQLITE_ROW){bool same=sqlite3_column_int64(s,0)==owner && sqlite3_column_int64(s,1)==amount &&
