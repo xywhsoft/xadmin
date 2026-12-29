@@ -298,10 +298,11 @@ void Attachment_Init(void)
 	xrtDirCreateAll(AttachmentPath);
 	Attachment_LoadHotlinkWhitelist();
 
-	/* 按时间浏览有效附件。上传者索引同时用于上传前的配额检查。 */
 	if (sqlite3_exec(G_DB,
 		"CREATE INDEX IF NOT EXISTS idx_attachment_recent ON attachment(createTime DESC, accessType) WHERE isDelete=0;"
+		/* 会员列表按时间、rowid 排序。配额单独覆盖 size，避免持写锁逐条回表。 */
 		"CREATE INDEX IF NOT EXISTS idx_attachment_uploader ON attachment(uploaderId, uploaderType, isDelete, createTime DESC);"
+		"CREATE INDEX IF NOT EXISTS idx_attachment_usage ON attachment(uploaderId,uploaderType,size) WHERE isDelete=0;"
 		/* 已购列表依赖同一会员下的 rowid 顺序。单件查询单独按两列定位，兼容历史重复订单。 */
 		"CREATE INDEX IF NOT EXISTS idx_attachment_order_member ON attachmentOrder(memberId);"
 		"CREATE INDEX IF NOT EXISTS idx_attachment_order_item ON attachmentOrder(attachmentXid,memberId);",
