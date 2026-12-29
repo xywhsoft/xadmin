@@ -578,9 +578,31 @@ def checks(port, target, protected=False, functional_only=False):
         try:
             payload = {'file': saved.name, 'data': dict(definition, title='replacement')}
             status, _, body = request(port, 'POST', api, payload, cookie)
+            # A different file can be saved but the unreadable file must not vanish from memory.
+            change = {'file': 'example.json', 'data': {'input_text': 'during-lock'}}
+            failed = json.loads(request(port, 'POST', '/admin/option', change, cookie)[2])
+            assert not failed['result'] and '重建配置缓存失败' in failed['message']
+            cache = json.loads(request(port, 'GET', '/admin/trace/option', cookie=cookie)[2])['data']
+            assert cache['example']['input_text'] == 'smoke-form-option' and cache['smoke_opt']['demo_text'] == 'a'
         finally:
             _winapi.CloseHandle(handle)
         assert status == 200 and not json.loads(body)['result'] and saved.read_bytes() == before
+        assert json.loads(request(port, 'POST', '/admin/option', change, cookie)[2])['result']
+        cache = json.loads(request(port, 'GET', '/admin/trace/option', cookie=cookie)[2])['data']
+        assert cache['example']['input_text'] == 'during-lock'
+    # Preserve nested values, including nulls, and notice equal-size edits with unchanged timestamps.
+    source = target / 'data/options/cache.json'
+    stamp = time.time_ns()
+    for char in ('a', 'b'):
+        value = [None, {'v': char + '\0b'}]
+        sample = {'namespace': 'nested', 'classList': [{'options': [{'name': 'data', 'value': value}]}]}
+        source.write_text(json.dumps(sample), encoding='utf-8')
+        os.utime(source, ns=(stamp, stamp))
+        change = {'file': 'example.json', 'data': example_values}
+        assert json.loads(request(port, 'POST', '/admin/option', change, cookie)[2])['result']
+        cache = json.loads(request(port, 'GET', '/admin/trace/option', cookie=cookie)[2])['data']
+        assert cache['nested']['data'] == value
+    source.unlink()
     status, _, body = request(port, 'POST', '/admin/option/file',
                               {'file': 'smoke_opt2.json', 'data': definition}, cookie=cookie)
     result = json.loads(body)

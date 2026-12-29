@@ -219,13 +219,6 @@ static bool Auth_CompileSQL(void)
 
 
 
-static bool XAdminValuePublishShared(xvalue* value)
-{
-	/* 兼容旧配置模块，当前版本在请求锁内交换缓存。 */
-	(void)value;
-	return true;
-}
-
 static void Auth_ClearCatalog(AuthCatalog* catalog)
 {
 	xrtValueRelease(catalog->groups);

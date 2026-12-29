@@ -16,19 +16,20 @@ static str Option_StrOrEmpty(str sText)
 
 /* 内建字段在读取时补齐，升级旧配置无需替换用户的 global.json。
  * 只有显式保存时才将补齐后的定义写回文件。 */
-static void Option_EnsureGlobalSettings(xvalue* config)
+static bool Option_EnsureGlobalSettings(xvalue* config)
 {
 	const char* ns = ValueText(config, "namespace");
 	xvalue* classes = ValueGet(config, "classList");
-	if (!ns || strcmp(ns, "global") || xrtValueType(classes) != XVALUE_ARRAY) return;
+	if (!ns || strcmp(ns, "global") || xrtValueType(classes) != XVALUE_ARRAY) return true;
 	for (size_t n = 0; n < GLOBAL_SETTING_COUNT; n++) {
 		const GlobalSettingSpec* spec = &G_GlobalSettings[n];
 		xvalue* field = NULL; xvalue* group = NULL;
 		for (size_t i = 0; i < ValueCount(classes); i++) {
 			xvalue* candidateGroup = xrtValueArrayGet(classes, i);
 			const char* title = ValueText(candidateGroup, "title");
-			if (title && !strcmp(title, spec->group)) group = candidateGroup;
 			xvalue* options = ValueGet(candidateGroup, "options");
+			if (xrtValueType(options) != XVALUE_ARRAY) continue;
+			if (title && !strcmp(title, spec->group)) group = candidateGroup;
 			for (size_t j = 0; j < ValueCount(options); j++) {
 				xvalue* candidate = xrtValueArrayGet(options, j);
 				const char* name = ValueText(candidate, "name");
@@ -38,126 +39,30 @@ static void Option_EnsureGlobalSettings(xvalue* config)
 		if (!field) {
 			if (!group) {
 				group = ValueObject();
-				ValueSetText(group, "title", spec->group);
-				ValueSetOwn(group, "options", ValueArray());
-				ValueArrayOwn(classes, group);
+				if (!group || !ValueSetText(group, "title", spec->group) || !ValueSetOwn(group, "options", ValueArray())) {
+					xrtValueRelease(group);
+					return false;
+				}
+				if (!ValueArrayOwn(classes, group)) return false;
 			}
 			field = ValueObject();
-			ValueSetText(field, "name", spec->name);
-			ValueArrayOwn(ValueGet(group, "options"), field);
+			if (!field || !ValueArrayOwn(ValueGet(group, "options"), field) || !ValueSetText(field, "name", spec->name)) return false;
 		}
-		ValueSetText(field, "title", spec->title);
-		ValueSetText(field, "desc", spec->desc);
-		ValueSetText(field, "type", spec->boolean ? "switch" : "int");
-		ValueSetBool(field, "required", !spec->boolean);
-		if (!spec->boolean) {
-			ValueSetInt(field, "min", spec->minimum);
-			ValueSetInt(field, "max", spec->maximum);
-			ValueSetInt(field, "step", 1);
-		}
-		if (!Global_ValidSetting(spec, ValueGet(field, "value"))) {
-			if (spec->boolean) ValueSetBool(field, "value", spec->fallback != 0);
-			else ValueSetInt(field, "value", spec->fallback);
-		}
+		if (!ValueSetText(field, "title", spec->title) || !ValueSetText(field, "desc", spec->desc) ||
+			!ValueSetText(field, "type", spec->boolean ? "switch" : "int") ||
+			!ValueSetBool(field, "required", !spec->boolean)) return false;
+		if (!spec->boolean && (!ValueSetInt(field, "min", spec->minimum) ||
+			!ValueSetInt(field, "max", spec->maximum) || !ValueSetInt(field, "step", 1))) return false;
+		if (!Global_ValidSetting(spec, ValueGet(field, "value")) &&
+			!(spec->boolean ? ValueSetBool(field, "value", spec->fallback != 0) :
+				ValueSetInt(field, "value", spec->fallback))) return false;
 	}
+	return true;
 }
 
 static bool Option_IsSpaceChar(char c)
 {
 	return (c == ' ') || (c == '\t') || (c == '\r') || (c == '\n');
-}
-
-static xvalue* Option_CreateSharedTableValue()
-{
-	xvalue* pVal = ValueObject();
-	if ( pVal != NULL ) {
-		XAdminValuePublishShared(pVal);
-	}
-	return pVal;
-}
-
-static xvalue* Option_CreateSharedArrayValue()
-{
-	xvalue* pVal = ValueArray();
-	if ( pVal != NULL ) {
-		XAdminValuePublishShared(pVal);
-	}
-	return pVal;
-}
-
-typedef struct OptionSharedCloneTableContext {
-	xvalue* tblSrc;
-	xvalue* tblDst;
-} OptionSharedCloneTableContext;
-
-static xvalue* Option_CloneSharedValue(xvalue* objSrc);
-
-static bool Option_CloneSharedTableItemProc(xstrview key, xvalue* value, void* context)
-{
-	OptionSharedCloneTableContext* ctx = (OptionSharedCloneTableContext*)context;
-	xvalue* src;
-	xvalue* dst;
-
-	(void)value;
-	if (!ctx || !ctx->tblSrc || !ctx->tblDst) return false;
-
-	src = xrtValueObjectGet(ctx->tblSrc, key);
-	dst = Option_CloneSharedValue(src);
-	if (dst != NULL) xrtValueObjectSetNew(ctx->tblDst, key, dst);
-	return false;
-}
-
-static xvalue* Option_CloneSharedValue(xvalue* objSrc)
-{
-	xvalue* objDst = NULL;
-	int iType;
-
-	if ( objSrc == NULL ) {
-		return NULL;
-	}
-
-	iType = xrtValueType(objSrc);
-	switch ( iType ) {
-		case XVALUE_NULL:
-			return xrtValueNull();
-		case XVALUE_BOOL:
-			return xrtValueBool(ValueBoolOf(objSrc));
-		case XVALUE_INT:
-			return xrtValueInt(ValueIntOf(objSrc));
-		case XVALUE_FLOAT:
-			return xrtValueFloat(ValueFloatOf(objSrc));
-		case XVALUE_STRING:
-			{
-			xstrview text = {0};
-			(void)xrtValueGetString(objSrc, &text);
-			return xrtValueString(text);
-		}
-		case XVALUE_TIME:
-			return xrtValueTime(ValueTimeOf(objSrc));
-		case XVALUE_ARRAY:
-			objDst = Option_CreateSharedArrayValue();
-			if ( objDst != NULL ) {
-				uint32 iCount = ValueCount(objSrc);
-				for ( uint32 i = 0; i < iCount; i++ ) {
-					xvalue* objItem = Option_CloneSharedValue(xrtValueArrayGet(objSrc, i));
-					if ( objItem != NULL ) {
-						ValueArrayOwn(objDst, objItem);
-					}
-				}
-			}
-			return objDst;
-		case XVALUE_OBJECT:
-			objDst = Option_CreateSharedTableValue();
-			if ( objDst != NULL ) {
-				OptionSharedCloneTableContext tCtx;
-				tCtx.tblSrc = objSrc;
-				tCtx.tblDst = objDst;
-				ValueWalk(objSrc, Option_CloneSharedTableItemProc, &tCtx);
-			}
-			return objDst;
-		default:
-			return xrtValueDeepClone(objSrc);
-	}
 }
 
 static bool Option_HasNonSpaceText(const char* sText)
@@ -524,65 +429,96 @@ bool Option_IsLockedConfig(xvalue* tblConfig)
 
 
 
-// 扫描配置文件的回调函数
-int ScanOptionFileProc(const char* sPath, size_t iSize, bool bDir, void* pParam)
+static xvalue* G_OptionSources;
+
+/* 只保留配置值的引用，释放其余定义和表单元数据。 */
+static bool Option_CacheValues(xvalue* values, xvalue* config)
 {
-	(void)iSize;
-	(void)pParam;
-
-	if (bDir || !Option_JsonName(sPath)) return false;
-	xvalue* tblConfig = JsonParseFile(sPath);
-	if ( tblConfig != NULL ) {
-		Option_EnsureGlobalSettings(tblConfig);
-		str sNamespace = ValueText(tblConfig, "namespace");
-		if ( sNamespace != NULL ) {
-			xvalue* tblNamespace = ValueGet(G_Option, sNamespace);
-			if ( (tblNamespace == NULL) || (xrtValueType(tblNamespace) != XVALUE_OBJECT) ) {
-				tblNamespace = Option_CreateSharedTableValue();
-				ValueSetOwn(G_Option, sNamespace, tblNamespace);
-			}
-
-			xvalue* arrClassList = ValueGet(tblConfig, "classList");
-			if ( (arrClassList != NULL) && (xrtValueType(arrClassList) == XVALUE_ARRAY) ) {
-				uint32 iClassCount = ValueCount(arrClassList);
-				for ( uint32 i = 0; i < iClassCount; i++ ) {
-					xvalue* tblClass = xrtValueArrayGet(arrClassList, i);
-					if ( (tblClass != NULL) && (xrtValueType(tblClass) == XVALUE_OBJECT) ) {
-						xvalue* arrOptions = ValueGet(tblClass, "options");
-						if ( (arrOptions != NULL) && (xrtValueType(arrOptions) == XVALUE_ARRAY) ) {
-							uint32 iOptCount = ValueCount(arrOptions);
-							for ( uint32 j = 0; j < iOptCount; j++ ) {
-								xvalue* tblOpt = xrtValueArrayGet(arrOptions, j);
-								if ( (tblOpt != NULL) && (xrtValueType(tblOpt) == XVALUE_OBJECT) ) {
-									str sName = ValueText(tblOpt, "name");
-									xvalue* varValue = ValueGet(tblOpt, "value");
-									if ( sName != NULL ) {
-										if ( varValue != NULL ) {
-											xvalue* varSharedValue = Option_CloneSharedValue(varValue);
-											if ( varSharedValue != NULL ) {
-												ValueSetOwn(tblNamespace, sName, varSharedValue);
-											} else {
-												ValueSetText(tblNamespace, sName, "");
-											}
-										} else {
-											ValueSetText(tblNamespace, sName, "");
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
+	if (!Option_EnsureGlobalSettings(config)) return false;
+	xvalue* groups = ValueGet(config, "classList");
+	if (xrtValueType(groups) != XVALUE_ARRAY) return true;
+	for (size_t i = 0; i < ValueCount(groups); ++i) {
+		xvalue* fields = ValueGet(xrtValueArrayGet(groups, i), "options");
+		if (xrtValueType(fields) != XVALUE_ARRAY) continue;
+		for (size_t j = 0; j < ValueCount(fields); ++j) {
+			xvalue* field = xrtValueArrayGet(fields, j);
+			const char* name = ValueText(field, "name");
+			if (!name) continue;
+			xvalue* value = ValueGet(field, "value");
+			if (!(value ? ValueSetRef(values, name, value) : ValueSetText(values, name, ""))) return false;
 		}
-		xrtValueRelease(tblConfig);
-	} else {
-		printf("!!! ERROR !!! Option_Init - Failed to parse config file: %s\n", sPath);
 	}
-	return false;
+	return true;
 }
 
+/* 旧配置可能共用 namespace。按目录顺序合并，写时复制，保持各文件缓存独立。 */
+static bool Option_MergeValues(xvalue* cache, const char* ns, xvalue* values)
+{
+	xvalue* prior = ValueGet(cache, ns);
+	return prior ? xrtValueObjectMerge(prior, values, XVALUE_MERGE_REPLACE) :
+		ValueSetOwn(cache, ns, xrtValueClone(values));
+}
 
+/* 即便大小、修改时间都没变也要比较内容。仅在本轮原文预算内复用解析结果。 */
+static bool Option_CacheFile(xvalue* cache, xvalue* sources, size_t* remaining, const char* name, const char* path)
+{
+	size_t size = 0;
+	bytes text = xrtFileReadAll(path, &size);
+	if (!text) return false;
+	bool keep = size <= *remaining;
+	xvalue* item = keep && G_OptionSources ? ValueGet(G_OptionSources, name) : NULL;
+	xbytesview old;
+	if (item && xrtValueGetBytes(ValueGet(item, "source"), &old) && size == old.Size && !memcmp(text, old.Data, size)) {
+		xrtFree(text);
+		*remaining -= size;
+		return ValueSetRef(sources, name, item) &&
+			Option_MergeValues(cache, ValueText(item, "namespace"), ValueGet(item, "values"));
+	}
+	xvalue* config = xrtJsonParse(xrtStrViewN((char*)text, size));
+	if (!config) {
+		bool skip = xrtErrorKind(xrtGetError()) != XERR_MEMORY;
+		printf("[option] cannot parse %s\n", path);
+		xrtFree(text);
+		return skip;
+	}
+	const char* ns = ValueText(config, "namespace");
+	bool ok = true;
+	if (ns) {
+		xvalue* values = ValueObject();
+		ok = values != NULL;
+		if (ok && keep) {
+			*remaining -= size;
+			item = ValueObject();
+			ok = item && ValueSetOwn(sources, name, item) && ValueSetText(item, "namespace", ns) &&
+				ValueSetOwn(item, "source", xrtValueBytesTake(&text, size)) && ValueSetRef(item, "values", values);
+		}
+		ok = ok && Option_CacheValues(values, config) && Option_MergeValues(cache, ns, values);
+		xrtValueRelease(values);
+	}
+	xrtFree(text);
+	xrtValueRelease(config);
+	return ok;
+}
+
+/* 格式损坏的旧文件仍记日志并跳过。遍历、读取或分配失败时保留上一次完整缓存。 */
+static bool Option_BuildCache(xvalue* cache, xvalue* sources)
+{
+	xdir dir = xrtDirOpen(OptionPath, XDIR_STAT);
+	if (!dir) return !G_Option && xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND;
+	xdirentry entry;
+	size_t remaining = 1024 * 1024; /* 每次最多保留 1 MiB 原文，超出部分仍正常加载。 */
+	xdirnext rc;
+	while ((rc = xrtDirNext(dir, &entry)) == XDIR_NEXT_ITEM) {
+		if (entry.Info.Type == XFILE_TYPE_DIRECTORY || !Option_JsonName(entry.Name.Data)) continue;
+		char* path = xrtDirEntryPath(dir, &entry);
+		if (!path) break;
+		bool ok = Option_CacheFile(cache, sources, &remaining, entry.Name.Data, path);
+		xrtFree(path);
+		if (!ok) break;
+	}
+	xrtDirClose(dir);
+	return rc == XDIR_NEXT_END;
+}
 
 static int Option_CheckNamespaceProc(const char* path, size_t size, bool directory, void* context)
 {
@@ -739,7 +675,10 @@ xvalue* Option_LoadFile(str sFileName)
 	sFilePath = Option_BuildFilePath(sFileName);
 	tblConfig = JsonParseFile(sFilePath);
 	xrtFree(sFilePath);
-	Option_EnsureGlobalSettings(tblConfig);
+	if (tblConfig && !Option_EnsureGlobalSettings(tblConfig)) {
+		xrtValueRelease(tblConfig);
+		return NULL;
+	}
 
 	return tblConfig;
 }
@@ -750,15 +689,19 @@ static bool Option_RebuildCache(str* error)
 {
 	int previousTimeout = Session_AdminTimeoutSeconds();
 	int previousLimit = Global_Int("admin_session_limit");
-	xvalue* updated = Option_CreateSharedTableValue();
-	if (!updated) {
+	xvalue* updated = ValueObject();
+	xvalue* sources = ValueObject();
+	if (!updated || !sources || !Option_BuildCache(updated, sources)) {
+		xrtValueRelease(sources);
+		xrtValueRelease(updated);
 		if (error) *error = xrtStrDup("配置文件已变更，但重建配置缓存失败");
 		return false;
 	}
-	xrtValueRelease(G_Option);
+	xvalue* previous = G_Option;
 	G_Option = updated;
-	DirScan(OptionPath, false, ScanOptionFileProc, NULL);
-	XAdminValuePublishShared(G_Option);
+	xrtValueRelease(previous);
+	xrtValueRelease(G_OptionSources);
+	G_OptionSources = sources;
 	Option_RefreshAdminEntryConfig();
 	if (previousTimeout != Session_AdminTimeoutSeconds()) Session_RefreshAdminTimeout();
 	if (previousLimit != Global_Int("admin_session_limit")) Session_RefreshAdminLimit();
@@ -919,6 +862,8 @@ static bool Option_DeleteFile(str sFileName, xvalue* session, str* psError)
 void Option_Unit()
 {
 	printf("        Option_Unit \n");
+	xrtValueRelease(G_OptionSources);
+	G_OptionSources = NULL;
 
 	if ( G_Option != NULL ) {
 		xrtValueRelease(G_Option);
