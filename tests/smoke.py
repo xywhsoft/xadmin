@@ -326,7 +326,8 @@ def checks(port, target, protected=False, functional_only=False):
     finally:
         conn.close()
     print('PASS chunked body and next keep-alive request')
-    large = bytes(range(256)) * 8192
+    # An odd period exposes repeated or skipped power-of-two blocks.
+    large = (bytes(range(256)) + b'\0') * 8192 + b'end'
     status, headers, body = request(port, 'POST', '/__test/echo', large)
     assert status == 200 and body == large and headers.get('Connection') == 'close'
     print('PASS complete binary reply beyond the synchronous write limit')

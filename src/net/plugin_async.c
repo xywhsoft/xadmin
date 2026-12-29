@@ -174,16 +174,20 @@ static void PluginStream_Abort(XS_RequestObject req)
  * bounded backpressure. Keep this buffer alive through the completed future. */
 static bool PluginStream_Send(XS_RequestObject req, const void* bytes, size_t size)
 {
+    if (!size) return true;
+    /* Drain once per TCP batch while respecting the fixed per-stream limit.
+     * TLS keeps one plaintext record per send. */
+    size_t batch = req->raw->tls ? 16384 : xrtNetStreamWriteLimit(req->raw->tcp);
+    if (!batch) return false;
+    if (batch > 256u * 1024u) batch = 256u * 1024u;
     size_t offset = 0;
     while (offset < size) {
-        size_t n = size-offset; if (n > 16384) n = 16384;
+        size_t n = size-offset < batch ? size-offset : batch;
         if (!PluginStream_PeerOpen(req) || XAdmin_DeadlineExpired(req->stream_deadline)) return false;
         if (req->raw->tls) {
             if (!PluginAsync_Future(xrtTlsStreamSendAsync(req->raw->tls,(cbytes)bytes+offset,n),req->stream_deadline) ||
                 !PluginAsync_Future(xrtTlsStreamWaitAsync(req->raw->tls,XTLS_STREAM_WAIT_DRAIN),req->stream_deadline)) return false;
         } else {
-            size_t limit = xrtNetStreamWriteLimit(req->raw->tcp);
-            if (!limit) return false; if (n > limit) n = limit;
             xnetresult sent = xrtNetStreamSend(req->raw->tcp,(cbytes)bytes+offset,n);
             if ((sent != XNET_RESULT_OK && sent != XNET_RESULT_AGAIN) ||
                 !xrtNetStreamWait(req->raw->tcp,XNET_STREAM_WAIT_DRAIN,XAdmin_DeadlineRemainingMs(req->stream_deadline),NULL)) return false;
