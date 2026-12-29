@@ -43,18 +43,37 @@ def check_recovery(site, port):
         original = source.read_bytes()
         copy = b'return s ? xrtStrDup(s) : NULL;'
         assert original.count(copy) == 1
+        route = site / 'route_http/sched.h'
+        handler = route.read_bytes()
+        config = b'xrtJsonWriteConfigInit(&config);'
+        assert handler.count(config) == 1
         try:
             source.write_bytes(original.replace(copy, b'if (s && !strcmp(s, "echo lost")) return NULL; ' + copy))
+            route.write_bytes(handler.replace(config, config + b' config.MaxOutputBytes = 2048;'))
             with server(site, port):
                 assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
                 print('PASS scheduler schema and interrupted run recovery roll back together')
                 task = db.execute("UPDATE sched_task SET codeText='echo lost' WHERE name='restart' RETURNING id").fetchone()[0]
                 db.commit()
-                body = smoke.request(port, 'POST', f'/admin/sched/task/run?id={task}', cookie=login(port))[2]
+                cookie = login(port)
+                body = smoke.request(port, 'POST', f'/admin/sched/task/run?id={task}', cookie=cookie)[2]
                 assert not json.loads(body)['result'] and b'load task configuration' in body, body
                 assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
+                # Fail while reading the older row or while escaping it. Never publish a prefix.
+                export = '/admin/sched/logs/export'
+                with db:
+                    db.execute("INSERT INTO sched_run_log(taskId,status) VALUES(0,'success')")
+                for text in ('x' * 1100, '\t' * 600):
+                    with db:
+                        db.execute('UPDATE sched_run_log SET stdoutText=?,stderrText=? WHERE taskId=?', (text, text, task))
+                    code, headers, body = smoke.request(port, 'GET', export, cookie=cookie)
+                    assert code == 500 and 'Content-Disposition' not in headers and not json.loads(body)['result']
+                code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)
+                assert code == 200 and [row['taskId'] for row in json.loads(body)] == [0]
+                print('PASS oversized exports release the cursor and return no partial attachment')
         finally:
             source.write_bytes(original)
+            route.write_bytes(handler)
         print('PASS scheduler refuses to run a partial task snapshot')
 
 

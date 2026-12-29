@@ -65,20 +65,25 @@ static bool Sched_ReadSearch(XS_RequestObject req, char* text, size_t capacity)
 
 /* 先读完快照并释放游标，避免 JSON 编码阻塞写入。编码逐行释放，失败时不发送残缺附件。 */
 static void Sched_SendExport(XS_ResponseObject resp, sqlite3_stmt* stmt, const char* headers,
-	xvalue* (*readRow)(sqlite3_stmt*))
+	xvalue* (*readRow)(sqlite3_stmt*), int textCol)
 {
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	size_t remaining = config.MaxOutputBytes;
 	xptrarray rows = {0};
 	bool ok = stmt && xrtPtrArrayInit(&rows);
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		/* 脚本与自定义文本、标准输出与错误输出各占相邻两列。原文已超限时无需读取余下的行。 */
+		size_t bytes = (size_t)sqlite3_column_bytes(stmt, textCol) + sqlite3_column_bytes(stmt, textCol + 1);
+		if (bytes > remaining) break;
+		remaining -= bytes;
 		xvalue* row = readRow(stmt);
 		ok = row && xrtPtrArrayPush(&rows, row);
 		if (!ok) xrtValueRelease(row);
 	}
 	sqlite3_finalize(stmt);
 
-	xjsonwriteconfig config;
-	xrtJsonWriteConfigInit(&config);
 	xjsonwriter* writer = ok && rc == SQLITE_DONE ? xrtJsonWriterCreate(&config) : NULL;
 	ok = writer && xrtJsonWriterArray(writer);
 	for (size_t i = 0; i < rows.Count; ++i) {
@@ -123,7 +128,7 @@ static void Sched_ExportCommon(XS_RequestObject req, XS_ResponseObject resp, boo
 	else if (ok && *search) ok = sqlite3_bind_text(stmt, 1, search, -1, SQLITE_STATIC) == SQLITE_OK;
 	if (!ok) { sqlite3_finalize(stmt); Table_Error(resp); return; }
 	Sched_SendExport(resp, stmt, "Content-Type: application/json; charset=utf-8\r\n"
-		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", Sched_ConfigRow);
+		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", Sched_ConfigRow, 4);
 }
 
 static void Sched_SetTimeText(xvalue* row, const char* key, int64 us)
@@ -654,7 +659,7 @@ void Request_Sched_Logs_Export(XS_ServerObject objServer, XS_HostObject objHost,
 	}
 	f.query.columns = "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,stdoutText,stderrText,message";
 	Sched_SendExport(objResp, Table_Prepare(&f.query, 5000, 0), "Content-Type: application/json; charset=utf-8\r\n"
-		"Content-Disposition: attachment; filename=\"sched_logs.json\"\r\n", Sched_ExportLogRow);
+		"Content-Disposition: attachment; filename=\"sched_logs.json\"\r\n", Sched_ExportLogRow, 9);
 }
 
 // 任务导出（全量 JSON 附件）
