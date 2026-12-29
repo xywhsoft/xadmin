@@ -448,20 +448,19 @@ static xvalue* ContentPack_FormDefaults(const xvalue* schema)
 	return defaults;
 }
 
-static bool ContentPack_SaveOptions(const char* packId, const char* optionsJson)
+static bool ContentPack_SaveOptions(const char* packId, const xvalue* options)
 {
-	sqlite3_stmt* stmt = NULL;
+	size_t size = 0;
+	char* json = xrtJsonStringify(options, false, &size);
+	if (!json) return false;
 	int64 now = XAdmin_UnixNowUs();
-	bool ok = false;
-	if (!G_DB || !packId || !packId[0]) return false;
-	if (sqlite3_prepare_v2(G_DB, "INSERT INTO content_pack_option (pack_id,options_json,create_time,update_time) VALUES (?,?,?,?) ON CONFLICT(pack_id) DO UPDATE SET options_json=excluded.options_json,update_time=excluded.update_time", -1, &stmt, NULL) == SQLITE_OK) {
-		Plugin_BindText(stmt, 1, packId);
-		Plugin_BindText(stmt, 2, optionsJson ? optionsJson : "{}");
-		sqlite3_bind_int64(stmt, 3, now);
-		sqlite3_bind_int64(stmt, 4, now);
-		ok = sqlite3_step(stmt) == SQLITE_DONE;
-		sqlite3_finalize(stmt);
-	}
+	sqlite3_stmt* stmt = XA_SQL("INSERT INTO content_pack_option (pack_id,options_json,create_time,update_time) "
+		"VALUES (?1,?2,?3,?3) ON CONFLICT(pack_id) DO UPDATE SET options_json=excluded.options_json,update_time=excluded.update_time");
+	bool ok = stmt && size <= INT_MAX && sqlite3_bind_text(stmt, 1, packId, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, json, (int)size, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 3, now) == SQLITE_OK && DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	xrtFree(json);
 	return ok;
 }
 

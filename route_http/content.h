@@ -277,13 +277,14 @@ void Request_Content_Packs(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 void Request_Content_Pack(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char packId[128] = {0};
+	char local[128];
 	xvalue* detail;
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
-	xsReqQueryValue(objReq, "packId", packId, sizeof(packId));
+	char* packId = Table_Filter(objReq, "packId", local, sizeof(local));
 	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
 	bool ok = ContentPack_ReadDetail(packId, &remaining, &detail);
+	if (packId != local) xrtFree(packId);
 	Content_SendList(objResp, detail, remaining, ok ? "能力包不存在" : "读取能力包失败");
 }
 
@@ -291,62 +292,50 @@ void Request_Content_Pack(XS_ServerObject objServer, XS_HostObject objHost, XS_R
  * 内联样式无外部依赖）；附字段默认值，客户端叠加当前配置并负责收集。 */
 void Request_Content_Pack_Form(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char packId[128] = {0};
-	xvalue* detail = NULL;
-	str formJson = NULL;
-	xvalue* schema = NULL;
-	xvalue* defaults = NULL;
-	xvalue* data = NULL;
-	char* html = NULL;
-	str error = NULL;
+	char local[128];
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
-	xsReqQueryValue(objReq, "packId", packId, sizeof(packId));
-	detail = packId[0] ? ContentPack_GetDetail(packId) : NULL;
-	if (!detail) { PluginRoute_SendResult(objResp, false, "能力包不存在"); return; }
-	formJson = ValueText(detail, "instanceFormJson");
-	if (formJson && formJson[0]) schema = JsonParseN(formJson, strlen(formJson));
-	if (schema && xrtValueType(schema) == XVALUE_OBJECT) {
-		defaults = ContentPack_FormDefaults(schema);
-		/* 渲染器无 file 分支直接以 spec 为 schema，读 spec.values 作初始值 */
-		ValueSetOwn(schema, "values", xrtValueClone(defaults));
-		html = Form_RenderTemplateBlockHTML(schema, &error);
+	char* packId = Table_Filter(objReq, "packId", local, sizeof(local));
+	sqlite3_stmt* stmt = XA_SQL("SELECT pack_id,title,instance_form_json FROM content_pack WHERE pack_id=? LIMIT 1");
+	int rc = !packId || !*packId ? SQLITE_DONE :
+		stmt && sqlite3_bind_text(stmt, 1, packId, -1, SQLITE_STATIC) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
+	static const TableColumn fields[] = {{"packId", TABLE_REQUIRED_TEXT}, {"title", TABLE_REQUIRED_TEXT}};
+	xvalue* data = rc == SQLITE_ROW ? Table_ReadColumns(stmt, TABLE_FIELDS(fields), &remaining) : NULL;
+	const char* text = data ? (const char*)sqlite3_column_text(stmt, 2) : NULL;
+	xvalue* schema = text && *text ? JsonParseN(text, sqlite3_column_bytes(stmt, 2)) : NULL;
+	bool ok = text && (!*text || schema || xrtErrorKind(xrtGetError()) != XERR_MEMORY);
+	sqlite3_finalize(stmt);
+	if (packId != local) xrtFree(packId);
+	if (ok) {
+		str error = NULL;
+		char* html = NULL;
+		xvalue* defaults = ContentPack_FormDefaults(schema);
+		if (schema && xrtValueType(schema) == XVALUE_OBJECT) {
+			ok = defaults && ValueSetRef(schema, "values", defaults);
+			if (ok) html = Form_RenderTemplateBlockHTML(schema, &error);
+		}
+		ok = ok && ValueSetText(data, "html", html ? html : "") && ValueSetRef(data, "defaults", defaults);
+		xrtValueRelease(defaults);
+		xrtFree(html);
+		xrtFree(error);
 	}
-	data = ValueObject();
-	ValueSetText(data, "packId", packId);
-	ValueSetText(data, "title", ValueText(detail, "title"));
-	ValueSetText(data, "html", html ? html : (str)"");
-	ValueSetOwn(data, "defaults", defaults ? defaults : ValueObject());
-	xrtValueRelease(detail);
 	xrtValueRelease(schema);
-	xrtFree(html);
-	if (error) xrtFree(error);
-	Content_SendData(objResp, true, NULL, data);
+	if (!ok) { xrtValueRelease(data); data = NULL; }
+	Content_SendList(objResp, data, remaining, rc == SQLITE_DONE ? "能力包不存在" : "读取能力包失败");
 }
 
 void Request_Content_Pack_Options(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* body; str packId; xvalue* options; char* optionsJson = NULL; bool ok;
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
-	body = Content_ReadBodyJson(objReq);
-	packId = ValueText(body, "packId");
-	options = ValueGet(body, "options");
-	if (!packId || !packId[0] || !options) {
-		xrtValueRelease(body);
-		PluginRoute_SendResult(objResp, false, "缺少 packId 或 options");
-		return;
-	}
-	{
-		size_t size = 0;
-		optionsJson = xrtJsonStringify(options, false, &size);
-	}
-	/* packId 借用 body 视图，须在释放前使用 */
-	ok = optionsJson ? ContentPack_SaveOptions(packId, optionsJson) : false;
+	xvalue* body = Content_ReadBodyJson(objReq);
+	const char* packId = XA_Text(body, "packId", INT_MAX);
+	xvalue* options = ValueGet(body, "options");
+	bool valid = packId && *packId && options;
+	bool ok = valid && ContentPack_SaveOptions(packId, options);
 	xrtValueRelease(body);
-	xrtFree(optionsJson);
-	if (!ok) { PluginRoute_SendResult(objResp, false, "保存能力包选项失败"); return; }
-	PluginRoute_SendResult(objResp, true, "能力包选项已保存");
+	PluginRoute_SendResult(objResp, ok, ok ? "能力包选项已保存" : valid ? "保存能力包选项失败" : "缺少 packId 或 options");
 }
 
 static void Request_Content_Presets(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)

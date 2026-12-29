@@ -330,6 +330,26 @@ def main():
             sql("DROP VIEW IF EXISTS content_model")
             sql("ALTER TABLE models RENAME TO content_model")
         assert len(call('content/types?limit=100')['items']) == len(visible)
+        # Imported pack IDs can share the full prefix of the old query buffer.
+        prefix = 'p' * 127
+        for suffix in ('', 'b'):
+            sql("INSERT INTO content_pack(pack_id,title,create_time,update_time) VALUES(?,?,0,0)",
+                (prefix + suffix, 'Title\0' + suffix))
+        for route in ('content/pack', 'content/pack/form'):
+            path = route + '?packId=' + prefix
+            assert call(path)['packId'] == prefix
+            assert call(path + '%62')['title'] == 'Title\0b'
+            assert call(path + 'c', ok=False) is None
+        options = dict(packId=prefix, options=dict(value='first'))
+        save = 'content/pack/options'
+        call(save, options)
+        call(save, dict(packId=prefix + '\0other', options={}), False)
+        sql("CREATE TRIGGER skip_options BEFORE UPDATE ON content_pack_option BEGIN SELECT RAISE(IGNORE); END")
+        try:
+            call(save, dict(packId=prefix, options={}), False)
+            assert json.loads(sql('SELECT options_json FROM content_pack_option WHERE pack_id=?', (prefix,))[0][0]) == options['options']
+        finally:
+            sql('DROP TRIGGER skip_options')
         # Pack list and detail must preserve byte-counted fields and reject incomplete reads.
         pack = 'content/pack?packId=qa.pack'
         text = '甲\0乙'
