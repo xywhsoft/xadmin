@@ -77,16 +77,26 @@ static bool XA_Reply(XAdminRequest* req,int status,const char* message,xvalue* d
             "<h1 style='font-size:24px'>第三方登录未完成</h1><p>授权未能完成，可能已取消、过期或存在账号绑定冲突。请返回账户页面重新发起授权；已禁用的账号请联系网站管理员。</p>"
             "<a href='/account/index.html'>返回账户页面</a></body></html>",0)>=0;
     }
-    xvalue* result=ValueObject();char* body;size_t size=0;bool ok;
-    if(!result)return false;
-    ok=ValueSetInt(result,"code",status<400?0:status)&&ValueSetText(result,"msg",message?message:"");
+    static const char base[] = "Content-Type: application/json; charset=utf-8\r\n"
+        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n";
+    xvalue* result=ValueObject();
+    size_t size=0;
+    bool ok=result && ValueSetInt(result,"code",status<400?0:status) && ValueSetText(result,"msg",message?message:"");
     if(status<400&&data)ok=ok&&ValueSetRef(result,"data",data);
     else ok=ok&&ValueSetOwn(result,"data",xrtValueNull());
-    body=ok?xrtJsonStringify(result,false,&size):NULL;
-    if(body){char* headers=xrtFormat("%sCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n%s",HTTP_CT_JSON,extra?extra:"");
-        ok=headers&&xsHttpReplyAuto(req,status,headers,body,size)>=0;xrtFree(headers);}
-    else ok=false;
-    xrtFree(body);xrtValueRelease(result);return ok;
+    char* body=ok?xrtJsonStringify(result,false,&size):NULL;
+    xrtValueRelease(result);
+    char* headers=body && extra ? xrtFormat("%s%s",base,extra) : NULL;
+    if(body && (!extra || headers))
+        ok=xsHttpReplyAuto(req,status,headers?headers:base,body,size)>=0;
+    else {
+        /* Do not attach success headers or retry a partially written response. */
+        xsHttpReplyAuto(req,500,base,"{\"code\":500,\"msg\":\"Could not encode response\",\"data\":null}",0);
+        ok=false;
+    }
+    xrtFree(headers);
+    xrtFree(body);
+    return ok;
 }
 static const xhttpfield* XA_Header(XAdminRequest* req,const char* name,bool* invalid)
 {

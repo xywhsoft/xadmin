@@ -598,6 +598,15 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     rows = api('GET', history + '1', auth=balance_cookie)['data']
     assert len(rows) == 1 and rows[0]['amount'] == rows[0]['balance'] == 100
     assert rows[0]['remark'] == payload['remark'] and rows[0]['createTime'] > 0
+    execute("UPDATE memberBalanceLog SET remark=CAST(x'FF' AS TEXT) WHERE memberId=?", (member_id,))
+    try:
+        status, headers, body = request(port, 'GET', history + '1', cookie=balance_cookie)
+        assert status == 500 and headers['Content-Type'].startswith('application/json')
+        assert headers['Cache-Control'] == 'no-store' and headers['X-Content-Type-Options'] == 'nosniff'
+        assert json.loads(body)['code'] == 500 and json.loads(body)['data'] is None
+    finally:
+        execute("UPDATE memberBalanceLog SET remark=? WHERE memberId=?", (payload['remark'], member_id))
+    assert api('GET', history + '1', auth=balance_cookie)['data'] == rows
     assert api('GET', history + '9223372036854775807', auth=balance_cookie)['data'] == []
     maximum = 100_000_000_000  # XBILL_MAX_AMOUNT converted from micro-units to cents
     call('POST', balance_path, dict(payload, amount=maximum - 100))
