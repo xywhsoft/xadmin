@@ -218,6 +218,14 @@ static xvalue* Notify_MemberDetail(int64 memberId, int64 recipientId)
 static bool Notify_Update(int64 memberId, const char* json, size_t size, NotifyAction action)
 {
 	if (!json && action != NOTIFY_READ_ALL) return false;
+	/* 没有未读消息时不争用写锁。复用同一索引查询，写后检查是否漏标。 */
+	sqlite3_stmt* unread = NULL;
+	if (action == NOTIFY_READ_ALL) {
+		if (sqlite3_prepare_v2(G_DB, "SELECT 1 FROM notify_recipient" NOTIFY_UNREAD " LIMIT 1",
+			-1, &unread, NULL) != SQLITE_OK) return false;
+		int rc = DB_ProbeID(unread, memberId);
+		if (rc != SQLITE_ROW) { sqlite3_finalize(unread); return rc == SQLITE_DONE; }
+	}
 	const char* sql = action == NOTIFY_READ_ALL
 		? "UPDATE notify_recipient SET isRead=1,readTime=?3" NOTIFY_UNREAD
 		: action == NOTIFY_DELETE
@@ -229,15 +237,15 @@ static bool Notify_Update(int64 memberId, const char* json, size_t size, NotifyA
 		sqlite3_bind_int64(stmt, 1, memberId) == SQLITE_OK &&
 		(!json || sqlite3_bind_text(stmt, 2, json, (int)size, SQLITE_STATIC) == SQLITE_OK) &&
 		sqlite3_bind_int64(stmt, 3, XAdmin_UnixNowUs()) == SQLITE_OK && DB_BeginWrite()) {
-		/* 只核对当前会员仍可操作的行，允许重试。全部已读则在写后检查未读索引，避免多扫一遍。 */
-		if (json) {
+		if (unread) {
+			ok = DB_Write(stmt, false) && DB_ProbeID(unread, memberId) == SQLITE_DONE;
+		} else {
 			int64 count = Notify_Count(memberId, json, action);
 			ok = count == 0 || (count > 0 && DB_Write(stmt, false) && sqlite3_changes64(G_DB) == count);
-		} else {
-			ok = DB_Write(stmt, false) && Notify_Count(memberId, NULL, action) == 0;
 		}
 		ok = DB_EndWrite(ok);
 	}
+	sqlite3_finalize(unread);
 	sqlite3_finalize(stmt);
 	return ok;
 }

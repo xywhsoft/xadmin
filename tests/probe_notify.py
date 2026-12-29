@@ -380,6 +380,15 @@ def main(tls=False):
         assert json.loads(b)['code'] == 0, b
         s, _, b = r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)
         assert json.loads(b)['data']['unread'] == 0, b
+        # No unread rows. A second writer must not prevent an idempotent retry.
+        state = 'SELECT id,isRead,readTime FROM notify_recipient ORDER BY id'
+        before = sql(state)
+        with closing(sqlite3.connect(target / 'data/db/main.db')) as writer:
+            writer.execute('BEGIN IMMEDIATE')
+            s, _, b = r(port, 'POST', '/api/v1/notify/read_all', {}, extra_headers=bearer, timeout=10)
+            assert s == 200 and json.loads(b)['code'] == 0, b
+        assert sql(state) == before
+        print('PASS read-all retries need no writer when there is nothing unread')
         s, _, b = r(port, 'POST', '/api/v1/notify/delete', {'id': rid}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b
         s, _, b = r(port, 'GET', '/api/v1/notify/list', extra_headers=bearer)
