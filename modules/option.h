@@ -462,32 +462,13 @@ str Option_BuildViewHref(str sFileName)
 
 
 
-str Option_PathToFileName(str sPath)
+/* DirScan 传入完整文件路径，末级名称借用到回调结束。扩展名必须完整匹配。 */
+static const char* Option_JsonName(const char* path)
 {
-	str sBaseName;
-	str sExt;
-	str sFileName = NULL;
-
-	if ( sPath == NULL ) {
-		return NULL;
-	}
-
-	sBaseName = xrtPathStem(sPath);
-	sExt = Util_ExtNoDot(sPath);
-	if ( sBaseName != NULL ) {
-		if ( (sExt != NULL) && (sExt[0] != '\0') ) {
-			sFileName = xrtFormat("%s.%s", sBaseName, sExt);
-		} else {
-			sFileName = xrtStrDup(sBaseName);
-		}
-	}
-	if ( sBaseName ) xrtFree(sBaseName);
-	if ( sExt ) xrtFree(sExt);
-
-	return sFileName;
+	xpathparts parts;
+	return path && xrtPathParse(xrtStrView(path), XPATH_NATIVE, &parts) &&
+		xrtStrCaseEqual(parts.Ext, XRT_STR_LITERAL(".json")) ? parts.Name.Data : NULL;
 }
-
-
 
 bool Option_FileExists(str sFileName)
 {
@@ -572,46 +553,42 @@ int ScanOptionFileProc(const char* sPath, size_t iSize, bool bDir, void* pParam)
 	(void)iSize;
 	(void)pParam;
 
-	if ( bDir == 0 ) {
-		str sExt = Util_ExtNoDot(sPath);
-		if ( (sExt != NULL) && (xrtStrCaseCompare(xrtStrViewN(sExt, 4), xrtStrViewN("json", 4)) == 0) ) {
-			xvalue* tblConfig = JsonParseFile(sPath);
-			if ( tblConfig != NULL ) {
-				Option_EnsureGlobalSettings(tblConfig);
-				str sNamespace = ValueText(tblConfig, "namespace");
-				if ( sNamespace != NULL ) {
-					xvalue* tblNamespace = ValueGet(G_Option, sNamespace);
-					if ( (tblNamespace == NULL) || (xrtValueType(tblNamespace) != XVALUE_OBJECT) ) {
-						tblNamespace = Option_CreateSharedTableValue();
-						ValueSetOwn(G_Option, sNamespace, tblNamespace);
-					}
+	if (bDir || !Option_JsonName(sPath)) return false;
+	xvalue* tblConfig = JsonParseFile(sPath);
+	if ( tblConfig != NULL ) {
+		Option_EnsureGlobalSettings(tblConfig);
+		str sNamespace = ValueText(tblConfig, "namespace");
+		if ( sNamespace != NULL ) {
+			xvalue* tblNamespace = ValueGet(G_Option, sNamespace);
+			if ( (tblNamespace == NULL) || (xrtValueType(tblNamespace) != XVALUE_OBJECT) ) {
+				tblNamespace = Option_CreateSharedTableValue();
+				ValueSetOwn(G_Option, sNamespace, tblNamespace);
+			}
 
-					xvalue* arrClassList = ValueGet(tblConfig, "classList");
-					if ( (arrClassList != NULL) && (xrtValueType(arrClassList) == XVALUE_ARRAY) ) {
-						uint32 iClassCount = ValueCount(arrClassList);
-						for ( uint32 i = 0; i < iClassCount; i++ ) {
-							xvalue* tblClass = xrtValueArrayGet(arrClassList, i);
-							if ( (tblClass != NULL) && (xrtValueType(tblClass) == XVALUE_OBJECT) ) {
-								xvalue* arrOptions = ValueGet(tblClass, "options");
-								if ( (arrOptions != NULL) && (xrtValueType(arrOptions) == XVALUE_ARRAY) ) {
-									uint32 iOptCount = ValueCount(arrOptions);
-									for ( uint32 j = 0; j < iOptCount; j++ ) {
-										xvalue* tblOpt = xrtValueArrayGet(arrOptions, j);
-										if ( (tblOpt != NULL) && (xrtValueType(tblOpt) == XVALUE_OBJECT) ) {
-											str sName = ValueText(tblOpt, "name");
-											xvalue* varValue = ValueGet(tblOpt, "value");
-											if ( sName != NULL ) {
-												if ( varValue != NULL ) {
-													xvalue* varSharedValue = Option_CloneSharedValue(varValue);
-													if ( varSharedValue != NULL ) {
-														ValueSetOwn(tblNamespace, sName, varSharedValue);
-													} else {
-														ValueSetText(tblNamespace, sName, "");
-													}
-												} else {
-													ValueSetText(tblNamespace, sName, "");
-												}
+			xvalue* arrClassList = ValueGet(tblConfig, "classList");
+			if ( (arrClassList != NULL) && (xrtValueType(arrClassList) == XVALUE_ARRAY) ) {
+				uint32 iClassCount = ValueCount(arrClassList);
+				for ( uint32 i = 0; i < iClassCount; i++ ) {
+					xvalue* tblClass = xrtValueArrayGet(arrClassList, i);
+					if ( (tblClass != NULL) && (xrtValueType(tblClass) == XVALUE_OBJECT) ) {
+						xvalue* arrOptions = ValueGet(tblClass, "options");
+						if ( (arrOptions != NULL) && (xrtValueType(arrOptions) == XVALUE_ARRAY) ) {
+							uint32 iOptCount = ValueCount(arrOptions);
+							for ( uint32 j = 0; j < iOptCount; j++ ) {
+								xvalue* tblOpt = xrtValueArrayGet(arrOptions, j);
+								if ( (tblOpt != NULL) && (xrtValueType(tblOpt) == XVALUE_OBJECT) ) {
+									str sName = ValueText(tblOpt, "name");
+									xvalue* varValue = ValueGet(tblOpt, "value");
+									if ( sName != NULL ) {
+										if ( varValue != NULL ) {
+											xvalue* varSharedValue = Option_CloneSharedValue(varValue);
+											if ( varSharedValue != NULL ) {
+												ValueSetOwn(tblNamespace, sName, varSharedValue);
+											} else {
+												ValueSetText(tblNamespace, sName, "");
 											}
+										} else {
+											ValueSetText(tblNamespace, sName, "");
 										}
 									}
 								}
@@ -619,55 +596,29 @@ int ScanOptionFileProc(const char* sPath, size_t iSize, bool bDir, void* pParam)
 						}
 					}
 				}
-				xrtValueRelease(tblConfig);
-			} else {
-				printf("!!! ERROR !!! Option_Init - Failed to parse config file: %s\n", sPath);
 			}
 		}
-		xrtFree(sExt);
+		xrtValueRelease(tblConfig);
+	} else {
+		printf("!!! ERROR !!! Option_Init - Failed to parse config file: %s\n", sPath);
 	}
 	return false;
 }
 
 
 
-static int Option_CheckNamespaceProc(const char* sPath, size_t iSize, bool bDir, void* pParam)
+static int Option_CheckNamespaceProc(const char* path, size_t size, bool directory, void* context)
 {
-	OptionNamespaceCheckContext* pCtx = (OptionNamespaceCheckContext*)pParam;
-
-	(void)iSize;
-
-	if ( (pCtx == NULL) || bDir != 0 || pCtx->bFound ) {
-		return false;
-	}
-
-	if ( sPath != NULL ) {
-		str sFileName = Option_PathToFileName((str)sPath);
-		str sExt = Util_ExtNoDot(sPath);
-		if ( (sExt != NULL) && (xrtStrCaseCompare(xrtStrViewN(sExt, 4), xrtStrViewN("json", 4)) == 0) ) {
-			bool bSkip = false;
-			if ( (pCtx->sExcludeFileName != NULL) && (sFileName != NULL) && (strcmp(sFileName, pCtx->sExcludeFileName) == 0) ) {
-				bSkip = true;
-			}
-			if ( !bSkip ) {
-				xvalue* tblConfig = JsonParseFile(sPath);
-				if ( tblConfig != NULL ) {
-					str sNamespace = ValueText(tblConfig, "namespace");
-					if ( (sNamespace != NULL) && (strcmp(sNamespace, pCtx->sNamespace) == 0) ) {
-						pCtx->bFound = true;
-					}
-					xrtValueRelease(tblConfig);
-				}
-			}
-		}
-		xrtFree(sExt);
-		xrtFree(sFileName);
-	}
-
-	return false;
+	(void)size;
+	OptionNamespaceCheckContext* check = context;
+	const char* file = directory ? NULL : Option_JsonName(path);
+	if (!file || (check->sExcludeFileName && !strcmp(file, check->sExcludeFileName))) return false;
+	xvalue* config = JsonParseFile(path);
+	const char* ns = config ? ValueText(config, "namespace") : NULL;
+	check->bFound = ns && !strcmp(ns, check->sNamespace);
+	xrtValueRelease(config);
+	return check->bFound;
 }
-
-
 
 bool Option_HasDuplicateNamespace(str sNamespace, str sExcludeFileName)
 {
@@ -687,73 +638,41 @@ bool Option_HasDuplicateNamespace(str sNamespace, str sExcludeFileName)
 
 
 
-static int Option_ListFilesProc(const char* sPath, size_t iSize, bool bDir, void* pParam)
+static int Option_ListFilesProc(const char* path, size_t size, bool directory, void* context)
 {
-	OptionListContext* pCtx = (OptionListContext*)pParam;
-
-	(void)iSize;
-
-	if ( (pCtx == NULL) || bDir != 0 ) {
-		return false;
+	(void)size;
+	const char* file = directory ? NULL : Option_JsonName(path);
+	if (!file) return false;
+	OptionListContext* list = context;
+	xvalue* config = JsonParseFile(path);
+	const char* title = config ? ValueText(config, "title") : NULL;
+	bool locked = Option_IsLockedConfig(config);
+	xvalue* row = ValueObject();
+	bool ok = row && ValueSetText(row, "file", file) &&
+		ValueSetBool(row, "locked", locked) && ValueSetBool(row, "canDelete", !locked) &&
+		ValueSetBool(row, "canEditDefinition", !locked) && ValueSetText(row, "title", title ? title : file) &&
+		ValueSetText(row, "namespace", config ? ValueText(config, "namespace") : "") &&
+		ValueSetText(row, "desc", config ? ValueText(config, "desc") : "配置文件解析失败") &&
+		ValueSetInt(row, "authLevel", config ? ValueInt(config, "authLevel") : 0) &&
+		ValueSetInt(row, "groupCount", config ? Option_CountGroups(config) : 0) &&
+		ValueSetInt(row, "fieldCount", config ? Option_CountFields(config) : 0);
+	xrtValueRelease(config);
+	if (ok) ok = ValueArrayOwn(list->arrFiles, row);
+	else xrtValueRelease(row);
+	if (!ok) {
+		xrtValueRelease(list->arrFiles);
+		list->arrFiles = NULL;
 	}
-
-	if ( sPath != NULL ) {
-		str sExt = Util_ExtNoDot(sPath);
-		if ( (sExt != NULL) && (xrtStrCaseCompare(xrtStrViewN(sExt, 4), xrtStrViewN("json", 4)) == 0) ) {
-			str sFileName = Option_PathToFileName((str)sPath);
-			xvalue* tblConfig = JsonParseFile(sPath);
-			xvalue* tblRow = ValueObject();
-			if ( sFileName != NULL ) {
-				ValueSetText(tblRow, "file", sFileName);
-			}
-			if ( tblConfig != NULL ) {
-				str sTitle = ValueText(tblConfig, "title");
-				str sNamespace = ValueText(tblConfig, "namespace");
-				str sDesc = ValueText(tblConfig, "desc");
-				bool bLocked = Option_IsLockedConfig(tblConfig);
-				ValueSetBool(tblRow, "locked", bLocked);
-				ValueSetBool(tblRow, "canDelete", !bLocked);
-				ValueSetBool(tblRow, "canEditDefinition", !bLocked);
-				ValueSetText(tblRow, "title", sTitle ? sTitle : Option_StrOrEmpty(sFileName));
-				ValueSetText(tblRow, "namespace", Option_StrOrEmpty(sNamespace));
-				ValueSetText(tblRow, "desc", Option_StrOrEmpty(sDesc));
-				ValueSetInt(tblRow, "authLevel", ValueInt(tblConfig, "authLevel"));
-				ValueSetInt(tblRow, "groupCount", Option_CountGroups(tblConfig));
-				ValueSetInt(tblRow, "fieldCount", Option_CountFields(tblConfig));
-			} else {
-				ValueSetBool(tblRow, "locked", false);
-				ValueSetBool(tblRow, "canDelete", true);
-				ValueSetBool(tblRow, "canEditDefinition", true);
-				ValueSetText(tblRow, "title", Option_StrOrEmpty(sFileName));
-				ValueSetText(tblRow, "namespace", "");
-				ValueSetOwnedText(tblRow, "desc", xrtStrDup("配置文件解析失败"));
-				ValueSetInt(tblRow, "authLevel", 0);
-				ValueSetInt(tblRow, "groupCount", 0);
-				ValueSetInt(tblRow, "fieldCount", 0);
-			}
-			ValueArrayOwn(pCtx->arrFiles, tblRow);
-			if ( tblConfig != NULL ) {
-				xrtValueRelease(tblConfig);
-			}
-			xrtFree(sFileName);
-		}
-		xrtFree(sExt);
-	}
-
-	return false;
+	return !ok;
 }
-
-
 
 xvalue* Option_ListFiles()
 {
-	OptionListContext tCtx;
-
-	tCtx.arrFiles = ValueArray();
-	DirScan(OptionPath, false, Option_ListFilesProc, &tCtx);
-
-	return tCtx.arrFiles;
+	OptionListContext list = {ValueArray()};
+	if (list.arrFiles) DirScan(OptionPath, false, Option_ListFilesProc, &list);
+	return list.arrFiles;
 }
+
 bool Option_ValidateConfig(str sFileName, xvalue* tblConfig, str* psError)
 {
 	xvalue* arrClassList;

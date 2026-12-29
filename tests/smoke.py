@@ -527,6 +527,13 @@ def checks(port, target, protected=False, functional_only=False):
         'classList': [{'title': 'G1', 'options': [
             {'name': 'demo_flag', 'type': 'switch', 'title': 'Demo Flag', 'value': False},
             {'name': 'demo_text', 'type': 'text', 'title': 'Demo Text', 'value': 'a'}]}]}
+    # Only complete JSON extensions participate in listing, namespace checks and cache rebuilds.
+    backup = target / 'data/options/draft.jsonbackup'
+    mixed = target / 'data/options/mixed.JsOn'
+    backup.write_text(json.dumps(dict(definition, namespace='long_opt')), encoding='utf-8')
+    mixed.write_text(json.dumps(dict(definition, namespace='mixed_case')), encoding='utf-8')
+    listed = json.loads(request(port, 'GET', '/admin/option/files', cookie=cookie)[2])['data']
+    assert {row['file'] for row in listed} == set(files) | {mixed.name}
     # A longer selector must never read, edit, link or delete its 127-byte prefix.
     api = '/admin/option/file'
     for width in (127, 150):
@@ -549,6 +556,10 @@ def checks(port, target, protected=False, functional_only=False):
         assert saved.read_bytes() == before
         assert json.loads(request(port, 'DELETE', api + '?file=' + name, cookie=cookie)[2])['result']
         assert not saved.exists()
+    cached = json.loads(request(port, 'GET', '/admin/trace/option', cookie=cookie)[2])['data']
+    assert 'long_opt' not in cached and cached['mixed_case']['demo_text'] == 'a'
+    backup.unlink()
+    mixed.unlink()
     print('PASS complete option filenames, source selection and unchanged prefix files')
     status, _, body = request(port, 'POST', '/admin/option/file',
                               {'file': 'smoke_opt.json', 'data': definition}, cookie=cookie)
