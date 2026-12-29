@@ -601,6 +601,11 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
         assert snapshot('member') == before
     member_id = api('POST', '/api/v1/register', registration)['data']['id']
     member_cookie = login(username.upper(), member=True)
+    for avatar in ('/legacy\0suffix', None, ''):
+        execute('UPDATE member SET avatar=? WHERE id=?', (avatar, member_id))
+        profile = api('GET', '/api/v1/profile', auth=member_cookie)['data']
+        assert profile['avatar'] == (avatar or '') and profile['balance_micros'] == 0
+        assert profile['balance_available'] and profile['phone_verified_at'] == profile['email_verified_at'] == 0
     before = snapshot('member')
     with fail('member'):
         api('PUT', '/api/v1/profile', {'nickname': 'write_api_after'}, member_cookie, code=500)

@@ -57,18 +57,23 @@ static void XA_ProfileAPI(XAdminRequest* req,xvalue* session,xvalue* body)
 {
     int64 owner=ValueInt(session,"id");sqlite3_stmt* s;
     if(xsReqMethodID(req)==XHTTP_METHOD_GET){
+        static const TableColumn fields[]={{"id",TABLE_INT},{"username"},{"nickname"},{"email"},{"phone"},{"avatar"}};
+        size_t remaining=Http_JsonConfig(req).MaxOutputBytes;
         s=XA_SQL("SELECT id,username,nickname,email,phone,avatar,phone_verified_at,email_verified_at,groupId,authLevel,balance,createTime,EXISTS(SELECT 1 FROM member_security_question WHERE member_id=member.id) FROM member WHERE id=? AND isDelete=0 AND status=1");
-        if(s)sqlite3_bind_int64(s,1,owner);
-        xvalue* data=NULL;
-        if(s&&sqlite3_step(s)==SQLITE_ROW){data=ValueObject();ValueSetInt(data,"id",sqlite3_column_int64(s,0));
-            const char* fields[]={"username","nickname","email","phone","avatar"};int i;
-            for(i=0;i<5;i++)ValueSetText(data,fields[i],(const char*)sqlite3_column_text(s,i+1));
-            ValueSetBool(data,"phone_verified",sqlite3_column_int64(s,6)>0);ValueSetBool(data,"email_verified",sqlite3_column_int64(s,7)>0);
-            ValueSetInt(data,"phone_verified_at",sqlite3_column_int64(s,6));ValueSetInt(data,"email_verified_at",sqlite3_column_int64(s,7));
-            ValueSetBool(data,"security_questions_configured",sqlite3_column_int(s,12)>0);
-            ValueSetInt(data,"groupId",sqlite3_column_int64(s,8));ValueSetInt(data,"authLevel",sqlite3_column_int64(s,9));
-            Member_SetBalance(data,owner,sqlite3_column_int64(s,10));ValueSetInt(data,"createTime",sqlite3_column_int64(s,11));}
-        sqlite3_finalize(s);XA_Reply(req,data?200:500,data?"success":"profile unavailable",data,NULL);xrtValueRelease(data);return;
+        xvalue* data=Member_ReadID(s,owner)==SQLITE_ROW?Table_ReadColumns(s,TABLE_FIELDS(fields),&remaining):NULL;
+        bool ok=false;
+        if(data){
+            int64 phone=sqlite3_column_int64(s,6),email=sqlite3_column_int64(s,7);
+            ok=ValueSetBool(data,"phone_verified",phone>0)&&ValueSetBool(data,"email_verified",email>0)&&
+                ValueSetInt(data,"phone_verified_at",phone)&&ValueSetInt(data,"email_verified_at",email)&&
+                ValueSetBool(data,"security_questions_configured",sqlite3_column_int(s,12)>0)&&
+                ValueSetInt(data,"groupId",sqlite3_column_int64(s,8))&&ValueSetInt(data,"authLevel",sqlite3_column_int64(s,9))&&
+                Member_SetBalance(data,owner,sqlite3_column_int64(s,10))&&ValueSetInt(data,"createTime",sqlite3_column_int64(s,11));
+        }
+        sqlite3_finalize(s);
+        if(ok)XA_Reply(req,200,"success",data,NULL);
+        else XA_Reply(req,500,remaining?"profile unavailable":"Could not encode response",NULL,NULL);
+        xrtValueRelease(data);return;
     }
     /* A strict whitelist also rejects aliases for verification/privilege fields. */
     xvalueiter it={0};xvaluekey key;xvalue* value;bool valid=true;
