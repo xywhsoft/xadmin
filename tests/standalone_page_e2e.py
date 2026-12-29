@@ -122,6 +122,15 @@ def checks(site, port):
         assert api('GET', f'{PAGES}?pageId={newer}') == []
         check_page(PRIMARY, RAW, 'text/plain; charset=utf-8')
 
+        # A second writer may change only bytes after NUL without touching updateTime.
+        changed = RAW[:-1] + '\u754c'
+        sql('UPDATE standalone_page SET content=? WHERE id=?', (changed, page_id))
+        draft = {'id': draft_id, 'title': 'Draft', 'status': 'draft'}
+        api('POST', SAVE, draft)
+        check_page(ALIAS, changed, 'text/plain; charset=utf-8')
+        sql('UPDATE standalone_page SET content=? WHERE id=?', (RAW, page_id))
+        api('POST', SAVE, draft)
+
         # Keep an overlapping binding in the DB across restart. The admin
         # route must retain its own permission settings and still win.
         edited = {'id': page_id, 'title': 'Edited', 'status': 'enabled', 'uris': NEW + '\n' + PAGES,

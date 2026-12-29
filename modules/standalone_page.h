@@ -3,8 +3,7 @@
 
 typedef struct StandalonePage {
 	str header;
-	str content;
-	size_t size;
+	xvalue* content;
 	struct StandalonePage* next;
 } StandalonePage;
 
@@ -46,7 +45,9 @@ bool StandalonePage_Dispatch(const char* uri, XS_ResponseObject resp)
 	found = xrtMapGet(G_StandaloneIndex.byUri, KeyView(uri));
 	if (!found) return false;
 	page = *found;
-	if (xsHttpReplyAuto(resp, 200, page->header, page->content, page->size) != 0 && !resp->replied)
+	xstrview body;
+	if ((!xrtValueGetString(page->content, &body) ||
+		xsHttpReplyAuto(resp, 200, page->header, body.Data, body.Size) != 0) && !resp->replied)
 		xsHttpReplyAuto(resp, 500, HTTP_CT_TEXT, "could not reply with standalone page", 0);
 	return true;
 }
@@ -58,7 +59,7 @@ static void Standalone_FreeIndex(StandaloneIndex* index)
 		StandalonePage* page = index->pages;
 		index->pages = page->next;
 		xrtFree(page->header);
-		xrtFree(page->content);
+		xrtValueRelease(page->content);
 		xrtFree(page);
 	}
 	index->byUri = NULL;
@@ -69,15 +70,25 @@ static bool Standalone_BindingSpace(char c)
 	return c == ' ' || c == '\t' || c == '\r';
 }
 
-static StandalonePage* Standalone_AddPage(StandaloneIndex* index, const char* header, xstrview content)
+/* A URI is just a lookup hint. Compare every byte since external edits and
+ * triggers need not change a timestamp, and ownership can switch between pages. */
+static xvalue* Standalone_Body(xbytesview key, xstrview content)
+{
+	StandalonePage* const* old = G_StandaloneIndex.byUri ? xrtMapGet(G_StandaloneIndex.byUri, key) : NULL;
+	xstrview body;
+	if (old && xrtValueGetString((*old)->content, &body) && body.Size == content.Size &&
+		!memcmp(body.Data, content.Data, content.Size)) return xrtValueRetain((*old)->content);
+	return xrtValueString(content);
+}
+
+static StandalonePage* Standalone_AddPage(StandaloneIndex* index, xbytesview key, const char* header, xstrview content)
 {
 	StandalonePage* page = xrtMalloc(sizeof(*page));
 	if (!page) return NULL;
 	page->next = index->pages;
 	index->pages = page;
 	page->header = xrtStrDup(header[0] ? header : HTTP_CT_HTML);
-	page->size = content.Size;
-	page->content = xrtStrDupN(content.Data, content.Size);
+	page->content = Standalone_Body(key, content);
 	return page->header && page->content ? page : NULL;
 }
 
@@ -95,11 +106,12 @@ static bool Standalone_IndexUris(StandaloneIndex* index, const char* uris, const
 		while (end > line && Standalone_BindingSpace(end[-1])) end--;
 		size_t len = (size_t)(end - line);
 		if (len && !(len >= sizeof(pluginStatic) - 1 && !memcmp(line, pluginStatic, sizeof(pluginStatic) - 1))) {
-			StandalonePage** slot = xrtMapGetOrAdd(index->byUri, KeyViewN(line, len), NULL);
+			xbytesview key = KeyViewN(line, len);
+			StandalonePage** slot = xrtMapGetOrAdd(index->byUri, key, NULL);
 			if (!slot) return false;
 			/* Highest enabled id wins. Copy only when at least one alias is live. */
 			if (!*slot) {
-				if (!page) page = Standalone_AddPage(index, header, content);
+				if (!page) page = Standalone_AddPage(index, key, header, content);
 				if (!page) return false;
 				*slot = page;
 			}
