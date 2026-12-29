@@ -8,6 +8,8 @@ typedef struct TableQuery {
 	const char* filters[5];
 	int defaultLimit;
 	DBPage* prepared;
+	DBList* orderedList; /* Same filters, with a plan that avoids sorting large results. */
+	int maxSort;
 	const char* message;
 	bool (*extra)(xvalue*);
 	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
@@ -159,7 +161,13 @@ static xvalue* Table_Read(XS_RequestObject req, const TableQuery* query, int64* 
 	if (total && sqlite3_step(total) == SQLITE_ROW) {
 		*outCount = sqlite3_column_int64(total, 0);
 		int64 limit, offset = Table_Offset(req, *outCount, query->defaultLimit, query->maxLimit, &limit);
-		data = offset < 0 ? xrtValueArray() : Table_Rows(req, query, limit, offset);
+		if (offset < 0) data = xrtValueArray();
+		else if (query->orderedList && *outCount > query->maxSort) {
+			TableQuery ordered = *query;
+			ordered.prepared = query->filters[1] && *query->filters[1] ?
+				&query->orderedList->matching : &query->orderedList->all;
+			data = Table_Rows(req, &ordered, limit, offset);
+		} else data = Table_Rows(req, query, limit, offset);
 	}
 	Table_Close(query, total);
 	return data;

@@ -536,6 +536,17 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     call('PUT', '/admin/auth/uris', dict(form, isPersistent=0))
     assert not query(meta, (uri_id,))
 
+    # Both plugin plans must agree on sort ties, NULL sort keys and search.
+    with db_transaction(database) as db:
+        db.executemany("INSERT INTO uris(uri,plugin_xid,sort,desc) VALUES(?,'write_many',?,?)",
+                       [(f'/__write/ordered/{i}', i % 5 if i % 9 else None, 'first' if i < 256 else 'last')
+                        for i in range(257)])
+    for term, expected in (('first', 256), ('%', 257)):
+        _, page = call('GET', '/admin/auth/uris?plugin=write_many&limit=10&page=26&search=' + term.replace('%', '%25'))
+        ids = query("SELECT id FROM uris WHERE plugin_xid='write_many' AND desc LIKE ? ORDER BY sort,id LIMIT 10 OFFSET 250", (term,))
+        assert page['count'] == expected and [r['id'] for r in page['data']] == [i for i, in ids]
+    execute("DELETE FROM uris WHERE plugin_xid='write_many'")
+
     # URI edits must not mutate in-memory authorization on a failed SQL write.
     uri = query('SELECT id,authID,uri,desc,isBackend,needAuth,needLog,keepActive,sort FROM uris WHERE uri=?', ('/admin/auth/user',))[0]
     payload = dict(zip(('id', 'authID', 'uri', 'desc', 'isBackend', 'needAuth', 'needLog', 'keepActive', 'sort'), uri))

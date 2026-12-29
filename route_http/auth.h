@@ -1044,12 +1044,11 @@ void Request_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		char local[96], *plugin = Table_Filter(objReq, "plugin", local, sizeof(local));
 		if (!plugin) { Table_Error(objResp); return; }
-		DBList list = authUris;
-		if (*plugin && strcmp(plugin, "__all__") && strcmp(plugin, "__core__")) {
-			list.all.total = authPluginTotal;
-			list.matching.total = authPluginMatching;
-		}
-		Table_List(objReq, objResp, &list, (TableQuery){.fill=Auth_FillURIs, .message="接口数据获取成功！",
+		bool single = *plugin && strcmp(plugin, "__all__") && strcmp(plugin, "__core__");
+		/* A current plugin fits one registration batch. For larger historical
+		 * results, read in sort order instead of sorting the entire plugin. */
+		Table_List(objReq, objResp, single ? &authPluginUris : &authUris, (TableQuery){.fill=Auth_FillURIs, .message="接口数据获取成功！",
+			.orderedList=single ? &authUris : NULL, .maxSort=PLUGIN_ROUTES_MAX,
 			.filters={*plugin ? plugin : "__all__"}, .extra=Auth_URIPlugins});
 		if (plugin != local) xrtFree(plugin);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
