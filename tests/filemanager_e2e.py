@@ -1,0 +1,54 @@
+"""Exercise the file manager against a disposable root with the UI's JSON flags."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from mainline_recovery_e2e import server, spare_port
+from probe_sched import login
+from smoke import fixture, request
+
+
+def exercise(site, port):
+    root = site / 'temp' / 'files'
+    source = root / 'source'
+    source.mkdir(parents=True)
+    (source / 'marker').write_bytes(b'filemanager-fixture')
+    config = dict(rootPath=str(root), toolPath=str(site / 'temp'))
+    (site / 'plugin/filemanager/config.defaults.json').write_text(json.dumps(config), encoding='utf-8')
+    with server(site, port):
+        cookie = login(port)
+
+        def api(action, payload=None):
+            path = action if action.startswith('/') else '/admin/api/plugin/filemanager/' + action
+            status, _, raw = request(port, 'GET' if payload is None else 'POST', path, payload, cookie)
+            data = json.loads(raw)
+            assert status == 200 or (status in (400, 500) and data['result'] is False), (path, status, data)
+            return data
+
+        if not (api('/admin/plugin/settings', dict(name='filemanager', config=config))['result'] and
+                api('/admin/plugin/enable', dict(name='filemanager'))['result'] and
+                api('content?path=source/marker')['content'] == 'filemanager-fixture'):
+            raise RuntimeError('File manager fixture root was not activated')
+
+        def create(name, flag):
+            return api('create', dict(folderPath='source', fileName=name, isfile=flag))['result']
+
+        for i, flag in enumerate((1, '1', True, 0, '0', False)):
+            name = f'item{i}'
+            assert create(name, flag)
+            item = source / name
+            assert item.is_file() if i < 3 else item.is_dir()
+            assert not create('marker', flag)
+            assert (source / 'marker').read_bytes() == b'filemanager-fixture'
+        with ThreadPoolExecutor(4) as pool:
+            assert sum(pool.map(lambda _: create('same.txt', 1), range(12))) == 1
+        assert (source / 'same.txt').read_bytes() == b''
+        print('PASS file and folder flags, exclusive creation and concurrent duplicate names')
+
+
+if __name__ == '__main__':
+    with TemporaryDirectory(prefix='xadmin-files-') as base, patch.dict(os.environ, XADMIN_TEST_RUNTIME_ROOT=base):
+        port = spare_port()
+        exercise(fixture(port), port)

@@ -439,11 +439,18 @@ void FM_Req_ApiList(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 	if ( sPath ) xrtFree(sPath);
 }
 
+/* 页面发送 0/1，兼容旧客户端的数字字符串和 JSON 布尔值。 */
+static bool FM_Flag(const xvalue* form, const char* key)
+{
+	const xvalue* value = ValueGet(form, key);
+	const char* text = ValueTextOf(value);
+	return text ? atoi(text) != 0 : ValueIntOf(value) != 0 || ValueBoolOf(value);
+}
+
 void FM_Req_ApiCreate(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblForm;
-	str sName, sFolderPath, sIsFileStr;
-	bool isFile;
+	str sName, sFolderPath;
 	str sPath, sPathName;
 
 	(void)objServer; (void)objHost; (void)objSession;
@@ -465,9 +472,6 @@ void FM_Req_ApiCreate(XS_ServerObject objServer, XS_HostObject objHost, XS_Reque
 		return;
 	}
 
-	sIsFileStr = ValueText(tblForm, "isfile");
-	isFile = sIsFileStr ? atoi((char*)sIsFileStr) : false;
-
 	sPath = FM_ResolvePath((char*)sFolderPath);
 	if ( !sPath || !xrtDirExists(sPath) ) {
 		if ( sPath ) xrtFree(sPath);
@@ -478,21 +482,16 @@ void FM_Req_ApiCreate(XS_ServerObject objServer, XS_HostObject objHost, XS_Reque
 	sPathName = xrtPathJoin(sPath, sName);
 	if ( sPathName ) FM_NormalizePath(sPathName);
 
-	if ( isFile ) {
-		FILE* file = fopen(sPathName, "w");
-		if ( !file ) {
-			xrtFree(sPath);
-			xrtFree(sPathName);
-			xrtValueRelease(tblForm);
-			FM_SendError(objResp, 500, "cannot create file");
-			return;
-		}
-		fclose(file);
+	bool created;
+	if ( FM_Flag(tblForm, "isfile") ) {
+		xfile file = sPathName ? xrtOpen(sPathName, XFILE_WRITE | XFILE_CREATE | XFILE_EXCLUSIVE) : NULL;
+		created = file && xrtClose(file);
 	} else {
-		xrtDirCreate(sPathName);
+		created = sPathName && xrtDirCreate(sPathName);
 	}
 
-	FM_SendJson(objResp, FM_Ok("created"));
+	if ( created ) FM_SendJson(objResp, FM_Ok("created"));
+	else FM_SendError(objResp, 500, "cannot create file or directory");
 	xrtFree(sPath);
 	xrtFree(sPathName);
 	xrtValueRelease(tblForm);
