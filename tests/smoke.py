@@ -443,12 +443,15 @@ def checks(port, target, protected=False, functional_only=False):
     status, _, body = request(port, 'GET', '/admin/option?file=global.json', cookie=cookie)
     result = json.loads(body)
     assert result['result'] and result['data']['source'] == 'option', result
+    for url in ('/admin/option?source=form', '/admin/form?source=option'):
+        assert json.loads(request(port, 'GET', url, cookie=cookie)[2]) == result
     names = [f['name'] for g in result['data']['schema']['groups'] for f in g['fields']]
     assert 'cp_url' in names and 'adminTitle' in names, names
     saved = dict(result['data']['values'])
     saved['adminTitle'] = 'smoke-option-title'
+    # The option endpoint always edits settings, regardless of the source hint.
     status, _, body = request(port, 'POST', '/admin/option', {
-        'file': 'global.json', 'source': 'option', 'data': saved}, cookie=cookie)
+        'file': 'global.json', 'source': 'form', 'data': saved}, cookie=cookie)
     assert json.loads(body)['result'], body
     status, _, body = request(port, 'GET', '/brand/admin')
     assert json.loads(body)['data']['adminTitle'] == 'smoke-option-title'

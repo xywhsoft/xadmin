@@ -11,156 +11,102 @@ void Request_View_Form(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	LoadPage(objResp, 200, HTTP_CT_HTML, "form.html");
 }
 
+/* 两个入口读取和保存同一份配置。先检查权限，再把该配置交给调用方。 */
+static xvalue* Form_LoadOption(str file, xvalue* session, XS_ResponseObject resp)
+{
+	xvalue* config = Option_LoadFile(file);
+	if (!config) {
+		Form_ReplyError(resp, "配置文件不存在或解析失败");
+		return NULL;
+	}
+	int64 required = ValueInt(config, "authLevel");
+	int64 level = session && xrtValueType(session) == XVALUE_OBJECT ? ValueInt(session, "authLevel") : 0;
+	if (required > 0 && level < required) {
+		xrtValueRelease(config);
+		Form_ReplyError(resp, "权限不足");
+		return NULL;
+	}
+	return config;
+}
+
+static void Form_HandleRequest(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, bool option)
+{
+	if (xsReqMethodID(req) == XHTTP_METHOD_GET) {
+		char file[128], source[32];
+		xvalue* schema;
+		xvalue* values = NULL;
+		if (!option && xsReqQueryValue(req, "source", source, sizeof(source)) > 0)
+			option = !strcmp(source, "option");
+		if (xsReqQueryValue(req, "file", file, sizeof(file)) <= 0)
+			strcpy(file, option ? "global.json" : "demo_form.json");
+		if (!Form_IsValidFileName(file)) {
+			Form_ReplyError(resp, "非法的表单文件名");
+			return;
+		}
+		if (option) {
+			xvalue* config = Form_LoadOption(file, session, resp);
+			if (!config) return;
+			schema = Form_CreateSchemaFromOptionConfig(config, &values);
+			xrtValueRelease(config);
+		} else {
+			schema = Form_LoadFile(file);
+			if (schema) {
+				xvalue* demo = ValueGet(schema, "demoData");
+				values = demo ? xrtValueDeepClone(demo) : ValueObject();
+			}
+		}
+		if (!schema || !values) {
+			xrtValueRelease(schema);
+			xrtValueRelease(values);
+			Form_ReplyError(resp, option ? "配置文件转表单失败" : "表单文件不存在或解析失败");
+			return;
+		}
+		xvalue* data = ValueObject();
+		bool ok = data && ValueSetText(data, "file", file) && ValueSetText(data, "source", option ? "option" : "form");
+		ok = ValueSetOwn(data, "schema", schema) && ok;
+		ok = ValueSetOwn(data, "fieldTypes", Form_LoadFieldTypes()) && ok;
+		ok = ValueSetOwn(data, "values", values) && ok;
+		if (ok) Form_ReplySuccess(resp, "表单数据获取成功", data);
+		else {
+			xrtValueRelease(data);
+			Form_ReplyError(resp, "表单数据获取失败");
+		}
+		return;
+	}
+
+	if (xsReqMethodID(req) == XHTTP_METHOD_POST) {
+		xvalue* body = JsonParseN((str)xsReqBody(req), xsReqBodyLen(req));
+		if (!body) {
+			Form_ReplyError(resp, "请求数据格式错误");
+			return;
+		}
+		str file = ValueText(body, "file"), source = ValueText(body, "source");
+		xvalue* data = ValueGet(body, "data");
+		bool validFile = Form_IsValidFileName(file);
+		if (!validFile || !data || xrtValueType(data) != XVALUE_OBJECT) {
+			Form_ReplyError(resp, !validFile ? "非法的表单文件名" : "缺少 data 参数");
+			xrtValueRelease(body);
+			return;
+		}
+		str error = NULL;
+		bool ok;
+		option = option || (source && !strcmp(source, "option"));
+		if (option) {
+			xvalue* config = Form_LoadOption(file, session, resp);
+			if (!config) { xrtValueRelease(body); return; }
+			ok = Option_SaveFile(file, config, data, &error);
+		} else ok = Form_SaveDemoData(file, data, &error);
+		xrtValueRelease(body);
+		if (ok) Form_ReplySuccess(resp, "表单保存成功", NULL);
+		else Form_ReplyError(resp, error ? error : option ? "配置保存失败" : "表单数据保存失败");
+		xrtFree(error);
+		return;
+	}
+	LoadPage(resp, 404, HTTP_CT_HTML, "status/404.html");
+}
+
 void Request_Form(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	(void)objServer;
-	(void)objHost;
-
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		char sFileName[128];
-		char sSource[32];
-		xvalue* tblForm;
-		xvalue* tblTypes;
-		xvalue* tblData;
-		xvalue* tblRetData;
-		bool bOptionSource = false;
-		int64 iAuthLevelRequired = 0;
-		int64 iAuthLevelUser = 0;
-
-		if ( xsReqQueryValue(objReq, "source", sSource, sizeof(sSource)) > 0 ) {
-			bOptionSource = (strcmp(sSource, "option") == 0);
-		}
-		if ( xsReqQueryValue(objReq, "file", sFileName, sizeof(sFileName)) <= 0 ) {
-			if ( bOptionSource ) {
-				memcpy(sFileName, "global.json", sizeof("global.json"));
-			} else {
-				memcpy(sFileName, "demo_form.json", sizeof("demo_form.json"));
-			}
-		}
-
-		if ( !Form_IsValidFileName(sFileName) ) {
-			Form_ReplyError(objResp, "非法的表单文件名");
-			return;
-		}
-
-		if ( bOptionSource ) {
-			xvalue* tblConfig = Option_LoadFile(sFileName);
-			if ( tblConfig == NULL ) {
-				Form_ReplyError(objResp, "配置文件不存在或解析失败");
-				return;
-			}
-			iAuthLevelRequired = ValueInt(tblConfig, "authLevel");
-			if ( objSession && (xrtValueType(objSession) == XVALUE_OBJECT) ) {
-				iAuthLevelUser = ValueInt(objSession, "authLevel");
-			}
-			if ( (iAuthLevelRequired > 0) && (iAuthLevelUser < iAuthLevelRequired) ) {
-				xrtValueRelease(tblConfig);
-				Form_ReplyError(objResp, "权限不足");
-				return;
-			}
-			tblForm = Form_CreateSchemaFromOptionConfig(tblConfig, &tblData);
-			xrtValueRelease(tblConfig);
-			if ( tblForm == NULL ) {
-				Form_ReplyError(objResp, "配置文件转表单失败");
-				return;
-			}
-		} else {
-			tblForm = Form_LoadFile(sFileName);
-			if ( tblForm == NULL ) {
-				Form_ReplyError(objResp, "表单文件不存在或解析失败");
-				return;
-			}
-
-			tblData = ValueGet(tblForm, "demoData");
-			if ( tblData == NULL ) {
-				tblData = ValueObject();
-			} else {
-				tblData = xrtValueDeepClone(tblData);
-			}
-		}
-
-		tblTypes = Form_LoadFieldTypes();
-
-		tblRetData = ValueObject();
-		ValueSetText(tblRetData, "file", sFileName);
-		ValueSetText(tblRetData, "source", bOptionSource ? "option" : "form");
-		ValueSetOwn(tblRetData, "schema", tblForm);
-		ValueSetOwn(tblRetData, "fieldTypes", tblTypes);
-		ValueSetOwn(tblRetData, "values", tblData);
-
-		Form_ReplySuccess(objResp, "表单数据获取成功", tblRetData);
-		return;
-	}
-
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
-		xvalue* tblBody = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		str sFileName;
-		str sSource;
-		xvalue* tblData;
-		xvalue* tblConfig = NULL;
-		str sError = NULL;
-		bool bRet;
-		int64 iAuthLevelRequired = 0;
-		int64 iAuthLevelUser = 0;
-
-		if ( tblBody == NULL ) {
-			Form_ReplyError(objResp, "请求数据格式错误");
-			return;
-		}
-
-		sFileName = ValueText(tblBody, "file");
-		sSource = ValueText(tblBody, "source");
-		tblData = ValueGet(tblBody, "data");
-		if ( !Form_IsValidFileName(sFileName) ) {
-			xrtValueRelease(tblBody);
-			Form_ReplyError(objResp, "非法的表单文件名");
-			return;
-		}
-		if ( (tblData == NULL) || (xrtValueType(tblData) != XVALUE_OBJECT) ) {
-			xrtValueRelease(tblBody);
-			Form_ReplyError(objResp, "缺少 data 参数");
-			return;
-		}
-
-		if ( (sSource != NULL) && (strcmp(sSource, "option") == 0) ) {
-			tblConfig = Option_LoadFile(sFileName);
-			if ( tblConfig == NULL ) {
-				xrtValueRelease(tblBody);
-				Form_ReplyError(objResp, "配置文件不存在或解析失败");
-				return;
-			}
-			iAuthLevelRequired = ValueInt(tblConfig, "authLevel");
-			xrtValueRelease(tblConfig);
-			if ( objSession && (xrtValueType(objSession) == XVALUE_OBJECT) ) {
-				iAuthLevelUser = ValueInt(objSession, "authLevel");
-			}
-			if ( (iAuthLevelRequired > 0) && (iAuthLevelUser < iAuthLevelRequired) ) {
-				xrtValueRelease(tblBody);
-				Form_ReplyError(objResp, "权限不足");
-				return;
-			}
-			bRet = Option_SaveFile(sFileName, tblData, &sError);
-			if ( !bRet ) {
-				if (!sError) sError = xrtStrDup("配置保存失败");
-			}
-		} else {
-			bRet = Form_SaveDemoData(sFileName, tblData, &sError);
-		}
-		xrtValueRelease(tblBody);
-		if ( !bRet ) {
-			if ( sError != NULL ) {
-				Form_ReplyError(objResp, (const char*)sError);
-			} else {
-				Form_ReplyError(objResp, "表单数据保存失败");
-			}
-			if ( sError ) xrtFree(sError);
-			return;
-		}
-		if ( sError ) xrtFree(sError);
-
-		Form_ReplySuccess(objResp, "表单保存成功", NULL);
-		return;
-	}
-
-	LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
+	(void)objServer; (void)objHost;
+	Form_HandleRequest(objReq, objResp, objSession, false);
 }

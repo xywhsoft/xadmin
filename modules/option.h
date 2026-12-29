@@ -873,73 +873,42 @@ static bool Option_RebuildCache(str* error)
 
 
 
-// 保存配置文件中的 value
-bool Option_SaveFile(str sFileName, xvalue* tblFormData, str* psError)
+/* 接管已读取并校验权限的配置，保存后再重建共享缓存。 */
+static bool Option_SaveFile(str file, xvalue* config, xvalue* data, str* error)
 {
-	str sFilePath = Option_BuildFilePath(sFileName);
-	xvalue* tblConfig = Option_LoadFile(sFileName);
-	bool bRet = false;
-
-	if ( tblConfig == NULL ) {
-		xrtFree(sFilePath);
-		return false;
-	}
-
-	str sNamespace = ValueText(tblConfig, "namespace");
-	if ( (sNamespace != NULL) && (strcmp(sNamespace, "global") == 0) ) {
+	str ns = ValueText(config, "namespace");
+	bool ok = false;
+	if (ns && !strcmp(ns, "global")) {
 		for (size_t i = 0; i < GLOBAL_SETTING_COUNT; i++) {
 			const GlobalSettingSpec* spec = &G_GlobalSettings[i];
-			xvalue* value = ValueGet(tblFormData, spec->name);
+			xvalue* value = ValueGet(data, spec->name);
 			if (value && !Global_ValidSetting(spec, value)) {
-				if (psError) *psError = spec->boolean ? xrtFormat("%s 必须为开关值", spec->title) :
+				if (error) *error = spec->boolean ? xrtFormat("%s 必须为开关值", spec->title) :
 					xrtFormat("%s 必须为 %d–%d 的整数", spec->title, spec->minimum, spec->maximum);
-				xrtValueRelease(tblConfig);
-				xrtFree(sFilePath);
-				return false;
+				goto done;
 			}
 		}
-		str sAdminEntry = ValueText(tblFormData, "cp_url");
-		if ( !Option_IsAdminEntryPathValid(sAdminEntry) ) {
-			xrtValueRelease(tblConfig);
-			xrtFree(sFilePath);
-			return false;
-		}
+		if (!Option_IsAdminEntryPathValid(ValueText(data, "cp_url"))) goto done;
 	}
-
-	xvalue* arrClassList = ValueGet(tblConfig, "classList");
-	if ( (arrClassList != NULL) && (xrtValueType(arrClassList) == XVALUE_ARRAY) ) {
-		uint32 iClassCount = ValueCount(arrClassList);
-		for ( uint32 i = 0; i < iClassCount; i++ ) {
-			xvalue* tblClass = xrtValueArrayGet(arrClassList, i);
-			if ( (tblClass != NULL) && (xrtValueType(tblClass) == XVALUE_OBJECT) ) {
-				xvalue* arrOptions = ValueGet(tblClass, "options");
-				if ( (arrOptions != NULL) && (xrtValueType(arrOptions) == XVALUE_ARRAY) ) {
-					uint32 iOptCount = ValueCount(arrOptions);
-					for ( uint32 j = 0; j < iOptCount; j++ ) {
-						xvalue* tblOpt = xrtValueArrayGet(arrOptions, j);
-						if ( (tblOpt != NULL) && (xrtValueType(tblOpt) == XVALUE_OBJECT) ) {
-							str sName = ValueText(tblOpt, "name");
-							if ( sName != NULL ) {
-								xvalue* varNewValue = ValueGet(tblFormData, sName);
-								if ( varNewValue != NULL ) {
-									xrtValueRetain(varNewValue);
-									ValueSetOwn(tblOpt, "value", varNewValue);
-								}
-							}
-						}
-					}
-				}
+	xvalue* groups = ValueGet(config, "classList");
+	if (xrtValueType(groups) == XVALUE_ARRAY) {
+		for (size_t i = 0; i < ValueCount(groups); i++) {
+			xvalue* fields = ValueGet(xrtValueArrayGet(groups, i), "options");
+			if (xrtValueType(fields) != XVALUE_ARRAY) continue;
+			for (size_t j = 0; j < ValueCount(fields); j++) {
+				xvalue* field = xrtValueArrayGet(fields, j);
+				xvalue* value = ValueGet(data, ValueText(field, "name"));
+				if (value && !ValueSetRef(field, "value", value)) goto done;
 			}
 		}
 	}
-
-	bRet = JsonWriteFile(sFilePath, tblConfig, true);
-	xrtValueRelease(tblConfig);
-	xrtFree(sFilePath);
-	return bRet && Option_RebuildCache(psError);
+	str path = Option_BuildFilePath(file);
+	ok = path && JsonWriteFile(path, config, true);
+	xrtFree(path);
+done:
+	xrtValueRelease(config);
+	return ok && Option_RebuildCache(error);
 }
-
-
 
 bool Option_SaveDefinition(str sFileName, xvalue* tblConfig, bool bCreate, str* psError)
 {
