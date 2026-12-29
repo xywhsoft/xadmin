@@ -496,6 +496,17 @@ def main(tls=False):
         def receipts():
             return sql('SELECT id,isRead,isDelete,readTime,deleteTime FROM notify_recipient ORDER BY id')
 
+        def concurrent_update(name, payload, fields, stamp):
+            # Another writer commits one of our IDs while the batch waits for the write lock.
+            with ThreadPoolExecutor(1) as pool, closing(sqlite3.connect(target / 'data/db/main.db')) as writer:
+                with writer:
+                    writer.execute(f'UPDATE notify_recipient SET {fields} WHERE id=?', (chosen[0],))
+                    pending = pool.submit(update, name, payload)
+                    time.sleep(.2)
+                    assert not pending.done()
+                pending.result()
+                assert sql(f'SELECT {stamp} FROM notify_recipient WHERE id=?', (chosen[0],)) == [(123,)]
+
         # A rejected or silently skipped row must roll back the entire update.
         chosen = [row[0] for row in sql('SELECT id FROM notify_recipient WHERE memberId=? AND isRead=0 '
                                         'AND isDelete=0 ORDER BY id LIMIT 3', (mid,))]
@@ -507,6 +518,13 @@ def main(tls=False):
                 update(name, {'ids': chosen}, (500, 500))
                 assert receipts() == before
             sql('DROP TRIGGER skip')
+        # changes() alone cannot detect an AFTER trigger restoring one receipt.
+        for name, flag in (('read', 'isRead'), ('delete', 'isDelete')):
+            sql(f'CREATE TRIGGER revert AFTER UPDATE ON notify_recipient WHEN NEW.id={chosen[1]} '
+                f'AND NEW.{flag}=1 BEGIN UPDATE notify_recipient SET {flag}=0 WHERE id=NEW.id; END')
+            update(name, {'ids': chosen}, (500, 500))
+            assert receipts() == before
+            sql('DROP TRIGGER revert')
 
         other = sql('SELECT id FROM notify_recipient WHERE memberId=9101 LIMIT 1')[0][0]
         ids = chosen + [chosen[0], rid, other, 999999, -1, 0]
@@ -514,7 +532,7 @@ def main(tls=False):
                         {'ids': '0 9223372036854775808'}, {'id': 0, 'ids': str(chosen[0])}):
             update('read', invalid, (200, 400))
         assert receipts() == before
-        update('read', {'ids': ids})
+        concurrent_update('read', {'ids': ids}, 'isRead=1,readTime=123', 'readTime')
         assert [row[0] for row, old in zip(receipts(), before) if row != old] == chosen
         assert all(row[1:3] == (1, 0) for row in receipts() if row[0] in chosen)
         # A retry must not overwrite the original read time, even in a mixed batch.
@@ -525,7 +543,8 @@ def main(tls=False):
         update('read', {'ids': [chosen[0], fresh]})
         assert [row[0] for row, old in zip(receipts(), marked) if row != old] == [fresh]
         before = receipts()
-        update('delete', {'ids': ', '.join(str(i) for i in ids if i > 0)})
+        concurrent_update('delete', {'ids': ', '.join(str(i) for i in ids if i > 0)},
+                          'isDelete=1,deleteTime=123', 'deleteTime')
         after = receipts()
         assert all(row[1:3] == (1, 1) if row[0] in chosen else row == old for row, old in zip(after, before))
         update('delete', {'ids': ids})

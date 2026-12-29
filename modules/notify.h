@@ -172,24 +172,18 @@ static void Notify_FillRow(xvalue* row, sqlite3_stmt* stmt)
 
 typedef enum { NOTIFY_READ, NOTIFY_DELETE, NOTIFY_READ_ALL } NotifyAction;
 
-/* 定向更新按主键查找，避免为少量 ID 扫描整个收件箱。IN 自动去重。 */
-#define NOTIFY_SELECTED " WHERE memberId=?1 AND isDelete=0 AND id IN (SELECT value FROM json_each(?2))"
-#define NOTIFY_MARKABLE NOTIFY_SELECTED " AND isRead IS NOT 1"
-#define NOTIFY_UNREAD " WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=1"
+/* 探测逐个按主键查找，命中即停。只在更新时用 IN 对 ID 去重。 */
+#define NOTIFY_VISIBLE " WHERE memberId=?1 AND isDelete=0"
+#define NOTIFY_PENDING "SELECT 1 FROM json_each(?2) j CROSS JOIN notify_recipient r ON r.id=j.value" NOTIFY_VISIBLE
+#define NOTIFY_SELECTED NOTIFY_VISIBLE " AND id IN (SELECT value FROM json_each(?2))"
+#define NOTIFY_MARKABLE " AND isRead IS NOT 1"
+#define NOTIFY_UNREAD NOTIFY_VISIBLE " AND (isRead IS 0)=1"
 
-static int64 Notify_Count(int64 memberId, const char* ids, NotifyAction action)
+static int64 Notify_UnreadCount(int64 memberId)
 {
-	const char* sql = action == NOTIFY_READ_ALL
-		? "SELECT COUNT(*) FROM notify_recipient" NOTIFY_UNREAD
-		: action == NOTIFY_DELETE
-		? "SELECT COUNT(*) FROM notify_recipient NOT INDEXED" NOTIFY_SELECTED
-		: "SELECT COUNT(*) FROM notify_recipient NOT INDEXED" NOTIFY_MARKABLE;
-	sqlite3_stmt* stmt = NULL;
+	sqlite3_stmt* stmt = XA_SQL("SELECT COUNT(*) FROM notify_recipient" NOTIFY_UNREAD);
 	int64 count = -1;
-	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK &&
-		sqlite3_bind_int64(stmt, 1, memberId) == SQLITE_OK &&
-		(!ids || sqlite3_bind_text(stmt, 2, ids, -1, SQLITE_STATIC) == SQLITE_OK) &&
-		sqlite3_step(stmt) == SQLITE_ROW)
+	if (stmt && sqlite3_bind_int64(stmt, 1, memberId) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW)
 		count = sqlite3_column_int64(stmt, 0);
 	sqlite3_finalize(stmt);
 	return count;
@@ -215,43 +209,39 @@ static xvalue* Notify_MemberDetail(int64 memberId, int64 recipientId)
 	return row;
 }
 
+static bool Notify_BindTargets(sqlite3_stmt* stmt, int64 memberId, const char* json, size_t size)
+{
+	return stmt && sqlite3_bind_int64(stmt, 1, memberId) == SQLITE_OK &&
+		(!json || sqlite3_bind_text(stmt, 2, json, (int)size, SQLITE_STATIC) == SQLITE_OK);
+}
+
 static bool Notify_Update(int64 memberId, const char* json, size_t size, NotifyAction action)
 {
 	if (!json && action != NOTIFY_READ_ALL) return false;
-	/* 没有未读消息时不争用写锁。复用同一索引查询，写后检查是否漏标。 */
-	sqlite3_stmt* unread = NULL;
-	if (action == NOTIFY_READ_ALL) {
-		if (sqlite3_prepare_v2(G_DB, "SELECT 1 FROM notify_recipient" NOTIFY_UNREAD " LIMIT 1",
-			-1, &unread, NULL) != SQLITE_OK) return false;
-		int rc = DB_ProbeID(unread, memberId);
-		if (rc != SQLITE_ROW) { sqlite3_finalize(unread); return rc == SQLITE_DONE; }
-	}
-	const char* sql = action == NOTIFY_READ_ALL
+	/* 先结束读快照，避免持有读锁升级写锁时立即 SQLITE_BUSY。写后在同一事务复查漏项。 */
+	sqlite3_stmt* pending = XA_SQL(action == NOTIFY_READ_ALL
+		? "SELECT 1 FROM notify_recipient" NOTIFY_UNREAD
+		: action == NOTIFY_DELETE ? NOTIFY_PENDING : NOTIFY_PENDING NOTIFY_MARKABLE);
+	int rc = Notify_BindTargets(pending, memberId, json, size) ? sqlite3_step(pending) : SQLITE_ERROR;
+	if (rc != SQLITE_ROW) { sqlite3_finalize(pending); return rc == SQLITE_DONE; }
+	sqlite3_reset(pending);
+	sqlite3_stmt* stmt = XA_SQL(action == NOTIFY_READ_ALL
 		? "UPDATE notify_recipient SET isRead=1,readTime=?3" NOTIFY_UNREAD
 		: action == NOTIFY_DELETE
 		? "UPDATE notify_recipient NOT INDEXED SET isDelete=1,deleteTime=?3" NOTIFY_SELECTED
-		: "UPDATE notify_recipient NOT INDEXED SET isRead=1,readTime=?3" NOTIFY_MARKABLE;
-	sqlite3_stmt* stmt = NULL;
-	bool ok = false;
-	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK &&
-		sqlite3_bind_int64(stmt, 1, memberId) == SQLITE_OK &&
-		(!json || sqlite3_bind_text(stmt, 2, json, (int)size, SQLITE_STATIC) == SQLITE_OK) &&
-		sqlite3_bind_int64(stmt, 3, XAdmin_UnixNowUs()) == SQLITE_OK && DB_BeginWrite()) {
-		if (unread) {
-			ok = DB_Write(stmt, false) && DB_ProbeID(unread, memberId) == SQLITE_DONE;
-		} else {
-			int64 count = Notify_Count(memberId, json, action);
-			ok = count == 0 || (count > 0 && DB_Write(stmt, false) && sqlite3_changes64(G_DB) == count);
-		}
-		ok = DB_EndWrite(ok);
-	}
-	sqlite3_finalize(unread);
+		: "UPDATE notify_recipient NOT INDEXED SET isRead=1,readTime=?3" NOTIFY_SELECTED NOTIFY_MARKABLE);
+	bool started = Notify_BindTargets(stmt, memberId, json, size) &&
+		sqlite3_bind_int64(stmt, 3, XAdmin_UnixNowUs()) == SQLITE_OK && DB_BeginWrite();
+	bool ok = started && DB_Write(stmt, false) && sqlite3_step(pending) == SQLITE_DONE;
+	sqlite3_finalize(pending);
 	sqlite3_finalize(stmt);
-	return ok;
+	return started && DB_EndWrite(ok);
 }
 #undef NOTIFY_UNREAD
 #undef NOTIFY_MARKABLE
 #undef NOTIFY_SELECTED
+#undef NOTIFY_PENDING
+#undef NOTIFY_VISIBLE
 
 /* ---- 自装：表和索引 ---- */
 
