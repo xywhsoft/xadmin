@@ -12,7 +12,7 @@ from smoke import USER, PASSWORD, client_hash, fixture, request
 def main():
     port = spare_port()
     site = fixture(port)
-    # Pause only the disposable host, first in TCC source loading and then in a parallel reader.
+    # Pause only the disposable host at specific points in preview, activation and read paths.
     def pause_at(header, marker, name):
         path = site / 'modules' / header
         hold, entered = site / f'hold-{name}', site / f'entered-{name}'
@@ -32,6 +32,7 @@ def main():
             assert time.monotonic() < deadline, path
             time.sleep(.01)
 
+    preview, assembling = pause_at('content_native_packs.h', 'xroot root = path ? xrtRootOpen(path) : NULL;', 'preview')
     snapshot, copying = pause_at('plugin_content_activation.h', 'if (ok && !xrtDirCopy(inst->rootPath, path, true))', 'copy')
     compiler, compiling = pause_at('plugin_host.h', 'const xvalue* build = ValueGet(inst->manifest, "build");', 'compile')
     reader, reading = pause_at('protocol.h', 'proc(req->raw->server, req->raw->host, req, req, snapshot);', 'read')
@@ -46,6 +47,24 @@ def main():
             assert status == 200 and value['result'] is ok, (path, body[:250])
             return value
 
+        # A concurrent edit must neither block on package files nor change the in-flight preview.
+        spec = dict(xid='qa.preview', title='Preview', fields=[dict(name='title', type='text')],
+                    capabilities=[dict(key='content.tag')])
+        options = '/admin/content/pack/options'
+        advisor = '/admin/content/advisor'
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            preview.touch()
+            pending = pool.submit(call, advisor, spec)
+            try:
+                wait_for(assembling)
+                call(options, dict(packId='content.tag', options=dict(maxDetailTags='invalid')))
+                assert not pending.done()
+            finally:
+                preview.unlink()
+            assert pending.result()['data']['status'] == 'ok'
+        assert call(advisor, spec)['data']['status'] == 'error'
+        call(options, dict(packId='content.tag', options={}))
+        assert call(advisor, spec)['data']['status'] == 'ok'
         models = ['qa.counts', 'qa.labels']
         for xid, packs in zip(models + ['qa.guarded'], [('like','comment','view-stat'), ('tag','topic'), ('access','comment')]):
             call('/admin/content/save', dict(xid=xid, title='Items', pages={'readerPoolSize':2}, fields=[dict(name='title',type='text')],

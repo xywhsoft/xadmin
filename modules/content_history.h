@@ -101,7 +101,7 @@ static void Content_PreviewModel(xvalue* spec, xvalue* advisor)
 	if (!advisor || ValueInt(advisor, "errorCount")) return;
 	const char* plugin = ValueText(spec, "generatedPluginXid");
 	if (!plugin || !*plugin) plugin = ValueText(spec, "xid");
-	ContentNativePlan plan = {0};
+	ContentNativePlan plan = {.preview = true};
 	char* error = NULL;
 	xvalue* sources = ValueArray(), *migrations = ValueArray();
 	bool ok = sources && migrations && ContentNative_Collect(&plan, ValueGet(spec, "capabilities"), &error);
@@ -111,9 +111,15 @@ static void Content_PreviewModel(xvalue* spec, xvalue* advisor)
 		error = xrtStrDup("ordered review, themes and site composition require native-core");
 		ok = false;
 	}
-	if (ok && native && plan.packs.Count)
-		ok = ContentNative_AppendFields(&plan, spec, &error) && Content_SpecValidate(spec, &error) &&
-			ContentNative_Assemble(&plan, plugin, sources, &error);
+	if (ok && native && plan.packs.Count) {
+		ok = ContentNative_AppendFields(&plan, spec, &error) && Content_SpecValidate(spec, &error);
+		/* Only previews may release the request lock. Bound extra plans retaining package files. */
+		static unsigned active;
+		bool parallel = ok && active < 8;
+		if (parallel) { active++; xrtMutexUnlock(G_RequestLock); }
+		if (ok) ok = ContentNative_Assemble(&plan, plugin, sources, &error);
+		if (parallel) { xrtMutexLock(G_RequestLock); active--; }
+	}
 	if (ok && native) {
 		char* output = ContentCore_BuildModel(spec, plugin, ValueText(spec, "title"), ValueText(spec, "title"), migrations, &plan);
 		ok = output && Content_PreviewColumns(migrations, plugin);

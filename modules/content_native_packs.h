@@ -55,6 +55,7 @@ typedef struct ContentNativePlan {
 	ContentNativeDetailKey detailKey;
 	xstrbuf namedRoutes;
 	xstrbuf writes[4];
+	bool preview;
 	bool snapshots;
 	bool beforeSnapshots;
 	bool stateWrites;
@@ -113,6 +114,26 @@ static int ContentNative_Order(const void* left, const void* right)
 	return strcmp(a->id, b->id);
 }
 
+/* Keep all database inputs in the plan. Preview assembly only uses owned data and package files. */
+static xvalue* ContentNative_ReadPack(const char* id)
+{
+	sqlite3_stmt* stmt = XA_SQL("SELECT p.manifest_json,p.path,p.global_form_json,p.instance_form_json,p.contracts_json,"
+		"o.options_json,o.pack_id FROM content_pack p LEFT JOIN content_pack_option o ON o.pack_id=p.pack_id WHERE p.pack_id=?");
+	xvalue* detail = ValueObject();
+	size_t remaining = (size_t)-1;
+	bool ok = stmt && id && *id && detail && sqlite3_bind_text(stmt, 1, id, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW &&
+		DB_SetColumnText(detail, "manifestJson", stmt, 0, &remaining) &&
+		DB_SetColumnText(detail, "path", stmt, 1, &remaining) &&
+		DB_SetColumnText(detail, "globalFormJson", stmt, 2, &remaining) &&
+		DB_SetColumnText(detail, "instanceFormJson", stmt, 3, &remaining) &&
+		DB_SetColumnText(detail, "contractsJson", stmt, 4, &remaining) &&
+		(sqlite3_column_type(stmt, 6) == SQLITE_NULL || DB_SetColumnText(detail, "optionsJson", stmt, 5, &remaining));
+	sqlite3_finalize(stmt);
+	if (!ok) { xrtValueRelease(detail); return NULL; }
+	return detail;
+}
+
 static bool ContentNative_Collect(ContentNativePlan* plan, xvalue* capabilities, char** error)
 {
 	if (!xrtArrayInit(&plan->packs, sizeof(ContentNativePack)) ||
@@ -122,7 +143,7 @@ static bool ContentNative_Collect(ContentNativePlan* plan, xvalue* capabilities,
 		xvalue* entry = xrtValueArrayGet(capabilities, i);
 		if (!Content_CapabilityEnabled(entry)) continue;
 		const char* id = ValueText(entry, "key");
-		xvalue* detail = ContentPack_GetDetail(id);
+		xvalue* detail = ContentNative_ReadPack(id);
 		const char* text = ValueText(detail, "manifestJson");
 		xvalue* manifest = text ? JsonParseN(text, 0) : NULL;
 		xvalue* native = ValueGet(manifest, "native");
@@ -260,7 +281,7 @@ static bool ContentNative_FilePath(const char* path)
 	}
 }
 
-static const XAdminGeneratedFile* ContentNative_CopyFile(ContentNativePlan* plan, const ContentNativePack* pack,
+static XAdminGeneratedFile* ContentNative_CopyFile(ContentNativePlan* plan, const ContentNativePack* pack,
 	xroot root, const char* prefix, const char* relative, char** error)
 {
 	char* target = xrtFormat("%s/%s/%s", prefix, pack->id, relative);
@@ -306,8 +327,15 @@ static bool ContentNative_CopyFiles(ContentNativePlan* plan, const ContentNative
 		if ((header && (!extension || strcmp(extension, ".h"))) ||
 			(source && (!extension || strcmp(extension, ".c"))))
 			return ContentNative_Error(error, pack->id, key, "expected a C header or C source respectively");
-		const XAdminGeneratedFile* file = ContentNative_CopyFile(plan, pack, root, prefix, relative, error);
-		if (!file || (source && !ValueArrayOwn(sources, xrtValueString(xrtStrView(file->relative_path))))) return false;
+		XAdminGeneratedFile* file = ContentNative_CopyFile(plan, pack, root, prefix, relative, error);
+		if (!file) return false;
+		/* Preview verifies readability and duplicate paths, but will never publish these bytes. */
+		if (plan->preview) {
+			xrtFree((void*)file->data);
+			file->data = NULL;
+			file->size = 0;
+		}
+		if (source && !ValueArrayOwn(sources, xrtValueString(xrtStrView(file->relative_path)))) return false;
 		if (group && !ValueSetText(plan->sourceGroups, file->relative_path, pack->id)) return false;
 		if (header && !xrtStrBufAppendFormat(&plan->slots[CONTENT_NATIVE_INCLUDES],
 			"#include \"packs/%s/%s\"\n", pack->id, relative)) return false;
@@ -444,21 +472,6 @@ static char* ContentNative_FillPage(ContentNativePlan* plan, char* page, bool de
 	return page;
 }
 
-static bool ContentNative_LoadGlobalOptions(xvalue* options, const char* id)
-{
-	sqlite3_stmt* stmt = NULL;
-	if (sqlite3_prepare_v2(G_DB, "SELECT options_json FROM content_pack_option WHERE pack_id=?", -1, &stmt, NULL) != SQLITE_OK)
-		return false;
-	Content_BindText(stmt, 1, id);
-	int rc = sqlite3_step(stmt);
-	const char* data = rc == SQLITE_ROW ? (const char*)sqlite3_column_text(stmt, 0) : NULL;
-	xvalue* global = data ? JsonParseN(data, 0) : NULL;
-	bool ok = rc == SQLITE_DONE || (global && xrtValueObjectMerge(options, global, XVALUE_MERGE_REPLACE));
-	xrtValueRelease(global);
-	sqlite3_finalize(stmt);
-	return ok;
-}
-
 static bool ContentNative_EmitConfig(ContentNativePlan* plan, const ContentNativePack* pack, xvalue* symbols, char** error)
 {
 	xvalue* native = ValueGet(pack->manifest, "native");
@@ -471,10 +484,12 @@ static bool ContentNative_EmitConfig(ContentNativePlan* plan, const ContentNativ
 	xvalue* globalForm = text ? JsonParseN(text, 0) : NULL;
 	text = ValueText(pack->detail, "instanceFormJson");
 	xvalue* instanceForm = text ? JsonParseN(text, 0) : NULL;
+	const char* saved = ValueText(pack->detail, "optionsJson");
+	xvalue* global = JsonParseN(saved, 0);
 	xvalue* options = globalForm ? ContentPack_FormDefaults(globalForm) : NULL;
 	xvalue* defaults = instanceForm ? ContentPack_FormDefaults(instanceForm) : NULL;
 	bool ok = options && defaults && xrtValueObjectMerge(options, defaults, XVALUE_MERGE_REPLACE) &&
-		ContentNative_LoadGlobalOptions(options, pack->id) &&
+		(!saved || (global && xrtValueObjectMerge(options, global, XVALUE_MERGE_REPLACE))) &&
 		(!pack->configured || xrtValueObjectMerge(options, pack->configured, XVALUE_MERGE_REPLACE)) &&
 		Form_ValidateSubmitData(globalForm, options, error) && Form_ValidateSubmitData(instanceForm, options, error);
 	if (ok && constants && xrtValueType(constants) != XVALUE_ARRAY) ok = ContentNative_Error(error, pack->id, "integerConstants", "expected an array");
@@ -495,6 +510,7 @@ static bool ContentNative_EmitConfig(ContentNativePlan* plan, const ContentNativ
 			"\t  bool configured = options && %s(options);\n"
 			"\t  xrtValueRelease(options);\n\t  if (!configured) goto failed; }\n", configure);
 	xrtFree(json);
+	xrtValueRelease(global);
 	xrtValueRelease(defaults);
 	xrtValueRelease(options);
 	xrtValueRelease(instanceForm);
