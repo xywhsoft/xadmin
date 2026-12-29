@@ -6,7 +6,7 @@ import shutil
 import sqlite3
 
 from mainline_recovery_e2e import server as start, spare_port
-from smoke import PASSWORD, USER, client_hash, fixture, request
+from smoke import PASSWORD, USER, client_hash, fixture, limited_json, request
 
 
 PAGES = '/admin/content/pages'
@@ -60,7 +60,7 @@ def checks(site, port):
     sql(legacy)
     poisoned = sql("INSERT INTO standalone_page (title,status,uris) VALUES ('Legacy row','enabled',?) RETURNING id",
                    ('/standalone-test/imported',))[0][0]
-    with start(site, port):
+    with limited_json(site, 65536), start(site, port):
         cookie = login()
         assert request(port, 'GET', PAGES)[0] == 302
         status, _, editor = request(port, 'GET', '/admin/view/content/page', cookie=cookie)
@@ -88,6 +88,23 @@ def checks(site, port):
         assert api('GET', f'{PAGES}?summary=1&pageId={draft_id}') == summary[:1]
         api('GET', PAGES + '?pageId=9223372036854775808', ok=False)
 
+        # Never publish a prefix when all pages together or a single encoded row exceeds the budget.
+        for content in ('a' * 65536, '\t' * 33000):
+            sql("UPDATE standalone_page SET content=? WHERE id=?", (content, draft_id))
+            for path in (PAGES, f'{PAGES}?pageId={draft_id}', f'{PAGE}?id={draft_id}'):
+                code, h, raw = request(port, 'GET', path, cookie=cookie)
+                assert code == 500 and h['Content-Type'].startswith('application/json')
+                assert json.loads(raw) == {'result': False, 'message': 'encode page failed'}
+            assert api('GET', PAGES + '?summary=1') == summary
+            assert api('GET', f'{PAGES}?pageId={page_id}') == [detail]
+        sql("UPDATE standalone_page SET content=? WHERE id IN (?,?)", ('b' * 33000, draft_id, poisoned))
+        assert len(api('GET', f'{PAGE}?id={draft_id}')['content']) == 33000
+        status, _, raw = request(port, 'GET', PAGES, cookie=cookie)
+        assert status == 500 and json.loads(raw) == {'result': False, 'message': 'encode page failed'}
+        sql("UPDATE standalone_page SET content='' WHERE id=?", (poisoned,))
+        sql("UPDATE standalone_page SET content='draft' WHERE id=?", (draft_id,))
+        assert api('GET', PAGES) == pages
+
         newer = api('POST', SAVE, {'title': 'Duplicate URI', 'status': 'enabled', 'uris': PRIMARY,
                                   'content': 'newest'})['id']
         check_page(PRIMARY, 'newest')
@@ -112,6 +129,7 @@ def checks(site, port):
         # The UPDATE can succeed, but a subsequent staged read cannot. Both
         # the committed row and all live bindings must keep their old values.
         sql('UPDATE standalone_page SET header=NULL WHERE id=?', (poisoned,))
+        assert api('GET', f'{PAGE}?id={poisoned}')['header'] == ''
         api('POST', SAVE, edited, ok=False)
         api('POST', DELETE, {'id': page_id}, ok=False)
         assert api('GET', f'{PAGE}?id={page_id}') == detail
