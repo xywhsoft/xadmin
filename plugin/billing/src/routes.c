@@ -27,24 +27,38 @@ static void Billing_Public(XS_ServerObject server,XS_HostObject host,XS_RequestO
 }
 static bool Billing_AdminOwner(const xvalue* body,int64_t* owner)
 {return XP_Int(body,"member_id",1,INT64_MAX,owner) && Billing_Ensure(*owner);}
+static bool Billing_AdminRows(xvalue* data,const char* key,int64_t owner,const char* sql)
+{
+    sqlite3_stmt* s=XP_SQL(G_DB,sql);
+    if(!s)return false;
+    if(owner && sqlite3_bind_int64(s,1,owner)!=SQLITE_OK){sqlite3_finalize(s);return false;}
+    xvalue* rows=XP_Rows(s);
+    return rows && ValueSetOwn(data,key,rows);
+}
 static void Billing_AdminAPI(XS_ServerObject server,XS_HostObject host,XS_RequestObject req,XS_ResponseObject resp,xvalue* session)
 {
     (void)server;(void)host;const char* path=XAdmin_ReqPath(req);
     if(xsReqMethodID(req)==XHTTP_METHOD_GET){
         xvalue* data=ValueObject();const char* csrf=XAdmin_AdminCSRFToken(session);if(!csrf){xrtValueRelease(data);XP_Reply(resp,503,"CSRF unavailable",NULL);return;}
-        ValueSetText(data,"csrf_token",csrf);sqlite3_stmt* s=NULL;char owner_text[32];int64_t owner=0;
+        bool ok=data && ValueSetText(data,"csrf_token",csrf);
+        char owner_text[32];int64_t owner=0;
         if(xsReqQueryValue(req,"member_id",owner_text,sizeof(owner_text))>0 && !XP_Positive(owner_text,&owner)){xrtValueRelease(data);XP_Reply(resp,400,"Invalid member",NULL);return;}
         if(!Billing_Maintain(owner)){xrtValueRelease(data);XP_Reply(resp,503,"Billing maintenance failed",NULL);return;}
-        if(owner){xvalue* account=Billing_AccountValue(owner);if(!account){xrtValueRelease(data);XP_Reply(resp,404,"Member unavailable",NULL);return;}ValueSetOwn(data,"account",account);}
-        ValueSetOwn(data,"plans",XP_Rows(XP_SQL(G_DB,"SELECT *,credit_amount AS credit_micros FROM plan ORDER BY id")));
-        s=XP_SQL(G_DB,owner?"SELECT * FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT 100":"SELECT * FROM ledger ORDER BY id DESC LIMIT 100");if(s&&owner)sqlite3_bind_int64(s,1,owner);ValueSetOwn(data,"transactions",XP_Rows(s));
+        if(ok && owner){
+            xvalue* account=Billing_AccountValue(owner);
+            if(!account){xrtValueRelease(data);XP_Reply(resp,404,"Member unavailable",NULL);return;}
+            ok=ValueSetOwn(data,"account",account);
+        }
+        ok=ok && Billing_AdminRows(data,"plans",0,"SELECT *,credit_amount AS credit_micros FROM plan ORDER BY id") &&
+            Billing_AdminRows(data,"transactions",owner,owner?"SELECT * FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT 100":
+                "SELECT * FROM ledger ORDER BY id DESC LIMIT 100");
         /* Sort only keys from reservation_member for the global view. Keep the original row order within a second. */
-        s=XP_SQL(G_DB,owner?"SELECT * FROM reservation WHERE member_id=? ORDER BY created_at DESC LIMIT 100":
+        ok=ok && Billing_AdminRows(data,"requests",owner,owner?"SELECT * FROM reservation WHERE member_id=? ORDER BY created_at DESC LIMIT 100":
             "SELECT * FROM reservation WHERE rowid IN (SELECT rowid FROM reservation ORDER BY created_at DESC,rowid LIMIT 100) "
             "ORDER BY created_at DESC,rowid");
-        if(s&&owner)sqlite3_bind_int64(s,1,owner);
-        ValueSetOwn(data,"requests",XP_Rows(s));
-        s=XP_SQL(G_DB,owner?"SELECT * FROM subscription WHERE member_id=? ORDER BY id DESC LIMIT 100":"SELECT * FROM subscription ORDER BY id DESC LIMIT 100");if(s&&owner)sqlite3_bind_int64(s,1,owner);ValueSetOwn(data,"subscriptions",XP_Rows(s));
+        ok=ok && Billing_AdminRows(data,"subscriptions",owner,owner?"SELECT * FROM subscription WHERE member_id=? ORDER BY id DESC LIMIT 100":
+            "SELECT * FROM subscription ORDER BY id DESC LIMIT 100");
+        if(!ok){xrtValueRelease(data);XP_Reply(resp,503,"Billing unavailable",NULL);return;}
         XP_Reply(resp,200,"",data);return;
     }
     if(xsReqMethodID(req)!=XHTTP_METHOD_POST){XP_Reply(resp,405,"Method not allowed",NULL);return;}

@@ -83,6 +83,15 @@ def main():
         state,_,_=call('GET','/admin/billing/state',cookie=admin)
         admin_headers={'X-CSRF-Token':state['csrf_token'],'Origin':origin}
         db=target/'data/db/plugin/billing/plugin.db'
+        for table in ('ledger','plan'):
+            sql(db,f'ALTER TABLE {table} RENAME TO offline')
+            try:
+                _,_,failed=call('GET','/admin/billing/state',cookie=admin,status=503)
+                assert failed['code']==503 and 'data' not in failed
+            finally:
+                sql(db,f'ALTER TABLE offline RENAME TO {table}')
+            recovered,_,_=call('GET','/admin/billing/state',cookie=admin)
+            assert recovered==state
         assert account()['cash_micros']==1230000
         balance_path='/admin/member/user/balance'
         def check_views(cents):
