@@ -172,7 +172,7 @@ void Request_Attachment_List(XS_ServerObject objServer, XS_HostObject objHost, X
 		*filter[0] ? " AND modelName = ?" : "", *filter[1] ? " AND ext = ?" : "",
 		*filter[2] ? " AND accessType = ?" : "", *filter[3] ? " AND filename LIKE ?" : "");
 	TableQuery query = {ATTACHMENT_COLUMNS, source, "createTime DESC, rowid", Attachment_FillRow,
-		0, {filter[0], filter[1], filter[2], filter[3]}};
+		0, {filter[0], filter[1], filter[2], filter[3]}, .lookupTable="attachment"};
 	Table_Page(objReq, objResp, &query);
 done:
 	for (size_t i = 0; i < n; i++) if (filter[i] != local[i]) xrtFree(filter[i]);

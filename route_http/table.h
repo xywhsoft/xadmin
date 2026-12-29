@@ -11,7 +11,7 @@ typedef struct TableQuery {
 	const char* message;
 	bool (*extra)(xvalue*);
 	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
-	const char* lookupTable; /* 可选，先分页取 ID，再按主键读取大字段。 */
+	const char* lookupTable; /* 可选，先分页取 rowid，再按行读取大字段。 */
 	bool (*readLargeRow)(xvalue*, sqlite3_stmt*, size_t*); /* 大字段按页累计，失败时丢弃整页。 */
 } TableQuery;
 
@@ -106,7 +106,7 @@ static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 o
 	else if (limit && query->lookupTable) {
 		char sql[1024];
 		int n = snprintf(sql, sizeof(sql),
-			"SELECT %s FROM %s WHERE id IN (SELECT id FROM %s ORDER BY %s LIMIT ? OFFSET ?) ORDER BY %s",
+			"SELECT %s FROM %s WHERE rowid IN (SELECT rowid FROM %s ORDER BY %s LIMIT ? OFFSET ?) ORDER BY %s",
 			query->columns, query->lookupTable, query->source, query->order, query->order);
 		stmt = n > 0 && n < (int)sizeof(sql) ? XA_SQL(sql) : NULL;
 	} else stmt = DB_PageSQL(limit ? query->columns : "COUNT(*)", query->source, "", limit ? query->order : NULL, 0);

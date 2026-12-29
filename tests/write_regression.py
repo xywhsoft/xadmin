@@ -271,6 +271,14 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     def attachments(query):
         return call('GET', '/admin/attachment/list?' + query)[1]
 
+    # Identical timestamps must retain rowid order across pages and filters.
+    execute("INSERT INTO attachment(xid,modelName,accessType,createTime,isDelete) VALUES "
+            "('tie-a','write-ties',2,123,0),('tie-b','write-ties',0,123,0),"
+            "('tie-hidden','write-ties',2,123,1),('tie-c','write-ties',2,123,0)")
+    for query_string, expected in [('limit=2', ['tie-a', 'tie-b']), ('limit=2&page=2', ['tie-c']),
+                                   ('accessType=2&limit=1&page=2', ['tie-c'])]:
+        assert [r['xid'] for r in attachments('modelName=write-ties&' + query_string)['data']] == expected
+    execute("DELETE FROM attachment WHERE xid IN ('tie-a','tie-b','tie-hidden','tie-c')")
     model = 'm' * 130
     key = 'x' * 47
     execute('UPDATE attachment SET xid=?, modelName=? WHERE xid=?', (key, model, 'write-regression'))
