@@ -17,21 +17,25 @@ void Request_View_Auth_User(XS_ServerObject objServer, XS_HostObject objHost, XS
 	}
 }
 
-// 获取 user 添加页面视图
+static void Auth_UserForm(XS_ResponseObject resp, xvalue* data, AuthSubjects* subjects,
+	const char* field, const char* page)
+{
+	size_t size = 0;
+	xvalue* choices = Auth_SubjectChoices(subjects);
+	char* html = choices && ValueSetRef(data, field, choices) ? MakePageWithTemplate(page, data, &size) : NULL;
+	xrtValueRelease(data);
+	if (html) xsHttpReplyAuto(resp, 200, HTTP_CT_HTML, html, size);
+	else xsHttpReplyAuto(resp, 500, HTTP_CT_HTML, "读取用户表单失败，请稍后重试", 0);
+	xrtFree(html);
+}
+
 void Request_View_Auth_User_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		
 		// 构建模板数据 - 角色列表
 		xvalue* tblInfo = ValueObject();
-		ValueSetRef(tblInfo, "roleList", G_CACHE_Role);
-		
-		// 构建页面并返回
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("auth/user_add.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
+		Auth_UserForm(objResp, tblInfo, &G_AdminRoles, "roleList", "auth/user_add.html");
 		
 	} else {
 		
@@ -68,14 +72,7 @@ void Request_View_Auth_User_Edit(XS_ServerObject objServer, XS_HostObject objHos
 		}
 		
 		// 添加角色列表
-		ValueSetRef(tblInfo, "roleList", G_CACHE_Role);
-		
-		// 构建页面并返回
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("auth/user_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
+		Auth_UserForm(objResp, tblInfo, &G_AdminRoles, "roleList", "auth/user_edit.html");
 		
 	} else {
 		

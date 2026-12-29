@@ -186,7 +186,7 @@ void Member_Init()
 	// 缓存用 SQL - 获取所有前台用户组数据
 	sqlite3_prepare_v3(db,
 		"SELECT id, name, authList, authLevel FROM memberGroup WHERE isDelete = 0 ORDER BY id ASC",
-		-1, SQL_PREPARE_DEFAULT, &stmt_cache_mgroup, NULL);
+		-1, SQL_PREPARE_DEFAULT, &G_MemberGroups.query, NULL);
 }
 
 /* 在请求锁内使用 XA_AccountKey 的结果，返回 ROW、DONE 或数据库错误。 */
@@ -246,6 +246,6 @@ void Member_Unit()
 	// 释放缓存用预编译语句
 	if (G_MemberCatalog.itemsQuery) sqlite3_finalize(G_MemberCatalog.itemsQuery);
 	if (G_MemberCatalog.groupsQuery) sqlite3_finalize(G_MemberCatalog.groupsQuery);
-	if (stmt_cache_mgroup) sqlite3_finalize(stmt_cache_mgroup);
+	if (G_MemberGroups.query) sqlite3_finalize(G_MemberGroups.query);
 }
 

@@ -146,20 +146,18 @@ void Request_Trace_Overview(XS_ServerObject objServer, XS_HostObject objHost, XS
 	// 权限缓存信息
 	Auth_LoadCatalog(&G_AdminCatalog, true);
 	xvalue* tblAuth = ValueObject();
-	ValueSetBool(tblAuth, "roleAuth_exists", G_CACHE_RoleGrants != NULL);
+	ValueSetBool(tblAuth, "roleAuth_exists", G_AdminRoles.grants != NULL);
 	ValueSetBool(tblAuth, "auth_exists", G_AdminCatalog.items != NULL);
 	ValueSetBool(tblAuth, "group_exists", G_AdminCatalog.groups != NULL);
-	ValueSetBool(tblAuth, "role_exists", G_CACHE_Role != NULL);
-	if (G_CACHE_RoleGrants) ValueSetInt(tblAuth, "roleAuth_count", ValueCount(G_CACHE_Role));
+	ValueSetBool(tblAuth, "role_exists", G_AdminRoles.grants != NULL);
+	if (G_AdminRoles.grants) ValueSetInt(tblAuth, "roleAuth_count", G_AdminRoles.count);
 	if ( G_AdminCatalog.items != NULL ) {
 		ValueSetInt(tblAuth, "auth_count", ValueCount(G_AdminCatalog.items));
 	}
 	if ( G_AdminCatalog.groups != NULL ) {
 		ValueSetInt(tblAuth, "group_count", ValueCount(G_AdminCatalog.groups));
 	}
-	if ( G_CACHE_Role != NULL ) {
-		ValueSetInt(tblAuth, "role_count", ValueCount(G_CACHE_Role));
-	}
+	if (G_AdminRoles.grants) ValueSetInt(tblAuth, "role_count", G_AdminRoles.count);
 	ValueSetOwn(tblData, "auth", tblAuth);
 
 	// 路由表信息
@@ -255,7 +253,9 @@ void Request_Trace_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 
 	bool all = !strcmp(sType, "all");
 	bool items = all || !strcmp(sType, "auth"), groups = all || !strcmp(sType, "group");
-	if ((items || groups) && !Auth_LoadCatalog(&G_AdminCatalog, true)) {
+	bool roles = all || !strcmp(sType, "role"), grants = all || !strcmp(sType, "roleAuth");
+	if (((items || groups) && !Auth_LoadCatalog(&G_AdminCatalog, true)) ||
+		((roles || grants) && !Auth_SubjectChoices(&G_AdminRoles))) {
 		xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"读取权限列表失败\"}", 0);
 		return;
 	}
@@ -264,22 +264,22 @@ void Request_Trace_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 
 	xvalue* tblData = ValueObject();
 
-	if (all || !strcmp(sType, "roleAuth")) {
+	if (grants) {
 		/* 诊断接口沿用角色列表的顺序和元数据，不暴露内部授权集合。 */
-		if (G_CACHE_RoleGrants) {
+		if (G_AdminRoles.grants) {
 			xvalue* tblRoleAuth = ValueObject();
 			xvalue* objRole1 = NULL;
 			xvalue* objRole2 = NULL;
-			size_t count = ValueCount(G_CACHE_Role);
+			size_t count = ValueCount(G_AdminRoles.choices);
 			for (size_t i = 0; i < count && (!objRole1 || !objRole2); i++) {
-				xvalue* row = xrtValueArrayGet(G_CACHE_Role, i);
+				xvalue* row = xrtValueArrayGet(G_AdminRoles.choices, i);
 				int64 id = ValueInt(row, "id");
 				if (id == 1) objRole1 = row;
 				if (id == 2) objRole2 = row;
 			}
-			xvalue* objItem0 = count ? xrtValueArrayGet(G_CACHE_Role, 0) : NULL;
-			xvalue* objItem1 = count > 1 ? xrtValueArrayGet(G_CACHE_Role, 1) : NULL;
-			ValueSetInt(tblRoleAuth, "cacheType", xrtValueType(G_CACHE_Role));
+			xvalue* objItem0 = count ? xrtValueArrayGet(G_AdminRoles.choices, 0) : NULL;
+			xvalue* objItem1 = count > 1 ? xrtValueArrayGet(G_AdminRoles.choices, 1) : NULL;
+			ValueSetInt(tblRoleAuth, "cacheType", xrtValueType(G_AdminRoles.choices));
 			ValueSetInt(tblRoleAuth, "count", count);
 			ValueSetBool(tblRoleAuth, "role1_exists", objRole1 != NULL);
 			ValueSetBool(tblRoleAuth, "item0_exists", objItem0 != NULL);
@@ -315,8 +315,7 @@ void Request_Trace_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 
 	if (items) ValueSetRef(tblData, "auth", G_AdminCatalog.items);
 	if (groups) ValueSetRef(tblData, "group", G_AdminCatalog.groups);
-	if ((all || !strcmp(sType, "role")) && G_CACHE_Role)
-		ValueSetRef(tblData, "role", G_CACHE_Role);
+	if (roles) ValueSetRef(tblData, "role", G_AdminRoles.choices);
 
 	ValueSetOwn(tblRet, "data", tblData);
 	TraceReplyJSON(objResp, tblRet);

@@ -201,9 +201,9 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [G_AdminCatalog.groupsQuery] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, name, authList, authLevel FROM role WHERE isDelete = 0;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_role, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, name, authList, authLevel FROM role WHERE isDelete = 0;", -1, SQL_PREPARE_DEFAULT, &G_AdminRoles.query, NULL);
 	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_cache_role] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
+		printf("!!! ERROR !!! Auth_Init [G_AdminRoles.query] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
 	iRet = sqlite3_prepare_v3(G_DB, AUTH_URI_SELECT " WHERE uri IS NOT NULL;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_uris, NULL);
@@ -349,7 +349,7 @@ static bool Auth_DBRoleGetAccess(int64 role, int64 grant, int64* level)
 static bool Auth_CachedGrant(const RouteInfo* route, int64 id)
 {
 	if (route->bDynamic || id <= 0 || !route->AuthID) return false;
-	xmap* grants = route->bAdmin ? G_CACHE_RoleGrants : G_CACHE_MemberGrants;
+	xmap* grants = route->bAdmin ? G_AdminRoles.grants : G_MemberGroups.grants;
 	int64 key[2] = {id, route->AuthID};
 	return grants && xrtMapHas(grants, KeyViewN((const char*)key, sizeof(key)));
 }
@@ -363,43 +363,57 @@ static bool Auth_AddGrants(xmap* grants, int64 id, xvalue* ids)
 	return true;
 }
 
-static void Auth_ReloadSubjects(sqlite3_stmt* stmt, xvalue** list, xmap** index)
+static void Auth_ReloadSubjects(AuthSubjects* subjects)
 {
-	xvalue* rows = ValueArray();
+	sqlite3_stmt* stmt = subjects->query;
 	xmap* grants = xrtMapCreate(1);
+	size_t count = 0;
 	int rc = SQLITE_ERROR;
-	while (rows && grants && stmt && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		int64 id = sqlite3_column_int64(stmt, 0);
+	while (grants && stmt && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		xvalue* ids = Auth_GrantList(stmt, 2);
+		bool ok = Auth_AddGrants(grants, sqlite3_column_int64(stmt, 0), ids);
+		xrtValueRelease(ids);
+		if (!ok) break;
+		++count;
+	}
+	sqlite3_reset(stmt);
+	if (rc != SQLITE_DONE) {
+		/* 无法完整加载时撤下旧授权，避免权限撤销后继续命中。 */
+		xrtMapDestroy(grants);
+		grants = NULL;
+	}
+	xrtValueRelease(subjects->choices);
+	xrtMapDestroy(subjects->grants);
+	subjects->choices = NULL;
+	subjects->grants = grants;
+	subjects->count = grants ? count : 0;
+}
+
+static xvalue* Auth_SubjectChoices(AuthSubjects* subjects)
+{
+	if (subjects->choices || !subjects->grants) return subjects->choices;
+	sqlite3_stmt* stmt = subjects->query;
+	xvalue* rows = ValueArray();
+	int rc = SQLITE_ERROR;
+	while (rows && stmt && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = ValueObject();
-		if (!row || !ValueSetInt(row, "id", id) ||
+		if (!row || !ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) ||
 			!ValueSetText(row, "name", (const char*)sqlite3_column_text(stmt, 1)) ||
 			!ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 3))) {
 			xrtValueRelease(row);
 			break;
 		}
 		if (!ValueArrayOwn(rows, row)) break;
-		xvalue* ids = Auth_GrantList(stmt, 2);
-		bool ok = Auth_AddGrants(grants, id, ids);
-		xrtValueRelease(ids);
-		if (!ok) break;
 	}
 	sqlite3_reset(stmt);
-	if (rc != SQLITE_DONE) {
-		/* 无法完整加载时撤下旧授权，避免权限撤销后继续命中。 */
-		xrtValueRelease(rows);
-		xrtMapDestroy(grants);
-		rows = NULL;
-		grants = NULL;
-	}
-	CacheRetire(*list);
-	xrtMapDestroy(*index);
-	*list = rows;
-	*index = grants;
+	if (rc != SQLITE_DONE) { xrtValueRelease(rows); return NULL; }
+	subjects->choices = rows;
+	return rows;
 }
 
 static void Auth_ReloadCache(void)
 {
-	Auth_ReloadSubjects(stmt_cache_role, &G_CACHE_Role, &G_CACHE_RoleGrants);
+	Auth_ReloadSubjects(&G_AdminRoles);
 }
 
 /* 仅在两条写入一起提交后更新路由。请求锁保证此期间静态和动态路由地址稳定。 */
@@ -614,13 +628,13 @@ void Auth_Unit()
 	// 閲婃斁缂撳瓨鐩稿叧鐨勯缂栬瘧璇彞
 	sqlite3_finalize(G_AdminCatalog.itemsQuery);
 	sqlite3_finalize(G_AdminCatalog.groupsQuery);
-	sqlite3_finalize(stmt_cache_role);
+	sqlite3_finalize(G_AdminRoles.query);
 	sqlite3_finalize(stmt_cache_uris);
 	
 	// 閲婃斁鍏ㄥ眬缂撳瓨琛?
-	xrtMapDestroy(G_CACHE_RoleGrants);
+	xrtMapDestroy(G_AdminRoles.grants);
 	Auth_ClearCatalog(&G_AdminCatalog);
-	xrtValueRelease(G_CACHE_Role);
+	xrtValueRelease(G_AdminRoles.choices);
 	sqlite3_finalize(stmt_uris_plugins);
 
 }

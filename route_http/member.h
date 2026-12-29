@@ -21,12 +21,7 @@ void Request_View_Member_User_Add(XS_ServerObject objServer, XS_HostObject objHo
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		xvalue* tblInfo = ValueObject();
-		ValueSetRef(tblInfo, "groupList", G_CACHE_MemberGroup);
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("member/user_add.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
+		Auth_UserForm(objResp, tblInfo, &G_MemberGroups, "groupList", "member/user_add.html");
 	} else {
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 	}
@@ -62,12 +57,7 @@ void Request_View_Member_User_Edit(XS_ServerObject objServer, XS_HostObject objH
 			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 			return;
 		}
-		ValueSetRef(tblInfo, "groupList", G_CACHE_MemberGroup);
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("member/user_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
+		Auth_UserForm(objResp, tblInfo, &G_MemberGroups, "groupList", "member/user_edit.html");
 	} else {
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 	}

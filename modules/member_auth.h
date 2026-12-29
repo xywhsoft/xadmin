@@ -6,7 +6,7 @@ static bool MemberAuth_DBGroupGetAccess(int64 group, int64 grant, int64* level)
 
 static void MemberAuth_ReloadCache(void)
 {
-	Auth_ReloadSubjects(stmt_cache_mgroup, &G_CACHE_MemberGroup, &G_CACHE_MemberGrants);
+	Auth_ReloadSubjects(&G_MemberGroups);
 }
 
 /* 启动时等插件注册和路由同步完成后，再统一读取两端权限。 */
@@ -24,13 +24,11 @@ void MemberAuth_Unit()
 	printf("        MemberAuth_Unit \n");
 	
 	// 释放全局缓存数据
-	xrtMapDestroy(G_CACHE_MemberGrants);
-	G_CACHE_MemberGrants = NULL;
+	xrtMapDestroy(G_MemberGroups.grants);
+	G_MemberGroups.grants = NULL;
 	Auth_ClearCatalog(&G_MemberCatalog);
-	if ( G_CACHE_MemberGroup ) {
-		xrtValueRelease(G_CACHE_MemberGroup);
-		G_CACHE_MemberGroup = NULL;
-	}
+	xrtValueRelease(G_MemberGroups.choices);
+	G_MemberGroups.choices = NULL;
 }
 
 

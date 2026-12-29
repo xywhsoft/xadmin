@@ -151,6 +151,20 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 call('PUT', path, update, success=False)
             assert snapshot(table) == before, table
         call('PUT', path, update)
+        if table in ('role', 'memberGroup'):
+            form = '/admin/view/' + ('auth' if table == 'role' else 'member') + '/user/add'
+            execute(f'ALTER TABLE {table} RENAME TO offline_choices')
+            try:
+                assert request(port, 'GET', form, cookie=cookie)[0] == 500
+                if table == 'role':
+                    overview = call('GET', '/admin/trace')[1]['data']['auth']
+                    active = query('SELECT count(*) FROM offline_choices WHERE isDelete=0')[0][0]
+                    assert overview['role_count'] == overview['roleAuth_count'] == active
+                    assert request(port, 'GET', '/admin/trace/auth?type=role', cookie=cookie)[0] == 500
+            finally:
+                execute(f'ALTER TABLE offline_choices RENAME TO {table}')
+            status, _, html = request(port, 'GET', form, cookie=cookie)
+            assert status == 200 and value.encode() in html
         if 'desc' not in payload:
             expected = '' if table.startswith('member') else None
             assert query(f'SELECT "desc",sort FROM "{table}" WHERE id=?', (row_id,)) == [(expected, 12)]
@@ -204,6 +218,9 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 assert access(session, table == 'member') == 200, 'failed deletion revoked a session'
         call('DELETE', path + '?id=' + str(row_id))
         assert query(f'SELECT isDelete FROM "{table}" WHERE id=?', (row_id,)) == [(1,)]
+        if table in ('role', 'memberGroup'):
+            status, _, html = request(port, 'GET', form, cookie=cookie)
+            assert status == 200 and value.encode() not in html
         if table != 'menu':
             deleted = snapshot(table)
             view = path.replace('/admin/', '/admin/view/') + f'/edit?id={row_id}'

@@ -5,14 +5,14 @@ typedef struct AuthCatalog {
 } AuthCatalog;
 static AuthCatalog G_AdminCatalog, G_MemberCatalog;
 
-xmap* G_CACHE_RoleGrants = NULL;					// 角色权限缓存 - 后端鉴权查表用
-xvalue* G_CACHE_Role = NULL;						// 角色列表缓存 - 前端列表渲染用
-
-// 前台全局权限缓存
-xmap* G_CACHE_MemberGrants = NULL;			// 前台用户组权限缓存 - 鉴权查表用
-xvalue* G_CACHE_MemberGroup = NULL;				// 前台用户组列表缓存
-
-
+/* 写后立即重建授权索引。仅编辑页和详细诊断需要角色或用户组名称。 */
+typedef struct AuthSubjects {
+	sqlite3_stmt* query;
+	xmap* grants;
+	size_t count;
+	xvalue* choices;
+} AuthSubjects;
+static AuthSubjects G_AdminRoles, G_MemberGroups;
 
 // 预编译的 SQL 语句 - uris
 sqlite3_stmt* stmt_uris_plugins = NULL;			// 已注册 URI 的插件清单（筛选下拉框数据源）
@@ -51,7 +51,6 @@ sqlite3_stmt* stmt_user_chk = NULL;				// 检查用户名是否已存在
 sqlite3_stmt* stmt_user_pwd = NULL;				// 修改用户密码
 
 // 预编译的 SQL 语句 - 缓存相关
-sqlite3_stmt* stmt_cache_role = NULL;			// 获取所有角色数据（缓存用）
 sqlite3_stmt* stmt_cache_uris = NULL;			// 获取所有URI记录（用于更新URI表）
 
 // ==================== 前台用户系统预编译SQL ====================
@@ -95,17 +94,7 @@ sqlite3_stmt* stmt_mauth_mov = NULL;			// 移动权限分组下的 URI 权限到
 sqlite3_stmt* stmt_mbalance_all = NULL;		// 分页获取余额变动日志
 sqlite3_stmt* stmt_mbalance_add = NULL;		// 添加余额变动日志
 
-// 预编译的 SQL 语句 - 前台缓存相关
-sqlite3_stmt* stmt_cache_mgroup = NULL;		// 获取所有前台用户组数据（缓存用）
-
-
-
-// 初始化全局定义
-
-/* F6：缓存换代的延迟退役槽。写路径只换指针，旧缓存压入此处，
- * 由 Session_Tick（5 分钟周期，请求锁内）统一销毁——20k 级角色时
- * 旧缓存销毁耗时可达秒级（内嵌 xrt 分配器路径），不能阻塞写请求。
- * 槽满时退化为立即销毁（生产规模几十个角色，销毁为微秒级）。 */
+/* 插件换代时保留旧配置，由 Session_Tick 在请求锁内定期释放。 */
 #define CACHE_RETIRE_SLOTS 256
 static xvalue* G_RetiredValues[CACHE_RETIRE_SLOTS];
 static size_t G_RetiredCount;
