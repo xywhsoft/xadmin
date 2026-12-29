@@ -136,6 +136,15 @@ def main():
             assert item == full
 
         check_overview(listing['items'][0])
+        sql("UPDATE content_model SET title=CAST(x'FF' AS TEXT)")
+        try:
+            for path in ('types?overview=1', 'type?xid=' + xid):
+                status, _, raw = request(port, 'GET', '/admin/content/' + path, cookie=cookie)
+                error = json.loads(raw)
+                assert status == 500 and error['result'] is False and 'data' not in error
+        finally:
+            sql("UPDATE content_model SET title='Book'")
+        check_overview(listing['items'][0])
         for page in (2, 21474838, 4294967297, 9223372036854775807):
             assert call(f'content/types?limit=100&page={page}') == {'count': 1, 'items': []}
         call('content/save', dict(spec=spec, expectedRevision=0), False)

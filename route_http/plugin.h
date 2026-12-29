@@ -2,17 +2,17 @@
 static void PluginRoute_SendJson(XS_ResponseObject objResp, xvalue* tblRet)
 {
 	size_t iSize = 0;
-	char* sJson = xrtJsonStringify(tblRet, false, &iSize);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sJson, iSize);
+	char* sJson = tblRet ? xrtJsonStringify(tblRet, false, &iSize) : NULL;
+	if (sJson) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sJson, iSize);
+	else xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"code\":1,\"message\":\"响应编码失败\"}", 0);
 	xrtFree(sJson);
 }
 
 static void PluginRoute_SendResult(XS_ResponseObject objResp, bool bResult, const char* sMessage)
 {
 	xvalue* tblRet = ValueObject();
-	ValueSetBool(tblRet, "result", bResult);
-	ValueSetText(tblRet, "message", (str)(sMessage ? sMessage : ""));
-	PluginRoute_SendJson(objResp, tblRet);
+	bool ok = tblRet && ValueSetBool(tblRet, "result", bResult) && ValueSetText(tblRet, "message", sMessage);
+	PluginRoute_SendJson(objResp, ok ? tblRet : NULL);
 	xrtValueRelease(tblRet);
 }
 

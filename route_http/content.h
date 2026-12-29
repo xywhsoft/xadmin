@@ -2,10 +2,10 @@
 static void Content_SendData(XS_ResponseObject objResp, bool result, const char* message, xvalue* data)
 {
 	xvalue* ret = ValueObject();
-	ValueSetBool(ret, "result", result);
-	if (message) ValueSetText(ret, "message", message);
-	if (data) ValueSetOwn(ret, "data", data);
-	PluginRoute_SendJson(objResp, ret);
+	bool ok = ret && ValueSetBool(ret, "result", result) && (!message || ValueSetText(ret, "message", message));
+	if (data) ok = ValueSetOwn(ret, "data", data) && ok;
+	else if (result) ok = false;
+	PluginRoute_SendJson(objResp, ok ? ret : NULL);
 	xrtValueRelease(ret);
 }
 
