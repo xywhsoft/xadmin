@@ -47,6 +47,17 @@ def exercise(site, port):
         assert (source / 'same.txt').read_bytes() == b''
         print('PASS file and folder flags, exclusive creation and concurrent duplicate names')
 
+        path = 'source/same.txt'
+        for text in ('\n开头\r\nA\0B & </textarea> 末尾\0', '\0\0', ''):
+            assert api('save', dict(path=path, content=text))['result']
+            assert (root / path).read_bytes() == text.encode()
+            assert api('content?path=' + path)['content'] == text
+        (root / path).write_bytes(b'not UTF-8\xff')
+        assert not api('content?path=' + path)['result']
+        assert not api('save', dict(path=path, content=None))['result']
+        assert (root / path).read_bytes() == b'not UTF-8\xff'
+        print('PASS editor byte lengths, empty file and non-text errors')
+
         target = root / 'target'
         target.mkdir()
         (source / 'item3/child').write_bytes(b'child')

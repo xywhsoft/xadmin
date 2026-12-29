@@ -226,7 +226,8 @@ void FM_SendJsonCode(XS_ResponseObject objResp, int iCode, xvalue* tblData)
 	if ( sJson ) {
 		xsHttpReplyAuto(objResp, iCode, "Content-Type: application/json; charset=utf-8\r\n", sJson, iSize);
 		xrtFree(sJson);
-	}
+	} else xsHttpReplyAuto(objResp, 500, "Content-Type: application/json; charset=utf-8\r\n",
+		"{\"result\":false,\"message\":\"cannot encode response\"}", 0);
 	xrtValueRelease(tblData);
 }
 
@@ -590,19 +591,29 @@ void FM_Req_ApiContent(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		return;
 	}
 
-	sContent = (str)xrtFileReadAll(sPath, NULL);
+	/* JSON 响应至少包含原文的字节数。最终转义大小仍由编码器检查。 */
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	size_t size = 0;
+	sContent = (str)xrtFileReadAllLimit(sPath, config.MaxOutputBytes, &size);
 	xrtFree(sPath);
 	if ( !sContent ) { FM_SendError(objResp, 500, "read failed"); return; }
 
 	tblRet = FM_Ok("ok");
-	ValueSetOwnedText(tblRet, "content", sContent);
-	FM_SendJson(objResp, tblRet);
+	bool ok = tblRet && ValueSetOwn(tblRet, "content", xrtValueStringTakeTerminated(&sContent, size));
+	xrtFree(sContent);
+	if ( ok ) FM_SendJson(objResp, tblRet);
+	else {
+		xrtValueRelease(tblRet);
+		FM_SendError(objResp, 500, "read failed");
+	}
 }
 
 void FM_Req_ApiSave(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblForm;
-	str sRelPath, sContent, sPath;
+	str sRelPath, sPath;
+	xstrview content;
 
 	(void)objServer; (void)objHost; (void)objSession;
 
@@ -610,8 +621,7 @@ void FM_Req_ApiSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 	if ( !tblForm ) { FM_SendError(objResp, 400, "invalid json"); return; }
 
 	sRelPath = ValueText(tblForm, "path");
-	sContent = ValueText(tblForm, "content");
-	if ( !sRelPath || !sContent || !FM_IsPathSafe((char*)sRelPath) ) {
+	if ( !FM_IsPathSafe(sRelPath) || !xrtValueGetString(ValueGet(tblForm, "content"), &content) ) {
 		xrtValueRelease(tblForm);
 		FM_SendError(objResp, 400, "invalid path or content");
 		return;
@@ -625,13 +635,10 @@ void FM_Req_ApiSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 		return;
 	}
 
-	{
-		size_t iSize = strlen((char*)sContent);
-		bool bWrite = xrtFileWriteAll(sPath, (xbytesview){(cbytes)sContent, iSize});
-		xrtFree(sPath);
-		xrtValueRelease(tblForm);
-		FM_SendJson(objResp, bWrite ? FM_Ok("saved") : FM_Fail("write failed"));
-	}
+	bool bWrite = xrtFileWriteAll(sPath, (xbytesview){(cbytes)content.Data, content.Size});
+	xrtFree(sPath);
+	xrtValueRelease(tblForm);
+	FM_SendJson(objResp, bWrite ? FM_Ok("saved") : FM_Fail("write failed"));
 }
 
 void FM_Req_ApiUpload(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
