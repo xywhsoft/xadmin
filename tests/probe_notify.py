@@ -367,6 +367,23 @@ def main(tls=False):
         assert json.loads(b)['data']['content'] == escaped, b
         s, _, b = r(port, 'GET', '/api/v1/notify/detail?id=%d' % (rid + 9999), extra_headers=bearer)
         assert json.loads(b)['code'] == 404, b
+        # Conversion failures must not publish an incomplete row or a successful null detail.
+        detail = f'/api/v1/notify/detail?id={rid}'
+        message = (lst['data'][0]['messageId'],)
+        for invalid in ('FF', '26FF'):  # ordinary text and the HTML escaping path
+            sql(f"UPDATE notify_message SET title=CAST(X'{invalid}' AS TEXT) WHERE id=?", message)
+            for path in (detail, '/api/v1/notify/list', '/admin/member/notify'):
+                auth = {'cookie': ck} if path.startswith('/admin') else {'extra_headers': bearer}
+                s, _, b = r(port, 'GET', path, **auth)
+                assert s == 500 and json.loads(b).get('data') is None, b
+        sql("UPDATE notify_message SET title='探针标题' WHERE id=?", message)
+        sql('ALTER TABLE notify_message RENAME TO unavailable')
+        try:
+            s, _, b = r(port, 'GET', detail, extra_headers=bearer)
+            assert s == 500 and json.loads(b)['code'] == 500, b
+        finally:
+            sql('ALTER TABLE unavailable RENAME TO notify_message')
+        assert json.loads(r(port, 'GET', detail, extra_headers=bearer)[2])['data']['content'] == escaped
         s, _, b = r(port, 'POST', '/api/v1/notify/read', {'id': rid}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b
         s, _, b = r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)

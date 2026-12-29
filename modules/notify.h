@@ -8,16 +8,22 @@ static const char* Notify_StrOrEmpty(const char* text)
 
 /* 站内信为纯文本业务：输出边界统一做 HTML 实体转义，任何客户端
  * （layui/外部 App）直接渲染都不执行脚本（攻击评审 NOT-8 裁定）。 */
-static void Notify_SetHtml(xvalue* row, const char* key, const char* text)
+static bool Notify_SetHtml(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
 {
-	if (!text || !strpbrk(text, "&<>\"'")) {
-		ValueSetText(row, key, text);
-		return;
+	const char* text = (const char*)sqlite3_column_text(stmt, col);
+	if (!text && sqlite3_column_type(stmt, col) != SQLITE_NULL) return false;
+	xstrview raw = xrtStrViewN(Notify_StrOrEmpty(text), sqlite3_column_bytes(stmt, col));
+	if (raw.Size >= *remaining) return false;
+	if (!strpbrk(raw.Data, "&<>\"'") && !memchr(raw.Data, 0, raw.Size)) {
+		*remaining -= raw.Size;
+		return ValueSetOwn(row, key, xrtValueString(raw));
 	}
 	size_t size = 0;
-	char* escaped = xrtHtmlEscape(xrtStrView(text), XHTML_ESCAPE_ATTRIBUTE, &size);
-	if (escaped) ValueSetOwn(row, key, xrtValueStringTakeTerminated(&escaped, size));
+	char* escaped = xrtHtmlEscape(raw, XHTML_ESCAPE_ATTRIBUTE, &size);
+	bool ok = escaped && size < *remaining && ValueSetOwn(row, key, xrtValueStringTakeTerminated(&escaped, size));
+	if (ok) *remaining -= size;
 	xrtFree(escaped);
+	return ok;
 }
 
 /* actionUrl 只放行站内相对路径与 http(s) 外链，阻断 javascript:/data: 等。 */
@@ -157,17 +163,17 @@ cleanup:
 	return ok;
 }
 
-static void Notify_FillRow(xvalue* row, sqlite3_stmt* stmt)
+static bool Notify_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
 {
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetInt(row, "messageId", sqlite3_column_int64(stmt, 1));
-	ValueSetBool(row, "isRead", sqlite3_column_int(stmt, 2) == 1);
-	ValueSetInt(row, "readTime", sqlite3_column_int64(stmt, 3));
-	Notify_SetHtml(row, "title", (const char*)sqlite3_column_text(stmt, 4));
-	Notify_SetHtml(row, "content", (const char*)sqlite3_column_text(stmt, 5));
-	ValueSetText(row, "type", Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 6)));
-	ValueSetText(row, "actionUrl", Notify_SafeActionUrl(Notify_StrOrEmpty((const char*)sqlite3_column_text(stmt, 7))));
-	ValueSetInt(row, "createTime", sqlite3_column_int64(stmt, 8));
+	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
+		ValueSetInt(row, "messageId", sqlite3_column_int64(stmt, 1)) &&
+		ValueSetBool(row, "isRead", sqlite3_column_int(stmt, 2) == 1) &&
+		ValueSetInt(row, "readTime", sqlite3_column_int64(stmt, 3)) &&
+		Notify_SetHtml(row, "title", stmt, 4, remaining) &&
+		Notify_SetHtml(row, "content", stmt, 5, remaining) &&
+		ValueSetText(row, "type", (const char*)sqlite3_column_text(stmt, 6)) &&
+		ValueSetText(row, "actionUrl", Notify_SafeActionUrl((const char*)sqlite3_column_text(stmt, 7))) &&
+		ValueSetInt(row, "createTime", sqlite3_column_int64(stmt, 8));
 }
 
 typedef enum { NOTIFY_READ, NOTIFY_DELETE, NOTIFY_READ_ALL } NotifyAction;
@@ -189,24 +195,24 @@ static int64 Notify_UnreadCount(int64 memberId)
 	return count;
 }
 
-static xvalue* Notify_MemberDetail(int64 memberId, int64 recipientId)
+static bool Notify_MemberDetail(int64 memberId, int64 recipientId, xvalue** row)
 {
-	sqlite3_stmt* stmt = NULL;
-	xvalue* row = NULL;
-
-	if (sqlite3_prepare_v3(G_DB,
+	sqlite3_stmt* stmt = XA_SQL(
 		"SELECT r.id, r.messageId, r.isRead, r.readTime, m.title, m.content, m.type, m.actionUrl, m.createTime "
 		"FROM notify_recipient r INNER JOIN notify_message m ON r.messageId = m.id "
-		"WHERE r.id = ? AND r.memberId = ? AND r.isDelete = 0 LIMIT 1",
-		-1, 0, &stmt, NULL) != SQLITE_OK) return NULL;
-	sqlite3_bind_int64(stmt, 1, recipientId);
-	sqlite3_bind_int64(stmt, 2, memberId);
-	if (sqlite3_step(stmt) == SQLITE_ROW) {
-		row = xrtValueObject();
-		if (row) Notify_FillRow(row, stmt);
+		"WHERE r.id = ? AND r.memberId = ? AND r.isDelete = 0 LIMIT 1");
+	*row = NULL;
+	int rc = stmt && sqlite3_bind_int64(stmt, 1, recipientId) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, memberId) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	bool ok = rc == SQLITE_DONE;
+	if (rc == SQLITE_ROW) {
+		xjsonwriteconfig config;
+		xrtJsonWriteConfigInit(&config);
+		*row = ValueObject();
+		ok = *row && Notify_FillRow(*row, stmt, &config.MaxOutputBytes);
 	}
 	sqlite3_finalize(stmt);
-	return row;
+	return ok;
 }
 
 static bool Notify_BindTargets(sqlite3_stmt* stmt, int64 memberId, const char* json, size_t size)
