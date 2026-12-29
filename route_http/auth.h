@@ -962,14 +962,13 @@ void Request_View_Auth_URIs_Edit(XS_ServerObject objServer, XS_HostObject objHos
 			ValueSetInt(tblInfo, "id", id);
 			ValueSetInt(tblInfo, "authID", sqlite3_column_int64(stmt_uris_get, 1));
 			ValueSetText(tblInfo, "uri", (str)sqlite3_column_text(stmt_uris_get, 2));
-			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_uris_get, 3));
-			// 几个字段: isBackend(4), needAuth(5), needLog(6), keepActive(7)
-			ValueSetInt(tblInfo, "isBackend", sqlite3_column_int64(stmt_uris_get, 4));
-			ValueSetInt(tblInfo, "needAuth", sqlite3_column_int64(stmt_uris_get, 5));
-			ValueSetInt(tblInfo, "needLog", sqlite3_column_int64(stmt_uris_get, 6));
-			ValueSetInt(tblInfo, "keepActive", sqlite3_column_int64(stmt_uris_get, 7));
-			ValueSetInt(tblInfo, "sort", sqlite3_column_int64(stmt_uris_get, 8));
-			ValueSetInt(tblInfo, "isPersistent", sqlite3_column_int64(stmt_uris_get, 9));
+			ValueSetInt(tblInfo, "isBackend", sqlite3_column_int64(stmt_uris_get, 3));
+			ValueSetInt(tblInfo, "needAuth", sqlite3_column_int64(stmt_uris_get, 4));
+			ValueSetInt(tblInfo, "needLog", sqlite3_column_int64(stmt_uris_get, 5));
+			ValueSetInt(tblInfo, "keepActive", sqlite3_column_int64(stmt_uris_get, 6));
+			ValueSetInt(tblInfo, "isPersistent", sqlite3_column_int64(stmt_uris_get, 7));
+			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_uris_get, 8));
+			ValueSetInt(tblInfo, "sort", sqlite3_column_int64(stmt_uris_get, 9));
 			ValueSetText(tblInfo, "namespace", (str)sqlite3_column_text(stmt_uris_get, 10));
 			ValueSetText(tblInfo, "pluginXid", (str)sqlite3_column_text(stmt_uris_get, 11));
 			ValueSetInt(tblInfo, "pluginGeneration", sqlite3_column_int64(stmt_uris_get, 12));
@@ -1094,14 +1093,9 @@ void Request_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		}
 		sqlite3_bind_int64(stmt_uris_put, 10, XAdmin_UnixNowUs());
 		sqlite3_bind_int64(stmt_uris_put, 11, id);
-		bool written = DB_Write(stmt_uris_put, true);
+		bool written = Auth_SaveURI(id);
 		xrtValueRelease(tblForm);
 		if (ReplyIfWriteFailed(objResp, written)) return;
-		
-		// 路由上的权限 ID 实时生效，角色和用户组的授权列表未变。
-		Auth_UpdateURIS();
-		
-		// 响应请求
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"接口信息修改成功！\"}", 0);
 		
 	} else {

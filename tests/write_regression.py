@@ -515,7 +515,19 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     execute('UPDATE uris SET plugin_xid=? WHERE id=?', (prefix, uri_id))
     assert call('GET', '/admin/auth/uris?plugin=' + prefix)[1]['count'] == 1
     assert call('GET', '/admin/auth/uris?plugin=' + prefix + 'x')[1]['count'] == 0
-    execute('DELETE FROM uris WHERE id=?', (uri_id,))
+    execute(f'CREATE TRIGGER remove_uri AFTER UPDATE ON uris WHEN NEW.id={uri_id} '
+            'BEGIN DELETE FROM uris WHERE id=NEW.id; END')
+    try:
+        call('PUT', '/admin/auth/uris', dict(form, desc='removed'), success=False)
+        assert query(meta, (uri_id,)) == [('edited', 1, 'changed')]
+    finally:
+        execute('DROP TRIGGER remove_uri')
+    for ignore in (True, False):
+        with fail('uris', 'DELETE', ignore=ignore):
+            call('PUT', '/admin/auth/uris', dict(form, desc='rollback', isPersistent=0), success=False)
+        assert query(meta, (uri_id,)) == [('edited', 1, 'changed')]
+    call('PUT', '/admin/auth/uris', dict(form, isPersistent=0))
+    assert not query(meta, (uri_id,))
 
     # URI edits must not mutate in-memory authorization on a failed SQL write.
     uri = query('SELECT id,authID,uri,desc,isBackend,needAuth,needLog,keepActive,sort FROM uris WHERE uri=?', ('/admin/auth/user',))[0]

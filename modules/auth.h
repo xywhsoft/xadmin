@@ -65,8 +65,7 @@ static bool Auth_CompileSQL(void)
 		return false;
 	}
 	iRet = sqlite3_prepare_v3(G_DB,
-		"SELECT id,authID,uri,desc,isBackend,needAuth,needLog,keepActive,sort,"
-		"isPersistent,namespace,plugin_xid,plugin_generation,routeActive FROM uris WHERE id=?",
+		"SELECT " AUTH_URI_COLUMNS ",desc,sort,namespace,plugin_xid,plugin_generation,routeActive FROM uris WHERE id=?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_uris_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_uris_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
@@ -482,26 +481,42 @@ static void Auth_ApplyURI(RouteInfo* route, sqlite3_stmt* stmt)
 	route->bActive = sqlite3_column_int(stmt, 6) != 0;
 }
 
+/* Apply the same cleanup rule to a single edit and to startup discovery. */
+static bool Auth_ResolveURI(sqlite3_stmt* stmt, RouteInfo** route)
+{
+	if (sqlite3_column_type(stmt, 2) == SQLITE_NULL) return true;
+	const char* uri = (const char*)sqlite3_column_text(stmt, 2);
+	if (!uri) return false;
+	*route = RouteHTTP_Registered(uri);
+	if (*route || sqlite3_column_int(stmt, 7) || !strncmp(uri, "/admin/", 7)) return true;
+	return sqlite3_bind_int64(stmt_uris_del, 1, sqlite3_column_int64(stmt, 0)) == SQLITE_OK &&
+		DB_Write(stmt_uris_del, true);
+}
+
+static bool Auth_SaveURI(int64 id)
+{
+	/* Re-read the final row after triggers. Keep its read cursor until commit
+	 * so failed writes cannot publish new flags to the registered route. */
+	RouteInfo* route = NULL;
+	if (!DB_BeginImmediate()) { DB_ResetStatement(stmt_uris_put); return false; }
+	bool ok = DB_Write(stmt_uris_put, true) &&
+		sqlite3_bind_int64(stmt_uris_get, 1, id) == SQLITE_OK &&
+		sqlite3_step(stmt_uris_get) == SQLITE_ROW && Auth_ResolveURI(stmt_uris_get, &route);
+	ok = DB_EndImmediate(ok);
+	if (ok && route) Auth_ApplyURI(route, stmt_uris_get);
+	DB_ResetStatement(stmt_uris_get);
+	return ok;
+}
+
 static bool Auth_UpdateURIS(void)
 {
 	bool ok = true;
 	int rc;
 	/* 加载路由配置，清理已经卸载的临时路由。 */
 	while ((rc = sqlite3_step(stmt_cache_uris)) == SQLITE_ROW) {
-		int64 id = sqlite3_column_int64(stmt_cache_uris, 0);
-		str uri = (str)sqlite3_column_text(stmt_cache_uris, 2);
-		int isPersistent = sqlite3_column_int(stmt_cache_uris, 7);
-		if (!uri) break;
-		RouteInfo* pInfo = RouteHTTP_Registered(uri);
-		if ( pInfo ) {
-			Auth_ApplyURI(pInfo, stmt_cache_uris);
-		} else {
-			/* isPersistent=0 的行：路由已卸载，自动清理；持久声明保留。 */
-			if (!isPersistent && strstr(uri, "/admin/") != uri) {
-				sqlite3_bind_int64(stmt_uris_del, 1, id);
-				if (!DB_Write(stmt_uris_del, true)) break;
-			}
-		}
+		RouteInfo* route = NULL;
+		if (!Auth_ResolveURI(stmt_cache_uris, &route)) break;
+		if (route) Auth_ApplyURI(route, stmt_cache_uris);
 	}
 	sqlite3_reset(stmt_cache_uris);
 	if (rc != SQLITE_DONE) return false;
