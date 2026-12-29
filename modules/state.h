@@ -61,6 +61,7 @@ sqlite3_stmt* stmt_member_sel = NULL;			// 分页条件查询前台用户数据
 sqlite3_stmt* stmt_member_count_all = NULL;	// L3：member 全量计数（预编译，原为每请求 prepare）
 sqlite3_stmt* stmt_member_count_sel = NULL;	// L2/L9：member 按搜索条件计数
 sqlite3_stmt* stmt_member_get = NULL;			// 根据 ID 获取前台用户记录
+sqlite3_stmt* stmt_member_edit = NULL;			// 编辑页的联系方式和安全问题状态
 sqlite3_stmt* stmt_member_add = NULL;			// 添加前台用户记录
 sqlite3_stmt* stmt_member_put = NULL;			// 修改前台用户记录
 sqlite3_stmt* stmt_member_del = NULL;			// 删除前台用户记录（软删除）

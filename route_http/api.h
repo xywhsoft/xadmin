@@ -19,21 +19,17 @@ void API_Balance(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObj
 		return;
 	}
 	
-	int64 iMemberId = ValueInt(objSession, "id");
-	
-	// 从数据库获取最新余额
-	sqlite3_bind_int64(stmt_member_get, 1, iMemberId);
-	if ( sqlite3_step(stmt_member_get) == SQLITE_ROW ) {
-		int64 iBalance = sqlite3_column_int64(stmt_member_get, 4);
-		xvalue* data=ValueObject();bool ok=Member_SetBalance(data,iMemberId,iBalance);
-		XA_Reply(objResp,ok?200:503,ok?"success":"Balance provider unavailable",data,NULL);xrtValueRelease(data);
-	} else {
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"code\":404,\"msg\":\"用户不存在\"}", 0);
-	}
-	sqlite3_reset(stmt_member_get);
+	int64 id = ValueInt(objSession, "id");
+	int rc = Member_ReadID(stmt_member_get, id);
+	xvalue* data = rc == SQLITE_ROW ? ValueObject() : NULL;
+	bool ok = data && Member_SetBalance(data, id, sqlite3_column_int64(stmt_member_get, 4));
+	DB_ResetStatement(stmt_member_get);
+	if (rc == SQLITE_DONE) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"code\":404,\"msg\":\"用户不存在\"}", 0);
+	else if (!ok) XA_Reply(objResp, 500, "Balance query failed", NULL, NULL);
+	else if (!ValueBool(data, "balance_available")) XA_Reply(objResp, 503, "Balance provider unavailable", NULL, NULL);
+	else XA_Reply(objResp, 200, "success", data, NULL);
+	xrtValueRelease(data);
 }
-
-
 
 // GET /api/v1/balance/log - 获取余额变动日志
 void API_BalanceLog(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

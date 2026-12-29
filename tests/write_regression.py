@@ -652,6 +652,19 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     assert query('SELECT balance FROM member WHERE id=?', (member_id,)) == [(100,)]
 
     balance_cookie = login(username, member=True)
+    # Only the full editor needs security questions. Neither balance lookup needs recovery state.
+    editor = f'/admin/view/member/user/edit?id={member_id}'
+    wallet = f'/admin/view/member/user/balance?id={member_id}'
+    for table, status in (('member_security_question', 500), ('member_security_recovery', 200)):
+        execute(f'ALTER TABLE {table} RENAME TO offline_details')
+        try:
+            assert api('GET', '/api/v1/balance', auth=balance_cookie)['data']['balance'] == 100
+            code, _, body = request(port, 'GET', wallet, cookie=cookie)
+            assert code == 200 and '1.00 元'.encode() in body
+            assert request(port, 'GET', editor, cookie=cookie)[0] == status
+        finally:
+            execute(f'ALTER TABLE offline_details RENAME TO {table}')
+    assert request(port, 'GET', editor, cookie=cookie)[0] == 200
     # Group 1 and role 1 both hold grant 1. They must remain independent.
     name, desc, grants, level = query('SELECT name,desc,authList,authLevel FROM memberGroup WHERE id=1')[0]
     group = dict(id=1, name=name, desc=desc, authLevel=level)

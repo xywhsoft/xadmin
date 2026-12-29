@@ -53,7 +53,7 @@ static bool Member_SetBalance(xvalue* data,int64 owner,int64 legacy_cents)
 {
     MemberBalanceReader reader;
     Member_OpenBalances(&reader);
-    bool ok=Member_FillBalance(&reader,data,owner,legacy_cents) && ValueBool(data,"balance_available");
+    bool ok=Member_FillBalance(&reader,data,owner,legacy_cents);
     if(reader.lease)XAdmin_ReleaseService(reader.lease);
     return ok;
 }

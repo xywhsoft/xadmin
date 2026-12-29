@@ -27,68 +27,60 @@ void Request_View_Member_User_Add(XS_ServerObject objServer, XS_HostObject objHo
 	}
 }
 
+static int Member_ReadID(sqlite3_stmt* stmt, int64 id)
+{
+	return stmt && sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+}
+
+static void Member_AccountForm(XS_RequestObject req, XS_ResponseObject resp, bool edit)
+{
+	static const TableColumn fields[] = {
+		{"id", TABLE_INT}, {"username"}, {"groupId", TABLE_INT}, {"authLevel", TABLE_INT},
+		{"nickname"}, {"email"}, {"phone"}, {"status", TABLE_INT}
+	};
+	sqlite3_stmt* stmt = edit ? stmt_member_edit : stmt_member_get;
+	int64 id = XA_QueryInteger(req, "id");
+	int rc = xsReqMethodID(req) == XHTTP_METHOD_GET ? Member_ReadID(stmt, id) : SQLITE_DONE;
+	if (rc == SQLITE_DONE) {
+		DB_ResetStatement(stmt);
+		LoadPage(resp, 404, HTTP_CT_HTML, "status/404.html");
+		return;
+	}
+	xvalue* data = rc == SQLITE_ROW ? Table_ReadObject(stmt, fields, edit ? TABLE_COLUMN_COUNT(fields) : 2,
+		Http_JsonConfig(resp).MaxOutputBytes) : NULL;
+	bool ok = data && XA_Text(data, "username", INT_MAX);
+	if (ok && edit) {
+		ok = XA_Text(data, "nickname", INT_MAX) && XA_Text(data, "email", INT_MAX) && XA_Text(data, "phone", INT_MAX) &&
+			ValueSetText(data, "phoneVerification", sqlite3_column_int64(stmt, 8)>0 ? "已验证" : sqlite3_column_bytes(stmt, 6) ? "未验证" : "未绑定") &&
+			ValueSetText(data, "emailVerification", sqlite3_column_int64(stmt, 9)>0 ? "已验证" : sqlite3_column_bytes(stmt, 5) ? "未验证" : "未绑定") &&
+			ValueSetText(data, "securityQuestions", sqlite3_column_int(stmt, 10) ? "已设置" : "未设置");
+	}
+	ok = ok && Member_SetBalance(data, id, sqlite3_column_int64(stmt, edit ? 11 : 4));
+	DB_ResetStatement(stmt);
+	if (ok) {
+		bool available = ValueBool(data, "balance_available");
+		if (edit) ok = available || ValueSetText(data, "balance", "不可用");
+		else {
+			char balance[32] = "不可用";
+			if (available) snprintf(balance, sizeof(balance), "%.2f 元", ValueInt(data, "balance") / 100.0);
+			ok = ValueSetText(data, "balanceYuan", balance);
+		}
+	}
+	if (!ok) {
+		xrtValueRelease(data);
+		xsHttpReplyAuto(resp, 500, HTTP_CT_HTML, "读取会员信息失败，请稍后重试", 0);
+	} else if (edit) Auth_UserForm(resp, data, &G_MemberGroups, "groupList", "member/user_edit.html");
+	else Template_ReplyOwn(resp, "member/user_balance.html", data);
+}
+
 void Request_View_Member_User_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		int64 id = XA_QueryInteger(objReq, "id");
-		
-		xvalue* tblInfo = ValueObject();
-		int bRow = false;
-		sqlite3_bind_int64(stmt_member_get, 1, id);
-		if ( sqlite3_step(stmt_member_get) == SQLITE_ROW ) {
-			bRow = true;
-			ValueSetInt(tblInfo, "id", sqlite3_column_int64(stmt_member_get, 0));
-			ValueSetText(tblInfo, "username", (str)sqlite3_column_text(stmt_member_get, 1));
-			ValueSetInt(tblInfo, "groupId", sqlite3_column_int64(stmt_member_get, 2));
-			ValueSetInt(tblInfo, "authLevel", sqlite3_column_int64(stmt_member_get, 3));
-			if (!Member_SetBalance(tblInfo,id,sqlite3_column_int64(stmt_member_get,4)))
-				ValueSetText(tblInfo, "balance", "不可用");
-			ValueSetText(tblInfo, "nickname", (str)sqlite3_column_text(stmt_member_get, 5));
-			ValueSetText(tblInfo, "email", (str)sqlite3_column_text(stmt_member_get, 6));
-			ValueSetText(tblInfo, "phone", (str)sqlite3_column_text(stmt_member_get, 7));
-			ValueSetInt(tblInfo, "status", sqlite3_column_int64(stmt_member_get, 9));
-			ValueSetText(tblInfo,"phoneVerification",sqlite3_column_int64(stmt_member_get,12)>0?"已验证":sqlite3_column_bytes(stmt_member_get,7)>0?"未验证":"未绑定");
-			ValueSetText(tblInfo,"emailVerification",sqlite3_column_int64(stmt_member_get,13)>0?"已验证":sqlite3_column_bytes(stmt_member_get,6)>0?"未验证":"未绑定");
-			ValueSetText(tblInfo,"securityQuestions",sqlite3_column_int(stmt_member_get,14)>0?"已设置":"未设置");
-		}
-		sqlite3_reset(stmt_member_get);
-		if ( !bRow ) {
-			xrtValueRelease(tblInfo);
-			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-			return;
-		}
-		Auth_UserForm(objResp, tblInfo, &G_MemberGroups, "groupList", "member/user_edit.html");
-	} else {
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-	}
+	Member_AccountForm(objReq, objResp, true);
 }
 
 void Request_View_Member_User_Balance(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		int64 id = XA_QueryInteger(objReq, "id");
-		
-		xvalue* tblInfo = ValueObject();
-		sqlite3_bind_int64(stmt_member_get, 1, id);
-		if ( sqlite3_step(stmt_member_get) == SQLITE_ROW ) {
-			ValueSetInt(tblInfo, "id", sqlite3_column_int64(stmt_member_get, 0));
-			ValueSetText(tblInfo, "username", (str)sqlite3_column_text(stmt_member_get, 1));
-			char balance[32] = "不可用";
-			if (Member_SetBalance(tblInfo,id,sqlite3_column_int64(stmt_member_get,4)))
-				snprintf(balance, sizeof(balance), "%.2f 元", ValueInt(tblInfo,"balance") / 100.0);
-			ValueSetText(tblInfo, "balanceYuan", balance);
-		}
-		sqlite3_reset(stmt_member_get);
-		if ( ValueCount(tblInfo) == 0 ) {
-			/* L6：查无记录渲染 404（与 edit 视图守卫同款，原为空表单 200） */
-			xrtValueRelease(tblInfo);
-			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-			return;
-		}
-		Template_ReplyOwn(objResp, "member/user_balance.html", tblInfo);
-	} else {
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-	}
+	Member_AccountForm(objReq, objResp, false);
 }
 
 static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)

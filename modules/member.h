@@ -41,13 +41,15 @@ void Member_Init()
 #undef MEMBER_LIST_FROM
 #undef MEMBER_LIST_COLUMNS
 
-	// member 表 - 根据 ID 获取前台用户记录
+	/* 余额和组别查询不依赖安全问题、找回记录，也不读取头像。 */
 	sqlite3_prepare_v3(db,
-		"SELECT id, username, groupId, authLevel, balance, nickname, email, phone, avatar, status, createTime, updateTime, phone_verified_at, email_verified_at, "
-		"EXISTS(SELECT 1 FROM member_security_question WHERE member_id=member.id), "
-		"EXISTS(SELECT 1 FROM member_security_recovery WHERE member_id=member.id AND closed_at=0 AND expires_at>unixepoch()) "
-		"FROM member WHERE id = ? AND isDelete = 0",
+		"SELECT id,username,groupId,authLevel,balance FROM member WHERE id=? AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_get, NULL);
+	sqlite3_prepare_v3(db,
+		"SELECT id,username,groupId,authLevel,nickname,email,phone,status,phone_verified_at,email_verified_at,"
+		"EXISTS(SELECT 1 FROM member_security_question WHERE member_id=member.id),balance "
+		"FROM member WHERE id=? AND isDelete=0",
+		-1, SQL_PREPARE_DEFAULT, &stmt_member_edit, NULL);
 	
 	/* 密码处理期间会释放请求锁，写入时再核对分组仍然有效。 */
 	sqlite3_prepare_v3(db,
@@ -210,6 +212,7 @@ void Member_Unit()
 	if (stmt_member_count_all) sqlite3_finalize(stmt_member_count_all);
 	if (stmt_member_count_sel) sqlite3_finalize(stmt_member_count_sel);
 	if (stmt_member_get) sqlite3_finalize(stmt_member_get);
+	if (stmt_member_edit) sqlite3_finalize(stmt_member_edit);
 	if (stmt_member_add) sqlite3_finalize(stmt_member_add);
 	if (stmt_member_put) sqlite3_finalize(stmt_member_put);
 	if (stmt_member_del) sqlite3_finalize(stmt_member_del);
