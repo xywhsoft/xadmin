@@ -187,6 +187,20 @@ def main():
         sql(main_db, 'UPDATE member SET balance=1000 WHERE id=?', (buyer,))
         sql(main_db, 'UPDATE member SET balance=200 WHERE id=?', (seller,))
         asset('legacy')
+        # The editor submits a price in minor units but has no currency field.
+        save = '/admin/attachment/save'
+        fields = dict(xid='legacy', allowHotlink=True, accessType=2, accessLevel=0, price=100, remark='updated')
+        with without_audit(args.port, main_db, admin, request, save):
+            result, _ = while_writing("UPDATE attachment SET priceType=7 WHERE xid='legacy'",
+                                      lambda: call('POST', save, fields, admin))
+        assert result['result']
+        for invalid in (None, 'cash', -1, 2**32):
+            assert not call('POST', save, dict(fields, priceType=invalid), admin)[0]['result']
+        assert sql(main_db, "SELECT priceType,remark FROM attachment WHERE xid='legacy'") == [(7, 'updated')]
+        before = legacy()
+        result, _ = call('POST', '/api/v1/attachment/purchase', {'xid': 'legacy'}, headers=bearer)
+        assert not result['result'] and result['message'] == 'Currency type not supported' and legacy() == before
+        assert call('POST', save, dict(fields, priceType=0), admin)[0]['result']
         for table, event in (('attachmentOrder', 'INSERT'), ('attachment', 'UPDATE')):
             for ignore in (False, True):
                 before = legacy()

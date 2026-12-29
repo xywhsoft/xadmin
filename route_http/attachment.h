@@ -225,20 +225,23 @@ void Request_Attachment_Save(XS_ServerObject objServer, XS_HostObject objHost, X
 		return;
 	}
 	int64 type = ValueInt(form, "accessType"), level = ValueInt(form, "accessLevel");
-	int64 price = ValueInt(form, "price"), currency = ValueInt(form, "priceType");
-	if (!Attachment_ValidSettings(type, level, price, currency)) {
+	int64 price = ValueInt(form, "price"), currency = 0;
+	xvalue* priceType = ValueGet(form, "priceType");
+	if ((priceType && !xrtValueGetInt(priceType, &currency)) || !Attachment_ValidSettings(type, level, price, currency)) {
 		xrtValueRelease(form);
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid attachment metadata\"}", 0);
 		return;
 	}
 	if (sqlite3_prepare_v3(G_DB,
-		"UPDATE attachment SET allowHotlink=?, accessType=?, accessLevel=?, price=?, priceType=?, remark=? WHERE xid=? AND isDelete=0",
+		/* 编辑页不提交币种。只在显式给出时修改，避免覆盖等待写锁期间的变更。 */
+		"UPDATE attachment SET allowHotlink=?, accessType=?, accessLevel=?, price=?, "
+		"priceType=COALESCE(?,priceType), remark=? WHERE xid=? AND isDelete=0",
 		-1, 0, &stmt, NULL) == SQLITE_OK) {
 		sqlite3_bind_int(stmt, 1, ValueBool(form, "allowHotlink") ? 1 : 0);
 		sqlite3_bind_int(stmt, 2, (int)type);
 		sqlite3_bind_int(stmt, 3, (int)level);
 		sqlite3_bind_int64(stmt, 4, price);
-		sqlite3_bind_int(stmt, 5, (int)currency);
+		if (priceType) sqlite3_bind_int(stmt, 5, (int)currency);
 		str remark = ValueText(form, "remark");
 		sqlite3_bind_text(stmt, 6, remark ? remark : "", -1, NULL);
 		sqlite3_bind_text(stmt, 7, xid, -1, NULL);
