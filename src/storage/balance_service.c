@@ -32,30 +32,29 @@ static void Member_OpenBalances(MemberBalanceReader* reader)
     reader->lease=NULL;
     reader->service=reader->managed==1?Member_BalanceService(name,&reader->lease):NULL;
 }
-/* Report field write success separately from wallet availability. */
-static bool Member_FillBalance(const MemberBalanceReader* reader,xvalue* data,int64 owner,int64 legacy_cents)
+/* An unavailable balance differs from zero. Keep all provider calls under the request lock. */
+static bool Member_ReadBalance(const MemberBalanceReader* reader,int64 owner,int64 legacy_cents,int64* micros)
 {
-    int64 micros=0,cents=legacy_cents;
-    bool ok=false;
     if(reader->service){
         XBillingAccount account={sizeof(account)};
-        ok=!reader->service->account(owner,&account);
-        if(ok){micros=account.cash;cents=micros/10000;}
-    }else if(reader->managed==0 && cents>=0 && cents<=XBILL_MAX_AMOUNT/10000){
-        micros=cents*10000;
-        ok=true;
+        if(reader->service->account(owner,&account))return false;
+        *micros=account.cash;
+    }else{
+        if(reader->managed!=0 || legacy_cents<0 || legacy_cents>XBILL_MAX_AMOUNT/10000)return false;
+        *micros=legacy_cents*10000;
     }
-    return ValueSetBool(data,"balance_available",ok) && ValueSetBool(data,"balance_managed",reader->managed!=0) &&
-        ValueSetOwn(data,"balance",ok ? xrtValueInt(cents) : xrtValueNull()) &&
-        ValueSetOwn(data,"balance_micros",ok ? xrtValueInt(micros) : xrtValueNull());
+    return true;
 }
 static bool Member_SetBalance(xvalue* data,int64 owner,int64 legacy_cents)
 {
     MemberBalanceReader reader;
+    int64 micros=0;
     Member_OpenBalances(&reader);
-    bool ok=Member_FillBalance(&reader,data,owner,legacy_cents);
+    bool ok=Member_ReadBalance(&reader,owner,legacy_cents,&micros);
     if(reader.lease)XAdmin_ReleaseService(reader.lease);
-    return ok;
+    return ValueSetBool(data,"balance_available",ok) && ValueSetBool(data,"balance_managed",reader.managed!=0) &&
+        ValueSetOwn(data,"balance",ok ? xrtValueInt(micros/10000) : xrtValueNull()) &&
+        ValueSetOwn(data,"balance_micros",ok ? xrtValueInt(micros) : xrtValueNull());
 }
 static int Member_ServiceAdjust(int64 owner,int64 cents,const char* reason,const char* actor)
 {

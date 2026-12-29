@@ -1,5 +1,7 @@
 // ==================== SQL 预编译初始化 ====================
 
+static DBList memberUsers;
+
 // 初始化前台用户模块
 void Member_Init()
 {
@@ -17,25 +19,27 @@ void Member_Init()
 
 	/* 搜索和全量查询共用返回列，计数复用同一筛选条件。 */
 #define MEMBER_LIST_COLUMNS \
-	"SELECT id,username,groupId,authLevel,balance,nickname,email,phone,status,createTime,phone_verified_at,email_verified_at," \
+	"SELECT id,username,groupId,authLevel,0 AS balance_available,0 AS balance_managed,balance,0 AS balance_micros," \
+	"nickname,status,phone,email,CAST(phone_verified_at AS INTEGER)>0,CAST(email_verified_at AS INTEGER)>0," \
+	"phone_verified_at,email_verified_at," \
 	"EXISTS(SELECT 1 FROM member_security_question WHERE member_id=member.id)," \
-	"EXISTS(SELECT 1 FROM member_security_recovery WHERE member_id=member.id AND closed_at=0 AND expires_at>unixepoch()) "
+	"EXISTS(SELECT 1 FROM member_security_recovery WHERE member_id=member.id AND closed_at=0 AND expires_at>unixepoch()),createTime "
 /* 多数会员有效，避免按组跳查再排序。有效行稀少时仍可选用部分索引。 */
 #define MEMBER_LIST_FROM "FROM member WHERE likely(isDelete IS 0)"
 #define MEMBER_LIST_FILTER " AND (username LIKE ?1 OR nickname LIKE ?1 OR email LIKE ?1)"
 #define MEMBER_LIST_ORDER " ORDER BY id DESC LIMIT ? OFFSET ?"
 	/* 无搜索条件时，沿有效 ID 跳过前页，不读整行。索引不可用时仍可查询。 */
 	if (sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS "FROM member INDEXED BY idx_member_visible WHERE isDelete IS 0" MEMBER_LIST_ORDER,
-		-1, SQL_PREPARE_DEFAULT, &stmt_member_all, NULL) != SQLITE_OK)
+		-1, SQL_PREPARE_DEFAULT, &memberUsers.all.rows, NULL) != SQLITE_OK)
 		sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS MEMBER_LIST_FROM MEMBER_LIST_ORDER,
-			-1, SQL_PREPARE_DEFAULT, &stmt_member_all, NULL);
+			-1, SQL_PREPARE_DEFAULT, &memberUsers.all.rows, NULL);
 	sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS MEMBER_LIST_FROM MEMBER_LIST_FILTER MEMBER_LIST_ORDER,
-		-1, SQL_PREPARE_DEFAULT, &stmt_member_sel, NULL);
+		-1, SQL_PREPARE_DEFAULT, &memberUsers.matching.rows, NULL);
 	/* 总数用 SQLite 的整表计数，只遍历不可见记录的部分索引。IS NOT 0 也排除旧库的 NULL。 */
 	sqlite3_prepare_v3(db, "SELECT (SELECT COUNT(*) FROM member)-COUNT(*) FROM member WHERE isDelete IS NOT 0",
-		-1, SQL_PREPARE_DEFAULT, &stmt_member_count_all, NULL);
+		-1, SQL_PREPARE_DEFAULT, &memberUsers.all.total, NULL);
 	sqlite3_prepare_v3(db, "SELECT COUNT(*) " MEMBER_LIST_FROM MEMBER_LIST_FILTER,
-		-1, SQL_PREPARE_DEFAULT, &stmt_member_count_sel, NULL);
+		-1, SQL_PREPARE_DEFAULT, &memberUsers.matching.total, NULL);
 #undef MEMBER_LIST_ORDER
 #undef MEMBER_LIST_FILTER
 #undef MEMBER_LIST_FROM
@@ -207,10 +211,7 @@ void Member_Unit()
 	printf("        Member_Unit \n");
 	
 	// 释放 member 表预编译语句
-	if (stmt_member_all) sqlite3_finalize(stmt_member_all);
-	if (stmt_member_sel) sqlite3_finalize(stmt_member_sel);
-	if (stmt_member_count_all) sqlite3_finalize(stmt_member_count_all);
-	if (stmt_member_count_sel) sqlite3_finalize(stmt_member_count_sel);
+	DB_FreeList(&memberUsers);
 	if (stmt_member_get) sqlite3_finalize(stmt_member_get);
 	if (stmt_member_edit) sqlite3_finalize(stmt_member_edit);
 	if (stmt_member_add) sqlite3_finalize(stmt_member_add);

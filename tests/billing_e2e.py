@@ -98,6 +98,7 @@ def main():
             rows=call('GET','/admin/member/user?search=billing_member',cookie=admin)[0]
             row,=rows
             assert row['id']==owner and row['balance_available'] is (cents is not None) and row['balance']==cents
+            assert row['balance_managed'] and row['balance_micros'] == (None if cents is None else cents*10000)
             for view,value in [('balance',f'{cents / 100:.2f} 元' if cents is not None else '不可用'),
                                ('edit',str(cents) if cents is not None else '不可用')]:
                 status,_,page=request(args.port,'GET',f'/admin/view/member/user/{view}?id={owner}',cookie=admin)

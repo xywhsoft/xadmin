@@ -1,12 +1,13 @@
 typedef enum {
 	TABLE_TEXT, TABLE_LOG, TABLE_HTML, TABLE_ACTION_URL, TABLE_LAST_TEXT = TABLE_ACTION_URL,
-	TABLE_INT, TABLE_INT32, TABLE_BOOL, TABLE_BOOL_ONE, TABLE_TIME, TABLE_OPTIONAL_TIME
+	TABLE_INT, TABLE_NULLABLE_INT, TABLE_INT32, TABLE_BOOL, TABLE_BOOL_ONE, TABLE_TIME, TABLE_OPTIONAL_TIME
 } TableType;
 
 typedef struct {
 	const char* key;
 	TableType type;
 	const char* missing; /* 可选时间非正时的显示文本，NULL 表示省略该字段。 */
+	int available; /* TABLE_NULLABLE_INT 对应的可用标志列下标。 */
 } TableColumn;
 
 #define TABLE_COLUMN_COUNT(columns) ((int)(sizeof(columns) / sizeof((columns)[0])))
@@ -37,6 +38,7 @@ typedef struct TableQuery {
 	TableFormat format;
 	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
 	const char* lookupTable; /* 可选，先分页取 rowid，再按行读取大字段。 */
+	void (*completeRows)(xptrarray* rows); /* 在读事务和请求锁内补齐计算列。 */
 } TableQuery;
 
 /* 编码前按最终字段长度扣除预算，日志允许非 UTF-8。 */
@@ -115,6 +117,8 @@ static xvalue* Table_ReadColumns(sqlite3_stmt* stmt, const TableColumn* columns,
 			} else ok = DB_SetTimeText(row, col->key, us);
 		} else if (col->type == TABLE_BOOL || col->type == TABLE_BOOL_ONE)
 			ok = ValueSetBool(row, col->key, Table_Number(stmt, i, col) != 0);
+		else if (col->type == TABLE_NULLABLE_INT && !sqlite3_column_int(stmt, col->available))
+			ok = ValueSetOwn(row, col->key, xrtValueNull());
 		else ok = ValueSetInt(row, col->key, Table_Number(stmt, i, col));
 		if (ok) continue;
 		xrtValueRelease(row);
@@ -221,6 +225,8 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 			if (!xrtJsonWriterString(writer, xrtStrViewN(last->text, last->length))) return false;
 		} else if (columns[i].type == TABLE_BOOL || columns[i].type == TABLE_BOOL_ONE) {
 			if (!xrtJsonWriterBool(writer, row[i].number != 0)) return false;
+		} else if (columns[i].type == TABLE_NULLABLE_INT && !row[columns[i].available].number) {
+			if (!xrtJsonWriterNull(writer)) return false;
 		} else if (!xrtJsonWriterInt(writer, row[i].number)) return false;
 	}
 	return xrtJsonWriterEnd(writer);
@@ -425,6 +431,7 @@ static bool Table_Read(XS_RequestObject req, const TableQuery* query, TablePage*
 			sqlite3_stmt* stmt = Table_Prepare(&ordered, limit, offset);
 			ok = Table_Snapshot(stmt, &query->format, Http_JsonConfig(req).MaxOutputBytes, page);
 			Table_Close(&ordered, stmt);
+			if (ok && page->rows.Count && query->completeRows) query->completeRows(&page->rows);
 		}
 	}
 	Table_Close(query, total);

@@ -83,67 +83,39 @@ void Request_View_Member_User_Balance(XS_ServerObject objServer, XS_HostObject o
 	Member_AccountForm(objReq, objResp, false);
 }
 
-static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)
+/* 与 MEMBER_LIST_COLUMNS 同序。数据库提供原余额，托管时只能使用当前钱包的值。 */
+enum { MEMBER_AVAILABLE = 4, MEMBER_MANAGED, MEMBER_CENTS, MEMBER_MICROS };
+static const TableColumn Member_UserColumns[] = {
+	{"id", TABLE_INT}, {"username"}, {"groupId", TABLE_INT}, {"authLevel", TABLE_INT},
+	{"balance_available", TABLE_BOOL}, {"balance_managed", TABLE_BOOL},
+	{"balance", TABLE_NULLABLE_INT, .available=MEMBER_AVAILABLE},
+	{"balance_micros", TABLE_NULLABLE_INT, .available=MEMBER_AVAILABLE},
+	{"nickname"}, {"status", TABLE_INT}, {"phone"}, {"email"},
+	{"phone_verified", TABLE_BOOL}, {"email_verified", TABLE_BOOL},
+	{"phone_verified_at", TABLE_INT}, {"email_verified_at", TABLE_INT},
+	{"security_questions_configured", TABLE_BOOL}, {"security_recovery_pending", TABLE_BOOL},
+	{"createTime", TABLE_TIME}
+};
+
+static void Member_PageBalances(xptrarray* rows)
 {
-	/* 前端已给 LIKE 模式加通配符，按原样绑定。 */
-	char local[128], *search = Table_Filter(req, "search", local, sizeof(local));
-	if (!search) { Table_Error(resp); return; }
-	sqlite3_stmt* total = *search ? stmt_member_count_sel : stmt_member_count_all;
-	sqlite3_stmt* stmt = *search ? stmt_member_sel : stmt_member_all;
-	MemberBalanceReader reader = {0};
-	bool ok = false;
-	int64 count = 0;
-	xvalue* data = ValueArray();
-	if (!data || !total || !stmt) goto done;
-	if (*search && sqlite3_bind_text(total, 1, search, -1, SQLITE_STATIC) != SQLITE_OK) goto done;
-	if (sqlite3_step(total) != SQLITE_ROW) goto done;
-	count = sqlite3_column_int64(total, 0);
-	int64 limit, offset = Table_Offset(req, count, 10, 0, &limit);
-	if (offset >= 0) {
-		int pos = 1, rc;
-		size_t remaining = Http_JsonConfig(resp).MaxOutputBytes;
-		if (*search && sqlite3_bind_text(stmt, pos++, search, -1, SQLITE_STATIC) != SQLITE_OK) goto done;
-		if (sqlite3_bind_int64(stmt, pos++, limit) != SQLITE_OK || sqlite3_bind_int64(stmt, pos, offset) != SQLITE_OK) goto done;
-		Member_OpenBalances(&reader);
-		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-			xvalue* row = ValueObject();
-			int64 id = sqlite3_column_int64(stmt, 0);
-			int64 phoneAt = sqlite3_column_int64(stmt, 10), emailAt = sqlite3_column_int64(stmt, 11);
-			bool filled = row && ValueSetInt(row, "id", id) &&
-				Table_SetText(row, "username", stmt, 1, &remaining) &&
-				ValueSetInt(row, "groupId", sqlite3_column_int64(stmt, 2)) &&
-				ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 3)) &&
-				Member_FillBalance(&reader, row, id, sqlite3_column_int64(stmt, 4)) &&
-				Table_SetText(row, "nickname", stmt, 5, &remaining) &&
-				ValueSetInt(row, "status", sqlite3_column_int64(stmt, 8)) &&
-				Table_SetText(row, "phone", stmt, 7, &remaining) && Table_SetText(row, "email", stmt, 6, &remaining) &&
-				ValueSetBool(row, "phone_verified", phoneAt > 0) && ValueSetBool(row, "email_verified", emailAt > 0) &&
-				ValueSetInt(row, "phone_verified_at", phoneAt) && ValueSetInt(row, "email_verified_at", emailAt) &&
-				ValueSetBool(row, "security_questions_configured", sqlite3_column_int(stmt, 12) > 0) &&
-				ValueSetBool(row, "security_recovery_pending", sqlite3_column_int(stmt, 13) > 0) &&
-				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 9));
-			if (!filled) { xrtValueRelease(row); goto done; }
-			if (!ValueArrayOwn(data, row)) goto done;
-		}
-		if (rc != SQLITE_DONE) goto done;
+	MemberBalanceReader reader;
+	Member_OpenBalances(&reader);
+	for (size_t i = 0; i < rows->Count; ++i) {
+		TableCell* row = xrtPtrArrayGet(rows, i);
+		row[MEMBER_MANAGED].number = reader.managed != 0;
+		row[MEMBER_AVAILABLE].number = Member_ReadBalance(&reader, row[0].number,
+			row[MEMBER_CENTS].number, &row[MEMBER_MICROS].number);
+		row[MEMBER_CENTS].number = row[MEMBER_MICROS].number / 10000;
 	}
-	ok = true;
-done:
 	if (reader.lease) XAdmin_ReleaseService(reader.lease);
-	DB_ResetStatement(stmt);
-	DB_ResetStatement(total);
-	if (search != local) xrtFree(search);
-	if (ok) Table_Reply(resp, data, count);
-	else {
-		xrtValueRelease(data);
-		Table_Error(resp);
-	}
 }
 
 void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		Member_UserPage(objReq, objResp);
+		Table_List(objReq, objResp, &memberUsers, (TableQuery){
+			.format={TABLE_FIELDS(Member_UserColumns)}, .completeRows=Member_PageBalances});
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		bool create = xsReqMethodID(objReq) == XHTTP_METHOD_POST;
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));

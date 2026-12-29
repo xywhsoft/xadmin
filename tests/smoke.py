@@ -879,12 +879,21 @@ def checks(port, target, protected=False, functional_only=False):
                        "SELECT 'perf_seed_'||x,'','[]',0,?,?,0 FROM c", (legacy_now(), legacy_now()))
             db.executemany("INSERT INTO logs(uri,body,createTime) VALUES('/smoke-log-page',?,?)",
                            [(str(i) + '文' * 256, i) for i in range(200)])
+            db.executemany("INSERT INTO member(username,balance,createTime) VALUES(?,?,?)",
+                           [(f'page_user_{i:03}', i - 1, i) for i in range(200)])
         # Interleave large pages and check the entire reply after cursor reuse.
         pages = [f'/admin/auth/role?limit=100&page={i}' + suffix
                  for i in (1, 2) for suffix in ('', '&search=perf_seed_1%25')]
+        pages.extend(f'/admin/member/user?search=page_user_%25&limit=100&page={i}' for i in (1, 2))
         pages.extend(f'/admin/logs?search=/smoke-log-page&limit=100&page={i}' for i in (1, 2))
         expected = list(map(read_page, pages))
         assert all(json.loads(body)['retentionDays'] == 7 for body in expected[-2:])
+        for raw in expected[-4:-2]:
+            for row in json.loads(raw)['data']:
+                cents = int(row['username'][-3:]) - 1
+                assert row['balance_available'] is (cents >= 0) and not row['balance_managed']
+                assert row['balance'] == (cents if cents >= 0 else None)
+                assert row['balance_micros'] == (cents * 10000 if cents >= 0 else None)
         assert all(len(json.loads(body)['data']) == 100 for body in expected)
         with ThreadPoolExecutor(max_workers=8) as pool:
             assert list(pool.map(read_page, pages * 8)) == expected * 8
