@@ -63,10 +63,11 @@ static bool Billing_Ensure(int64_t owner)
     if(!Billing_MemberExists(owner))return false;
     sqlite3_stmt* s=XP_SQL(G_DB,"INSERT OR IGNORE INTO account(member_id) VALUES(?)");if(s)sqlite3_bind_int64(s,1,owner);return XP_Done(s);
 }
+#define BILLING_LEDGER_INSERT "INSERT INTO ledger(entry_key,member_id,kind,amount,source,request_id,reason,actor,created_at) "
 static bool Billing_Ledger(int64_t owner,const char* key,const char* kind,int64_t amount,
     const char* source,const char* request_id,const char* reason,const char* actor)
 {
-    sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO ledger(entry_key,member_id,kind,amount,source,request_id,reason,actor,created_at)VALUES(?,?,?,?,?,?,?,?,?)");
+    sqlite3_stmt* s=XP_SQL(G_DB,BILLING_LEDGER_INSERT "VALUES(?,?,?,?,?,?,?,?,?)");
     XP_Bind(s,1,key);if(s){sqlite3_bind_int64(s,2,owner);sqlite3_bind_int64(s,4,amount);sqlite3_bind_int64(s,9,(int64_t)time(NULL));}
     XP_Bind(s,3,kind);XP_Bind(s,5,source);XP_Bind(s,6,request_id);XP_Bind(s,7,reason);XP_Bind(s,8,actor);
     return Billing_WriteOne(s);
@@ -112,6 +113,11 @@ static int Billing_ReadAccount(int64_t owner,XBillingAccount* out)
     bool ok=Billing_Ensure(owner) && Billing_Expire(owner) && Billing_AccountRow(owner,now,out)==SQLITE_ROW;
     return Billing_End(ok)?0:XBILL_UNAVAILABLE;
 }
+static bool Billing_ImportWrite(sqlite3_stmt* stmt,int64_t owner,int64_t cash)
+{
+    return sqlite3_bind_int64(stmt,1,owner)==SQLITE_OK && sqlite3_bind_int64(stmt,2,cash)==SQLITE_OK &&
+        sqlite3_step(stmt)==SQLITE_DONE && sqlite3_changes(G_DB)==1 && sqlite3_reset(stmt)==SQLITE_OK;
+}
 static bool Billing_Migrate(void)
 {
     /* Mark the cutover BEFORE importing. If initialization fails, legacy writes
@@ -127,8 +133,10 @@ static bool Billing_Migrate(void)
     sqlite3_stmt* source=XP_SQL(G_Host->main_db,"SELECT id,balance FROM member WHERE isDelete=0");
     /* A first read after cutover may already have created the wallet without
      * importing legacy cash. Never log a migration for an existing wallet. */
+#define BILLING_IMPORT_KEY "'import.member.'||?1"
     sqlite3_stmt* check=XP_SQL(G_DB,"SELECT 1 FROM account WHERE member_id=?1 "
-        "UNION ALL SELECT 1 FROM ledger WHERE entry_key='import.member.'||?1");
+        "UNION ALL SELECT 1 FROM ledger WHERE entry_key=" BILLING_IMPORT_KEY);
+    sqlite3_stmt *account=NULL,*entry=NULL;
     bool ok=source && check;int rc=SQLITE_DONE;
     while(ok && (rc=sqlite3_step(source))==SQLITE_ROW){
         int64_t owner=sqlite3_column_int64(source,0),cents=sqlite3_column_int64(source,1);
@@ -137,10 +145,16 @@ static bool Billing_Migrate(void)
         int found=sqlite3_step(check);
         if(sqlite3_reset(check)!=SQLITE_OK){ok=false;break;}
         if(found==SQLITE_ROW)continue;if(found!=SQLITE_DONE){ok=false;break;}
-        char key[80];snprintf(key,sizeof(key),"import.member.%lld",(long long)owner);
-        sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO account(member_id,cash)VALUES(?,?)");
-        if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int64(s,2,cents*10000);}ok=Billing_WriteOne(s) &&
-            Billing_Ledger(owner,key,"migration",cents*10000,"cash","","Imported legacy cent balance","system");
+        if(!account){
+            account=XP_SQL(G_DB,"INSERT INTO account(member_id,cash)VALUES(?1,?2)");
+            entry=XP_SQL(G_DB,BILLING_LEDGER_INSERT
+                "VALUES(" BILLING_IMPORT_KEY ",?1,'migration',?2,'cash','','Imported legacy cent balance','system',unixepoch())");
+            if(!account || !entry){ok=false;break;}
+        }
+        ok=Billing_ImportWrite(account,owner,cents*10000) && Billing_ImportWrite(entry,owner,cents*10000);
     }
+#undef BILLING_IMPORT_KEY
+#undef BILLING_LEDGER_INSERT
+    sqlite3_finalize(account);sqlite3_finalize(entry);
     sqlite3_finalize(check);sqlite3_finalize(source);return Billing_End(ok && rc==SQLITE_DONE);
 }
