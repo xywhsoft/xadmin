@@ -96,35 +96,31 @@ static bool Member_ChangeBalance(int64 memberId, int type, int64 amount, str rem
     return DB_EndWrite(ok);
 }
 
-static xvalue* Member_LegacyTransactions(int64 owner,int64 offset,int limit)
+static xvalue* Member_LegacyTransactions(int64 owner,int64 offset,int limit,size_t* remaining)
 {
     sqlite3_stmt* stmt=stmt_mbalance_all;
     xvalue* rows=ValueArray();
-    if(!stmt || !rows || sqlite3_bind_int64(stmt,1,owner)!=SQLITE_OK ||
-       sqlite3_bind_int(stmt,2,limit)!=SQLITE_OK || sqlite3_bind_int64(stmt,3,offset)!=SQLITE_OK)goto failed;
-    int rc;
-    while((rc=sqlite3_step(stmt))==SQLITE_ROW){
+    bool ok=stmt && rows && sqlite3_bind_int64(stmt,1,owner)==SQLITE_OK &&
+        sqlite3_bind_int(stmt,2,limit)==SQLITE_OK && sqlite3_bind_int64(stmt,3,offset)==SQLITE_OK;
+    int rc=SQLITE_ERROR;
+    while(ok && (rc=sqlite3_step(stmt))==SQLITE_ROW){
         xvalue* row=ValueObject();
-        if(!row)goto failed;
-        ValueSetInt(row,"id",sqlite3_column_int64(stmt,0));
-        ValueSetInt(row,"type",sqlite3_column_int(stmt,1));
-        ValueSetInt(row,"amount",sqlite3_column_int64(stmt,2));
-        ValueSetInt(row,"balance",sqlite3_column_int64(stmt,3));
-        ValueSetText(row,"remark",(str)sqlite3_column_text(stmt,4));
-        ValueSetText(row,"operator",(str)sqlite3_column_text(stmt,5));
-        ValueSetInt(row,"createTime",sqlite3_column_int64(stmt,6));
-        if(!ValueArrayOwn(rows,row))goto failed;
+        ok=row && ValueSetInt(row,"id",sqlite3_column_int64(stmt,0)) &&
+            ValueSetInt(row,"type",sqlite3_column_int(stmt,1)) &&
+            ValueSetInt(row,"amount",sqlite3_column_int64(stmt,2)) &&
+            ValueSetInt(row,"balance",sqlite3_column_int64(stmt,3)) &&
+            DB_SetColumnText(row,"remark",stmt,4,remaining) &&
+            DB_SetColumnText(row,"operator",stmt,5,remaining) &&
+            ValueSetInt(row,"createTime",sqlite3_column_int64(stmt,6));
+        if(ok)ok=ValueArrayOwn(rows,row);
+        else xrtValueRelease(row);
     }
-    if(rc!=SQLITE_DONE)goto failed;
-    sqlite3_reset(stmt);
-    return rows;
-failed:
     DB_ResetStatement(stmt);
-    xrtValueRelease(rows);
-    return NULL;
+    if(!ok || rc!=SQLITE_DONE){xrtValueRelease(rows);return NULL;}
+    return rows;
 }
 
-static xvalue* Member_Transactions(int64 owner,int64 offset,int limit)
+static xvalue* Member_Transactions(int64 owner,int64 offset,int limit,size_t* remaining)
 {
     MemberBalanceReader reader;
     Member_OpenBalances(&reader);
@@ -132,7 +128,7 @@ static xvalue* Member_Transactions(int64 owner,int64 offset,int limit)
     xvalue* rows;
     if(offset<0)rows=ValueArray();
     else if(reader.service)rows=reader.service->transactions(owner,offset,limit);
-    else rows=Member_LegacyTransactions(owner,offset,limit);
+    else rows=Member_LegacyTransactions(owner,offset,limit,remaining);
     if(reader.lease)XAdmin_ReleaseService(reader.lease);
     return rows;
 }

@@ -84,7 +84,7 @@ static bool XA_Reply(XAdminRequest* req,int status,const char* message,xvalue* d
     bool ok=result && ValueSetInt(result,"code",status<400?0:status) && ValueSetText(result,"msg",message?message:"");
     if(status<400&&data)ok=ok&&ValueSetRef(result,"data",data);
     else ok=ok&&ValueSetOwn(result,"data",xrtValueNull());
-    char* body=ok?xrtJsonStringify(result,false,&size):NULL;
+    char* body=ok?Http_JsonBody(req,result,&size):NULL;
     xrtValueRelease(result);
     char* headers=body && extra ? xrtFormat("%s%s",base,extra) : NULL;
     if(body && (!extra || headers))

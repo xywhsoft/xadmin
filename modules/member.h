@@ -163,7 +163,7 @@ void Member_Init()
 	
 	// memberBalanceLog 表 - 分页获取余额变动日志
 	sqlite3_prepare_v3(db,
-		"SELECT id, type, amount, balance, remark, operator, createTime "
+		"SELECT id, type, amount, balance, coalesce(remark,''), coalesce(operator,''), createTime "
 		"FROM memberBalanceLog WHERE memberId = ? ORDER BY id DESC LIMIT ? OFFSET ?",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mbalance_all, NULL);
 	
