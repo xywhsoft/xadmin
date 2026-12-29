@@ -74,11 +74,7 @@ void Request_View_Option_Menu_Edit(XS_ServerObject objServer, XS_HostObject objH
 		return;
 	}
 	str path = ValueInt(row, "type") == 0 ? "option/menu_edit_category.html" : "option/menu_edit.html";
-	size_t size = 0;
-	str page = MakePageWithTemplate(path, row, &size);
-	xrtValueRelease(row);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, page, size);
-	xrtFree(page);
+	Template_ReplyOwn(objResp, path, row);
 }
 
 static void Menu_ReplyList(XS_ResponseObject resp)

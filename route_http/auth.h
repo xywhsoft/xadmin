@@ -361,28 +361,22 @@ static bool Auth_RequireCatalog(XS_ResponseObject resp, AuthCatalog* catalog, bo
 	return false;
 }
 
+static void Auth_AddForm(XS_ResponseObject resp, AuthCatalog* catalog, bool withItems, const char* page)
+{
+	if (!Auth_RequireCatalog(resp, catalog, withItems)) return;
+	xvalue* data = ValueObject();
+	if (data && !ValueSetRef(data, withItems ? "authGroups" : "groupList", catalog->groups)) {
+		xrtValueRelease(data);
+		data = NULL;
+	}
+	Template_ReplyOwn(resp, page, data);
+}
+
 void Request_View_Auth_Role_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, true)) return;
-		
-		// 构建模板数据 - 使用分组缓存
-		xvalue* tblInfo = ValueObject();
-		ValueSetRef(tblInfo, "authGroups", G_AdminCatalog.groups);
-		
-		// 构建页面并返回
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("auth/role_add.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
-		
-	} else {
-		
-		// 其他请求方法返回 404 页面
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		
-	}
+	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET)
+		Auth_AddForm(objResp, &G_AdminCatalog, true, "auth/role_add.html");
+	else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
 /* 只复制勾选项所在的数组和对象。未选中的权限沿用只读缓存。 */
@@ -667,12 +661,7 @@ void Request_View_Auth_Group_Edit(XS_ServerObject objServer, XS_HostObject objHo
 			return;
 		}
 		
-		// 构建页面并返回
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("auth/group_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
+		Template_ReplyOwn(objResp, "auth/group_edit.html", tblInfo);
 		
 	} else {
 		
@@ -791,26 +780,9 @@ void Request_View_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS
 // 获取 auth 添加页面视图
 void Request_View_Auth_Auth_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, false)) return;
-		
-		// 构建模板数据
-		xvalue* tblInfo = ValueObject();
-		ValueSetRef(tblInfo, "groupList", G_AdminCatalog.groups);
-		
-		// 构建页面并返回
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("auth/auth_add.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
-		
-	} else {
-		
-		// 其他请求方法返回 404 页面
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		
-	}
+	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET)
+		Auth_AddForm(objResp, &G_AdminCatalog, false, "auth/auth_add.html");
+	else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
 // 获取 auth 编辑页面视图
@@ -842,12 +814,7 @@ void Request_View_Auth_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHos
 			return;
 		}
 		
-		// 构建页面并返回
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("auth/auth_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
+		Template_ReplyOwn(objResp, "auth/auth_edit.html", tblInfo);
 		
 	} else {
 		
@@ -962,12 +929,7 @@ void Request_View_Auth_URIs_Edit(XS_ServerObject objServer, XS_HostObject objHos
 			return;
 		}
 		
-		// 构建页面并返回
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("auth/uris_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
+		Template_ReplyOwn(objResp, "auth/uris_edit.html", tblInfo);
 		
 	} else {
 		

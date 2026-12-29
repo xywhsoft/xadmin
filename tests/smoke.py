@@ -365,10 +365,19 @@ def checks(port, target, protected=False, functional_only=False):
                  '/admin/member/auth', '/admin/member/authgroup', '/admin/logs'):
         status, _, body = request(port, 'GET', path + '?page=1&limit=10', cookie=cookie)
         assert status == 200 and isinstance(json.loads(body), dict), (path, status, body[:150])
+    # Fail on the first render. Restoring the file must suffice for the next request.
+    for view, name in (('auth/role/add', 'auth/role_add'), ('member/auth/edit?id=1', 'member/auth_edit')):
+        template = target / 'template' / (name + '.html')
+        saved = template.rename(template.with_suffix('.saved'))
+        try:
+            status, headers, body = request(port, 'GET', '/admin/view/' + view, cookie=cookie)
+            assert status == 500 and body and headers['Content-Type'].startswith('text/html')
+        finally:
+            saved.rename(template)
     for path in ('/admin/view/auth/role/add', '/admin/view/auth/role/edit?id=1',
                  '/admin/view/auth/group/add', '/admin/view/auth/auth/add',
                  '/admin/view/auth/uris/edit?id=1', '/admin/view/member/user/add',
-                 '/admin/view/member/group/add', '/admin/view/member/auth/add',
+                 '/admin/view/member/group/add', '/admin/view/member/auth/add', '/admin/view/member/auth/edit?id=1',
                  '/admin/view/option/menu/add', '/admin/view/logs'):
         status, _, body = request(port, 'GET', path, cookie=cookie)
         assert status == 200 and len(body) > 100 and b'{{#foreach' not in body, (path, status, body[:150])

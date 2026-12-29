@@ -85,11 +85,7 @@ void Request_View_Member_User_Balance(XS_ServerObject objServer, XS_HostObject o
 			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 			return;
 		}
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("member/user_balance.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
+		Template_ReplyOwn(objResp, "member/user_balance.html", tblInfo);
 	} else {
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 	}
@@ -341,16 +337,9 @@ void Request_View_Member_Group(XS_ServerObject objServer, XS_HostObject objHost,
 
 void Request_View_Member_Group_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, true)) return;
-		xvalue* tblInfo = ValueObject();
-		ValueSetRef(tblInfo, "authGroups", G_MemberCatalog.groups);
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("member/group_add.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
-	} else { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); }
+	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET)
+		Auth_AddForm(objResp, &G_MemberCatalog, true, "member/group_add.html");
+	else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
 void Request_View_Member_Group_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -472,8 +461,7 @@ void Request_View_Member_AuthGroup_Edit(XS_ServerObject objServer, XS_HostObject
 			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 			return;
 		}
-		size_t iSize = 0; str sPage = MakePageWithTemplate("member/authgroup_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo); xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize); xrtFree(sPage);
+		Template_ReplyOwn(objResp, "member/authgroup_edit.html", tblInfo);
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
@@ -521,12 +509,9 @@ void Request_View_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, 
 
 void Request_View_Member_Auth_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, false)) return;
-		xvalue* tblInfo = ValueObject(); ValueSetRef(tblInfo, "groupList", G_MemberCatalog.groups);
-		size_t iSize = 0; str sPage = MakePageWithTemplate("member/auth_add.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo); xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize); xrtFree(sPage);
-	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
+	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET)
+		Auth_AddForm(objResp, &G_MemberCatalog, false, "member/auth_add.html");
+	else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 
 void Request_View_Member_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -552,8 +537,7 @@ void Request_View_Member_Auth_Edit(XS_ServerObject objServer, XS_HostObject objH
 			return;
 		}
 		ValueSetRef(tblInfo, "groupList", G_MemberCatalog.groups);
-		size_t iSize = 0; str sPage = MakePageWithTemplate("member/auth_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo); xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize); xrtFree(sPage);
+		Template_ReplyOwn(objResp, "member/auth_edit.html", tblInfo);
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 }
 

@@ -47,6 +47,17 @@ static char* MakePageWithTemplate(const char* name, xvalue* data, size_t* size)
 		return result;
 	}
 }
+/* 接管后台表单数据，渲染失败时避免返回空白的成功页。 */
+static void Template_ReplyOwn(XS_ResponseObject resp, const char* name, xvalue* data)
+{
+	size_t size = 0;
+	char* html = data ? MakePageWithTemplate(name, data, &size) : NULL;
+	xrtValueRelease(data);
+	if (html) xsHttpReplyAuto(resp, 200, HTTP_CT_HTML, html, size);
+	else xsHttpReplyAuto(resp, 500, HTTP_CT_HTML, "页面渲染失败，请稍后重试", 0);
+	xrtFree(html);
+}
+
 static void Template_ReleaseCache(xmap* cache)
 {
 	xmapiter it = {0}; void* slot; xbytesview key;
