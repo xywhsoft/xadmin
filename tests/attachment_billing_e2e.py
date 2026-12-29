@@ -108,6 +108,13 @@ def main():
 
     # Pre-index installations can already have duplicate order history.
     sql(main_db, "INSERT INTO attachmentOrder(attachmentXid,memberId) VALUES('old',98),('old',98)")
+    # Simulate a stale preflight miss on this one asset. Another connection can commit
+    # after the initial order lookup but before the debit obtains its writer lock.
+    route = target / 'route_http/attachment_api.h'
+    source = route.read_bytes()
+    check = b'if (Attachment_CheckPurchased(xid, memberId))'
+    assert source.count(check) == 1
+    route.write_bytes(source.replace(check, b'if (strcmp(xid, "legacy") && Attachment_CheckPurchased(xid, memberId))'))
     process = launch()
     try:
         ready()
@@ -160,8 +167,10 @@ def main():
                     buy('legacy', 503)
                 assert legacy() == before and sql(main_db, "SELECT count(*) FROM attachmentOrder WHERE attachmentXid='legacy'") == [(0,)]
         buy('legacy')
-        buy('legacy')
-        income = sql(main_db, "SELECT sellerIncome FROM attachmentOrder WHERE attachmentXid='legacy'")[0][0]
+        for price in (100, 0, 1000, 100):
+            sql(main_db, "UPDATE attachment SET price=? WHERE xid='legacy'", (price,))
+            buy('legacy')
+        (income,), = sql(main_db, "SELECT sellerIncome FROM attachmentOrder WHERE attachmentXid='legacy'")
         assert legacy() == [(buyer, 900), (seller, 200 + income)]
         assert sql(main_db, "SELECT salesCount FROM attachment WHERE xid='legacy'") == [(1,)]
         seller_token = call('POST', '/api/v1/login', {'identifier': 'attachment_seller', 'password': PASSWORD})[0]['data']

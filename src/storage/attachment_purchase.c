@@ -62,11 +62,19 @@ static int Attachment_Pay(const char* xid,int64 buyer,int64 seller,int64 price,i
      * Check every write and the commit; no partial debit/payout is accepted. */
     if(!DB_BeginWrite())return XBILL_UNAVAILABLE;
     sqlite3_stmt* stmt=NULL;
-    bool ok=sqlite3_prepare_v2(G_DB,"UPDATE member SET balance=balance-? WHERE id=? AND isDelete=0 AND balance>=?",-1,&stmt,NULL)==SQLITE_OK;
-    if(ok){sqlite3_bind_int64(stmt,1,price);sqlite3_bind_int64(stmt,2,buyer);sqlite3_bind_int64(stmt,3,price);}
+    /* Another connection may have completed this purchase after the route's initial lookup.
+     * Check under the same writer lock as the debit, including zero-price orders. */
+    bool ok=sqlite3_prepare_v2(G_DB,"UPDATE member SET balance=balance-?1 WHERE id=?2 AND isDelete=0 AND balance>=?1 "
+        "AND NOT EXISTS(SELECT 1 FROM attachmentOrder WHERE attachmentXid=?3 AND memberId=?2)",-1,&stmt,NULL)==SQLITE_OK &&
+        sqlite3_bind_int64(stmt,1,price)==SQLITE_OK && sqlite3_bind_int64(stmt,2,buyer)==SQLITE_OK &&
+        sqlite3_bind_text(stmt,3,xid,-1,SQLITE_STATIC)==SQLITE_OK;
     int rc=ok?sqlite3_step(stmt):SQLITE_ERROR;
     int changed=sqlite3_changes(G_DB);sqlite3_finalize(stmt);stmt=NULL;
-    if(rc==SQLITE_DONE && !changed){DB_EndWrite(false);return XBILL_INSUFFICIENT;}
+    if(rc==SQLITE_DONE && !changed){
+        bool purchased=Attachment_HasOrder(xid,buyer);
+        DB_EndWrite(false);
+        return purchased?XBILL_OK:XBILL_INSUFFICIENT;
+    }
     ok=rc==SQLITE_DONE && changed==1;
     if(ok && seller && income){
         ok=sqlite3_prepare_v2(G_DB,"UPDATE member SET balance=balance+? WHERE id=? AND isDelete=0 AND balance<=?",-1,&stmt,NULL)==SQLITE_OK;
