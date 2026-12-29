@@ -33,25 +33,15 @@ static sqlite3_stmt* Standalone_Query(int64 id, bool summary)
 	return stmt;
 }
 
-static xvalue* Standalone_RowToValue(sqlite3_stmt* stmt, bool summary, size_t* remaining)
-{
-	xvalue* row = ValueObject();
-	bool ok = row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		DB_SetColumnText(row, "title", stmt, 1, remaining) &&
-		DB_SetColumnText(row, "status", stmt, 2, remaining) &&
-		DB_SetColumnText(row, "uris", stmt, 3, remaining);
-	if (ok && !summary) {
-		ok = DB_SetColumnText(row, "header", stmt, 4, remaining) &&
-			ValueSetInt(row, "useTemplate", sqlite3_column_int(stmt, 5)) &&
-			DB_SetColumnText(row, "content", stmt, 6, remaining) &&
-			ValueSetInt(row, "cacheSeconds", sqlite3_column_int64(stmt, 7)) &&
-			DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 8));
-	}
-	if (ok && DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, summary ? 4 : 9)))
-		return row;
-	xrtValueRelease(row);
-	return NULL;
-}
+static const TableColumn Standalone_Fields[] = {
+	{"id", TABLE_INT}, {"title", TABLE_TEXT}, {"status", TABLE_TEXT}, {"uris", TABLE_TEXT},
+	{"header", TABLE_TEXT}, {"useTemplate", TABLE_INT32}, {"content", TABLE_TEXT},
+	{"cacheSeconds", TABLE_INT}, {"createTime", TABLE_TIME}, {"updateTime", TABLE_TIME}
+};
+
+static const TableColumn Standalone_Summary[] = {
+	{"id", TABLE_INT}, {"title", TABLE_TEXT}, {"status", TABLE_TEXT}, {"uris", TABLE_TEXT}, {"updateTime", TABLE_TIME}
+};
 
 // 独立页面管理列表页
 void Request_View_Content_Page(XS_ServerObject s, XS_HostObject h, XS_RequestObject r, XS_ResponseObject w, xvalue* sess)
@@ -70,22 +60,18 @@ void Request_Content_Pages(XS_ServerObject s, XS_HostObject h, XS_RequestObject 
 	}
 	bool summary = XA_QueryInteger(r, "summary") == 1;
 	sqlite3_stmt* stmt = Standalone_Query(id, summary);
-	size_t remaining = Http_JsonConfig(w).MaxOutputBytes;
-	xvalue* data = ValueArray();
-	int rc = SQLITE_ERROR;
-
+	const TableFormat format = summary ? (TableFormat){TABLE_FIELDS(Standalone_Summary), .dataOnly = true}
+		: (TableFormat){TABLE_FIELDS(Standalone_Fields), .dataOnly = true};
+	TablePage page = {0};
+	size_t size = 0;
 	(void)s; (void)h; (void)sess;
-	while (stmt && data && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		xvalue* row = Standalone_RowToValue(stmt, summary, &remaining);
-		if (!row || !ValueArrayOwn(data, row)) break;
-	}
-	if (sqlite3_finalize(stmt) != SQLITE_OK || rc != SQLITE_DONE) {
-		xrtValueRelease(data);
-		if (remaining) Standalone_Reply(w, "query pages failed", NULL);
-		else Standalone_EncodeError(w);
-		return;
-	}
-	Standalone_Reply(w, NULL, data);
+	bool ok = Table_Snapshot(stmt, &format, Http_JsonConfig(w).MaxOutputBytes, &page);
+	if (sqlite3_finalize(stmt) != SQLITE_OK) ok = false;
+	char* json = Table_Encode(w, &format, &page, ok, NULL, &size);
+	if (json) xsHttpReplyAuto(w, 200, HTTP_CT_JSON, json, size);
+	else if (!ok && !page.overLimit) Standalone_Reply(w, "query pages failed", NULL);
+	else Standalone_EncodeError(w);
+	xrtFree(json);
 }
 
 // 独立页面详情
@@ -103,7 +89,7 @@ void Request_Content_Page(XS_ServerObject s, XS_HostObject h, XS_RequestObject r
 	stmt = Standalone_Query(id, false);
 	rc = stmt ? sqlite3_step(stmt) : SQLITE_ERROR;
 	size_t remaining = Http_JsonConfig(w).MaxOutputBytes;
-	xvalue* row = rc == SQLITE_ROW ? Standalone_RowToValue(stmt, false, &remaining) : NULL;
+	xvalue* row = rc == SQLITE_ROW ? Table_ReadColumns(stmt, TABLE_FIELDS(Standalone_Fields), &remaining) : NULL;
 	sqlite3_finalize(stmt);
 	if (row) Standalone_Reply(w, NULL, row);
 	else if (!remaining) Standalone_EncodeError(w);

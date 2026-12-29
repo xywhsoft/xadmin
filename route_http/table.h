@@ -20,6 +20,7 @@ typedef struct {
 	bool api; /* 使用 code、msg、count 和 data 的前台分页格式。 */
 	/* 在锁内取得的附加数值，编码时不再访问共享状态。 */
 	struct { const char* key; int64 value; } number;
+	bool dataOnly; /* 不分页，仅返回 result 和 data。 */
 } TableFormat;
 
 #define TABLE_FIELDS(columns) columns, TABLE_COLUMN_COUNT(columns)
@@ -133,7 +134,7 @@ static xvalue* Table_ReadObject(sqlite3_stmt* stmt, const TableColumn* columns, 
 }
 
 /* 调度任务列表列数最多。先验证列数，再使用栈上临时空间。 */
-enum { TABLE_SNAPSHOT_COLUMNS = 31 };
+enum { TABLE_SNAPSHOT_COLUMNS = 31, TABLE_DEFAULT_MAX_LIMIT = 100 };
 typedef union {
 	int64 number;
 	struct { uint32 size; bool base64; } text;
@@ -266,13 +267,23 @@ static bool Table_Snapshot(sqlite3_stmt* stmt, const TableFormat* format, size_t
 	return rc == SQLITE_DONE;
 }
 
-/* 消费快照，包括读取失败时的部分结果。无分页计数时沿用菜单或导出格式。 */
-static char* Table_Encode(XS_ResponseObject resp, const TableFormat* format, xptrarray* rows,
+/* 消费快照，包括读取失败时的部分结果。 */
+static char* Table_Encode(XS_ResponseObject resp, const TableFormat* format, TablePage* page,
 	bool ok, const int64* total, size_t* size)
 {
+	xptrarray* rows = &page->rows;
 	xjsonwriteconfig config = Http_JsonConfig(resp);
+	/* 所有游标均已关闭。带 extra 的页面还要读共享状态，小页也不值得二次排队。
+	 * 大批量本地时间转换并发争用明显，仅并行处理常规页。锁内记账，给 JSON 转义留余量。 */
+	static size_t inFlight;
+	bool parallel = ok && (total || format->dataOnly) && !format->extra && page->rows.Count <= TABLE_DEFAULT_MAX_LIMIT &&
+		page->bytes >= 4096 && page->bytes <= HTTP_BUFFERED_BODY_MAX / 8 - inFlight;
+	if (parallel) {
+		inFlight += page->bytes;
+		xrtMutexUnlock(G_RequestLock);
+	}
 	xjsonwriter* writer = ok ? xrtJsonWriterCreate(&config) : NULL;
-	bool envelope = total || format->message;
+	bool envelope = total || format->message || format->dataOnly;
 	ok = writer != NULL;
 	if (ok && envelope) {
 		ok = xrtJsonWriterObject(writer);
@@ -282,7 +293,7 @@ static char* Table_Encode(XS_ResponseObject resp, const TableFormat* format, xpt
 		if (total) ok = ok && xrtJsonWriterName(writer, xrtStrView("count")) && xrtJsonWriterInt(writer, *total);
 		if (format->message) ok = ok && xrtJsonWriterName(writer, xrtStrView("message")) &&
 			xrtJsonWriterString(writer, xrtStrView(format->message));
-		if (!total) ok = ok && xrtJsonWriterName(writer, xrtStrView("count")) && xrtJsonWriterInt(writer, rows->Count);
+		if (!total && !format->dataOnly) ok = ok && xrtJsonWriterName(writer, xrtStrView("count")) && xrtJsonWriterInt(writer, rows->Count);
 		ok = ok && xrtJsonWriterName(writer, xrtStrView("data"));
 	}
 	ok = ok && xrtJsonWriterArray(writer);
@@ -299,6 +310,10 @@ static char* Table_Encode(XS_ResponseObject resp, const TableFormat* format, xpt
 	ok = ok && (!format->extra || format->extra(writer)) && (!envelope || xrtJsonWriterEnd(writer));
 	char* json = ok && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, size) : NULL;
 	xrtJsonWriterFree(writer);
+	if (parallel) {
+		xrtMutexLock(G_RequestLock);
+		inFlight -= page->bytes;
+	}
 	return json;
 }
 
@@ -310,7 +325,7 @@ static char* Table_JsonRows(XS_ResponseObject resp, sqlite3_stmt* stmt, const Ta
 	bool ok = Table_Snapshot(stmt, &format, Http_JsonConfig(resp).MaxOutputBytes, &page);
 	if (prepared) sqlite3_reset(stmt);
 	else sqlite3_finalize(stmt);
-	return Table_Encode(resp, &format, &page.rows, ok, NULL, size);
+	return Table_Encode(resp, &format, &page, ok, NULL, size);
 }
 
 /* data 由调用方持有，失败时不发布空结果。 */
@@ -385,8 +400,6 @@ static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 o
 	return NULL;
 }
 
-enum { TABLE_DEFAULT_MAX_LIMIT = 100 };
-
 /* 先判断页码范围再乘，超出范围返回 -1，避免偏移溢出。 */
 static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, int64 maxLimit, int64* pageSize)
 {
@@ -444,21 +457,7 @@ static char* Table_PageJson(XS_RequestObject req, XS_ResponseObject resp, const 
 	TablePage page = {0};
 	bool ok = Table_Read(req, query, &page);
 	if (queryError) *queryError = !ok && !page.overLimit;
-	/* 所有游标均已关闭。带 extra 的页面还要读共享状态，小页也不值得二次排队。
-	 * 大批量本地时间转换并发争用明显，仅并行处理常规页。锁内记账，给 JSON 转义留余量。 */
-	static size_t inFlight;
-	bool parallel = ok && !query->format.extra && page.rows.Count <= TABLE_DEFAULT_MAX_LIMIT &&
-		page.bytes >= 4096 && page.bytes <= HTTP_BUFFERED_BODY_MAX / 8 - inFlight;
-	if (parallel) {
-		inFlight += page.bytes;
-		xrtMutexUnlock(G_RequestLock);
-	}
-	char* json = Table_Encode(resp, &query->format, &page.rows, ok, &page.count, size);
-	if (parallel) {
-		xrtMutexLock(G_RequestLock);
-		inFlight -= page.bytes;
-	}
-	return json;
+	return Table_Encode(resp, &query->format, &page, ok, &page.count, size);
 }
 
 static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const TableQuery* query)

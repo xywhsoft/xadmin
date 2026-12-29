@@ -158,8 +158,19 @@ def checks(site, port):
                 assert json.loads(raw) == {'result': False, 'message': 'encode page failed'}
             assert api('GET', PAGES + '?summary=1') == summary
             assert api('GET', f'{PAGES}?pageId={page_id}') == [detail]
-        sql("UPDATE standalone_page SET content=? WHERE id IN (?,?)", ('b' * 33000, draft_id, poisoned))
-        assert len(api('GET', f'{PAGE}?id={draft_id}')['content']) == 33000
+        # Each list must retain its own bytes and unpaginated envelope during parallel encoding.
+        large = {}
+        for key, letter in ((draft_id, 'b'), (poisoned, 'c')):
+            sql("UPDATE standalone_page SET content=? WHERE id=?", (letter * 33000 + '\0end', key))
+            large[key] = api('GET', f'{PAGE}?id={key}')
+            assert large[key]['content'] == letter * 33000 + '\0end'
+
+        def read_one(key):
+            code, _, data = request(port, 'GET', f'{PAGES}?pageId={key}', cookie=cookie)
+            assert code == 200 and json.loads(data) == dict(result=True, data=[large[key]])
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(read_one, list(large) * 16))
         status, _, raw = request(port, 'GET', PAGES, cookie=cookie)
         assert status == 500 and json.loads(raw) == {'result': False, 'message': 'encode page failed'}
         sql("UPDATE standalone_page SET content='' WHERE id=?", (poisoned,))
