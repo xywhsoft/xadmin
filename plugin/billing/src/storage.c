@@ -51,13 +51,17 @@ static bool Billing_Changed(const char* id)
 {
     sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO receipt_change(service,request_id,member_id,charged,state) SELECT service,request_id,member_id,charged,state FROM reservation WHERE request_id=?");XP_Bind(s,1,id);return Billing_WriteOne(s);
 }
-static bool Billing_Ensure(int64_t owner)
+static bool Billing_MemberExists(int64_t owner)
 {
     if(owner<=0)return false;
     sqlite3_stmt* s=XP_SQL(G_Host->main_db,"SELECT 1 FROM member WHERE id=? AND isDelete=0");
     if(s)sqlite3_bind_int64(s,1,owner);bool found=s && sqlite3_step(s)==SQLITE_ROW;sqlite3_finalize(s);
-    if(!found)return false;
-    s=XP_SQL(G_DB,"INSERT OR IGNORE INTO account(member_id) VALUES(?)");if(s)sqlite3_bind_int64(s,1,owner);return XP_Done(s);
+    return found;
+}
+static bool Billing_Ensure(int64_t owner)
+{
+    if(!Billing_MemberExists(owner))return false;
+    sqlite3_stmt* s=XP_SQL(G_DB,"INSERT OR IGNORE INTO account(member_id) VALUES(?)");if(s)sqlite3_bind_int64(s,1,owner);return XP_Done(s);
 }
 static bool Billing_Ledger(int64_t owner,const char* key,const char* kind,int64_t amount,
     const char* source,const char* request_id,const char* reason,const char* actor)
@@ -83,18 +87,30 @@ static bool Billing_Expire(int64_t owner)
         ok=Billing_WriteOne(s) && Billing_Ledger(owner,key,"expire",-amount,"credit","","Credit expired","system");
     }xrtValueRelease(rows);return ok;
 }
+/* Read cash and credit from one WAL snapshot. A missing account or expiring
+ * credit returns SQLITE_DONE so only those reads need the writer lock. */
+static int Billing_AccountRow(int64_t owner,int64_t now,XBillingAccount* out)
+{
+    sqlite3_stmt* s=XP_SQL(G_DB,
+        "SELECT a.cash,a.reserved,c.total,c.held FROM "
+        "(SELECT COALESCE(SUM(balance),0) AS total,COALESCE(SUM(reserved),0) AS held FROM credit WHERE member_id=?1 "
+        "HAVING COUNT(*) FILTER (WHERE expires_at>0 AND expires_at<=?2 AND balance>reserved)=0) c "
+        "JOIN account a ON a.member_id=?1");
+    int rc=SQLITE_ERROR;
+    if(s && sqlite3_bind_int64(s,1,owner)==SQLITE_OK && sqlite3_bind_int64(s,2,now)==SQLITE_OK)rc=sqlite3_step(s);
+    if(rc==SQLITE_ROW){out->member_id=owner;out->cash=sqlite3_column_int64(s,0);out->cash_reserved=sqlite3_column_int64(s,1);
+        out->credit=sqlite3_column_int64(s,2);out->credit_reserved=sqlite3_column_int64(s,3);}
+    sqlite3_finalize(s);return rc;
+}
 static int Billing_ReadAccount(int64_t owner,XBillingAccount* out)
 {
-    if(!out || out->size!=sizeof(*out) || !Billing_Ensure(owner))return XBILL_UNAVAILABLE;
-    if(!Billing_Begin())return XBILL_UNAVAILABLE;
-    bool ok=Billing_Expire(owner);sqlite3_stmt* s=ok?XP_SQL(G_DB,
-        "SELECT a.cash,a.reserved,c.total,c.held FROM "
-        "(SELECT COALESCE(SUM(balance),0) AS total,COALESCE(SUM(reserved),0) AS held FROM credit WHERE member_id=?1) c "
-        "JOIN account a ON a.member_id=?1"):NULL;
-    if(s)sqlite3_bind_int64(s,1,owner);ok=s && sqlite3_step(s)==SQLITE_ROW;
-    if(ok){out->member_id=owner;out->cash=sqlite3_column_int64(s,0);out->cash_reserved=sqlite3_column_int64(s,1);
-        out->credit=sqlite3_column_int64(s,2);out->credit_reserved=sqlite3_column_int64(s,3);}
-    sqlite3_finalize(s);return Billing_End(ok)?0:XBILL_UNAVAILABLE;
+    if(!out || out->size!=sizeof(*out) || !Billing_MemberExists(owner))return XBILL_UNAVAILABLE;
+    int64_t now=(int64_t)time(NULL);
+    int rc=Billing_AccountRow(owner,now,out);
+    if(rc==SQLITE_ROW)return 0;
+    if(rc!=SQLITE_DONE || !Billing_Begin())return XBILL_UNAVAILABLE;
+    bool ok=Billing_Ensure(owner) && Billing_Expire(owner) && Billing_AccountRow(owner,now,out)==SQLITE_ROW;
+    return Billing_End(ok)?0:XBILL_UNAVAILABLE;
 }
 static bool Billing_Migrate(void)
 {

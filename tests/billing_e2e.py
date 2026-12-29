@@ -94,6 +94,23 @@ def main():
                 status,_,page=request(args.port,'GET',f'/admin/view/member/user/{view}?id={owner}',cookie=admin)
                 assert status==200 and f'value="{value}"'.encode() in page, (view,status,value)
         check_views(123)
+        # A pending writer must not block a read or expose its uncommitted cash.
+        with closing(sqlite3.connect(db)) as writer:
+            writer.execute('UPDATE account SET cash=0 WHERE member_id=?',(owner,))
+            assert account()['cash_micros']==1230000
+            check_views(123)
+            writer.rollback()
+        # Expiry still needs an atomic write, including its ledger entry.
+        sql(db,"INSERT INTO credit(member_id,balance,expires_at,source,operation_id) VALUES(?,30000,1,'test','expired.read')",(owner,))
+        with ignored("INSERT ON ledger WHEN NEW.kind='expire'"):
+            call('GET','/api/v1/billing/account',headers=bearer,status=503)
+        assert account()['credit_micros']==0
+        assert sql(db,"SELECT amount FROM ledger WHERE member_id=? AND kind='expire'",(owner,))==[(-30000,)]
+        sql(target/'data/db/main.db',"INSERT INTO member(id,username,balance) VALUES(?,'fresh_member',55)",(owner+20,))
+        assert not sql(db,'SELECT cash FROM account WHERE member_id=?',(owner+20,))
+        fresh,=call('GET','/admin/member/user?search=fresh_member',cookie=admin)[0]
+        assert fresh['balance']==0 and sql(db,'SELECT cash FROM account WHERE member_id=?',(owner+20,))==[(0,)]
+        print('PASS concurrent wallet snapshot, atomic expiry and first read after cutover')
         def change(kind,amount):
             return call('POST',balance_path,{'id':owner,'type':kind,'amount':amount,'remark':'admin test'},admin)[2]['result']
         assert change(2,30) and account()['cash_micros']==930000
