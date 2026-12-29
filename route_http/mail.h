@@ -12,9 +12,9 @@ static void Mail_FillTask(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "status", (str)sqlite3_column_text(stmt, 4));
 	ValueSetInt(row, "retryCount", sqlite3_column_int64(stmt, 5));
 	ValueSetInt(row, "maxRetryCount", sqlite3_column_int64(stmt, 6));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7));
 	int64 sent = sqlite3_column_int64(stmt, 8);
-	if (sent > 0) ValueSetOwnedText(row, "sendTime", TimeText(sent, TIME_TEXT_DATETIME));
+	if (sent > 0) DB_SetTimeText(row, "sendTime", sent);
 	else ValueSetText(row, "sendTime", "-");
 	ValueSetText(row, "errorMessage", (str)sqlite3_column_text(stmt, 9));
 }

@@ -1,5 +1,6 @@
 """Exercise real HTTP writes and inject failures only into the smoke database."""
 from contextlib import closing, contextmanager
+from datetime import datetime
 import hashlib
 import json
 import sqlite3
@@ -577,6 +578,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     log_url = '/admin/logs?search=%25write/log&limit=100'
     _, page = call('GET', log_url)
     assert page['count'] == 1 and page['data'][0]['uri'] == '/__write/log'
+    assert page['data'][0]['createTime'] == datetime.fromtimestamp(0).strftime('%Y-%m-%d %H:%M:%S')
     assert page['data'][0]['body'] == text and 'bodyEncoding' not in page['data'][0]
     execute("UPDATE logs SET body=CAST(x'FF0061' AS TEXT) WHERE uri='/__write/log'")
     binary, = call('GET', log_url)[1]['data']

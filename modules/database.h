@@ -140,6 +140,17 @@ static bool DB_EnsurePluginResourceIndex(void)
 	return sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_plugin_resource_lookup ON plugin_resource(xid, generation, status);", NULL, NULL, NULL) == SQLITE_OK;
 }
 
+/* 显示数据库中的 Unix 微秒。按该时刻的本地偏移格式化，系统不支持的日期沿用空文本。 */
+static bool DB_SetTimeText(xvalue* row, const char* key, int64 us)
+{
+	xtime time;
+	xdatetime local;
+	char text[40];
+	if (!XAdmin_TimeFromUnixUs(us, &time) || !xrtTimeLocal(time, &local)) return ValueSetText(row, key, "");
+	size_t n = xrtTimeWrite(text, sizeof(text), time, local.Offset, XRT_STR_LITERAL("%Y-%m-%d %H:%M:%S"));
+	return n < sizeof(text) && ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text, n)));
+}
+
 /* 列表的计数与取数复用同一筛选条件。这里只接受程序内固定的 SQL 片段。 */
 typedef struct DBPage {
 	sqlite3_stmt* total;

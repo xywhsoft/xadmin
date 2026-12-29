@@ -145,7 +145,7 @@ static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)
 			ValueSetInt(row, "email_verified_at", sqlite3_column_int64(stmt, 11));
 			ValueSetBool(row, "security_questions_configured", sqlite3_column_int(stmt, 12) > 0);
 			ValueSetBool(row, "security_recovery_pending", sqlite3_column_int(stmt, 13) > 0);
-			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 9), TIME_TEXT_DATETIME));
+			DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 9));
 			if (!ValueArrayOwn(data, row)) goto done;
 		}
 		if (rc != SQLITE_DONE) goto done;
@@ -422,8 +422,8 @@ static void Member_FillNamedRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
 	ValueSetText(row, "name", (str)sqlite3_column_text(stmt, 1));
 	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 2));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 3), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 3));
+	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 4));
 }
 
 static void Member_FillGroup(xvalue* row, sqlite3_stmt* stmt)

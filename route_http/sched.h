@@ -134,7 +134,7 @@ static void Sched_ExportCommon(XS_RequestObject req, XS_ResponseObject resp, boo
 
 static bool Sched_SetTimeText(xvalue* row, const char* key, int64 us)
 {
-	return us > 0 ? ValueSetOwnedText(row, key, TimeText(us, TIME_TEXT_DATETIME)) : ValueSetText(row, key, "");
+	return us > 0 ? DB_SetTimeText(row, key, us) : ValueSetText(row, key, "");
 }
 
 static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
@@ -163,8 +163,8 @@ static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
 	Sched_SetTimeText(row, "lastRunText", sqlite3_column_int64(stmt, 10));
 	Sched_SetTimeText(row, "lastFinishText", sqlite3_column_int64(stmt, 11));
 	int64 onceAt = sqlite3_column_int64(stmt, 19), startAt = sqlite3_column_int64(stmt, 20);
-	if (onceAt > 0) ValueSetOwnedText(row, "onceAtText", TimeText(onceAt, TIME_TEXT_DATETIME));
-	if (startAt > 0) ValueSetOwnedText(row, "startAtText", TimeText(startAt, TIME_TEXT_DATETIME));
+	if (onceAt > 0) DB_SetTimeText(row, "onceAtText", onceAt);
+	if (startAt > 0) DB_SetTimeText(row, "startAtText", startAt);
 	ValueSetInt(row, "intervalValue", sqlite3_column_int64(stmt, 21));
 	ValueSetText(row, "intervalUnit", Sched_SQLiteTextOrEmpty(stmt, 22));
 	ValueSetText(row, "cronExpr", Sched_SQLiteTextOrEmpty(stmt, 23));
@@ -220,8 +220,8 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	sqlite3_finalize(stmt);
 	if (!ok) { xrtValueRelease(row); Table_Error(objResp); return; }
 	int64 once = ValueInt(row, "onceAt"), start = ValueInt(row, "startAt");
-	if (once > 0) ValueSetOwnedText(row, "onceAtText", TimeText(once, TIME_TEXT_DATETIME));
-	if (start > 0) ValueSetOwnedText(row, "startAtText", TimeText(start, TIME_TEXT_DATETIME));
+	if (once > 0) DB_SetTimeText(row, "onceAtText", once);
+	if (start > 0) DB_SetTimeText(row, "startAtText", start);
 	xvalue* ret = ValueObject();
 	ValueSetBool(ret, "result", true);
 	ValueSetOwn(ret, "data", row);
@@ -399,7 +399,7 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 		if (next <= 0) break;
 		xvalue* item = ValueObject();
 		ValueSetInt(item, "at", next);
-		ValueSetOwnedText(item, "text", TimeText(next, TIME_TEXT_DATETIME));
+		DB_SetTimeText(item, "text", next);
 		ValueArrayOwn(list, item);
 		if (Sched_TextEquals(task.sScheduleType, "once")) break;
 		cursor = next;
@@ -442,7 +442,7 @@ static void Sched_FillUpcoming(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "scheduleType", Sched_SQLiteTextOrEmpty(stmt, 2));
 	ValueSetText(row, "execType", Sched_SQLiteTextOrEmpty(stmt, 3));
 	ValueSetInt(row, "runningCount", sqlite3_column_int(stmt, 4));
-	ValueSetOwnedText(row, "nextRunText", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "nextRunText", sqlite3_column_int64(stmt, 5));
 	ValueSetBool(row, "enabled", true);
 }
 

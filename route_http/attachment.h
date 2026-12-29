@@ -153,7 +153,7 @@ static void Attachment_FillRow(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "priceType", sqlite3_column_int(stmt, 13));
 	ValueSetInt(row, "salesCount", sqlite3_column_int64(stmt, 14));
 	ValueSetInt(row, "downloadCount", sqlite3_column_int64(stmt, 15));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 16), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 16));
 }
 
 // 后台附件列表

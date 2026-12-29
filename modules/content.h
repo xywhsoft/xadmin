@@ -930,12 +930,8 @@ static xvalue* Content_RowToModel(sqlite3_stmt* stmt, bool overview)
 	ValueSetText(row, "generatedPluginXid", (const char*)sqlite3_column_text(stmt, 12));
 	ValueSetText(row, overview ? "pagesJson" : "specJson", (const char*)sqlite3_column_text(stmt, 13));
 	ValueSetText(row, "specHash", (const char*)sqlite3_column_text(stmt, 14));
-	{
-		xtime t = sqlite3_column_int64(stmt, 15);
-		ValueSetOwnedText(row, "createTime", TimeText(t, TIME_TEXT_DATETIME));
-		t = sqlite3_column_int64(stmt, 16);
-		ValueSetOwnedText(row, "updateTime", TimeText(t, TIME_TEXT_DATETIME));
-	}
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 15));
+	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 16));
 	return row;
 }
 
@@ -1233,12 +1229,6 @@ static bool Content_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* st
 	return text && ValueSetText(row, key, text);
 }
 
-static bool Content_SetColumnTime(xvalue* row, const char* key, sqlite3_stmt* stmt, int col)
-{
-	char* time = TimeText(sqlite3_column_int64(stmt, col), TIME_TEXT_DATETIME);
-	return time && ValueSetOwnedText(row, key, time);
-}
-
 static xvalue* Content_ListHistory(int64 modelId, bool generations)
 {
 	sqlite3_stmt* stmt = XA_SQL(generations ?
@@ -1254,11 +1244,12 @@ static xvalue* Content_ListHistory(int64 modelId, bool generations)
 			ok = row && ValueSetInt(row, "targetRevision", sqlite3_column_int(stmt, 0)) &&
 				Content_SetColumnText(row, "pluginXid", stmt, 1) && Content_SetColumnText(row, "status", stmt, 2) &&
 				Content_SetColumnText(row, "outputJson", stmt, 3) && Content_SetColumnText(row, "errorMessage", stmt, 4) &&
-				Content_SetColumnTime(row, "createTime", stmt, 5) && Content_SetColumnTime(row, "finishTime", stmt, 6);
+				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5)) &&
+				DB_SetTimeText(row, "finishTime", sqlite3_column_int64(stmt, 6));
 		} else {
 			ok = row && ValueSetInt(row, "revision", sqlite3_column_int(stmt, 0)) &&
 				Content_SetColumnText(row, "note", stmt, 1) && Content_SetColumnText(row, "generatorVersion", stmt, 2) &&
-				Content_SetColumnTime(row, "createTime", stmt, 3);
+				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 3));
 		}
 		if (ok) ok = ValueArrayOwn(rows, row);
 		else xrtValueRelease(row);

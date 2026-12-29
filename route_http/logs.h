@@ -28,7 +28,7 @@ static bool Logs_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
 		ValueSetText(row, "method", (str)sqlite3_column_text(stmt, 4)) &&
 		ValueSetText(row, "param", (str)sqlite3_column_text(stmt, 5)) &&
 		Table_LogText(row, "body", stmt, 6, remaining) &&
-		ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
+		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7));
 }
 
 static bool Logs_ListInfo(xvalue* result)

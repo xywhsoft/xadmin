@@ -53,9 +53,9 @@ static xvalue* Standalone_RowToValue(sqlite3_stmt* stmt, bool summary)
 			ValueSetInt(row, "useTemplate", sqlite3_column_int(stmt, 5)) &&
 			ValueSetOwn(row, "content", xrtValueString(xrtStrViewN(content ? content : "", sqlite3_column_bytes(stmt, 6)))) &&
 			ValueSetInt(row, "cacheSeconds", sqlite3_column_int64(stmt, 7)) &&
-			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 8), TIME_TEXT_DATETIME));
+			DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 8));
 	}
-	if (ok && ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, summary ? 4 : 9), TIME_TEXT_DATETIME)))
+	if (ok && DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, summary ? 4 : 9)))
 		return row;
 	xrtValueRelease(row);
 	return NULL;

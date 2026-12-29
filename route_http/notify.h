@@ -27,7 +27,7 @@ static bool Notify_FillAdminRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaini
 		ValueSetText(row, "type", (const char*)sqlite3_column_text(stmt, 2)) &&
 		ValueSetText(row, "sendType", (const char*)sqlite3_column_text(stmt, 3)) &&
 		ValueSetInt(row, "recipientCount", sqlite3_column_int64(stmt, 5)) &&
-		ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
+		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 4));
 }
 
 // 站内信管理接口（GET 列表 / POST 发送）

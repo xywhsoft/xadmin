@@ -93,8 +93,8 @@ static void Auth_FillUser(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "role", sqlite3_column_int64(stmt, 2));
 	ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 3));
 	ValueSetText(row, "user", (str)sqlite3_column_text(stmt, 1));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 4));
+	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 5));
 	ValueSetText(row, "roleName", (str)sqlite3_column_text(stmt, 6));
 }
 
@@ -472,8 +472,8 @@ static void Auth_FillRole(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 2));
 	ValueSetText(row, "authList", (str)sqlite3_column_text(stmt, 3));
 	ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 4));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, 6), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5));
+	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 6));
 	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 7));
 	ValueSetInt(row, "userCount", sqlite3_column_int64(stmt, 8));
 }
@@ -706,8 +706,8 @@ static void Auth_FillGroup(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "name", (str)sqlite3_column_text(stmt, 1));
 	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 2));
 	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 3));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 4), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 4));
+	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 5));
 	ValueSetInt(row, "authCount", sqlite3_column_int64(stmt, 6));
 }
 
@@ -887,8 +887,8 @@ static void Auth_FillAuth(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetText(row, "name", (str)sqlite3_column_text(stmt, 2));
 	ValueSetText(row, "desc", (str)sqlite3_column_text(stmt, 3));
 	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 4));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, 6), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5));
+	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 6));
 	ValueSetText(row, "groupName", (str)sqlite3_column_text(stmt, 7));
 }
 
@@ -1022,8 +1022,8 @@ static void Auth_FillURIs(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetInt(row, "needLog", sqlite3_column_int64(stmt, 6));
 	ValueSetInt(row, "keepActive", sqlite3_column_int64(stmt, 7));
 	ValueSetInt(row, "sort", sqlite3_column_int64(stmt, 8));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 9), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, 10), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 9));
+	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 10));
 	ValueSetText(row, "authName", (str)sqlite3_column_text(stmt, 11));
 	ValueSetText(row, "memberAuthName", (str)sqlite3_column_text(stmt, 12));
 	ValueSetInt(row, "isPersistent", sqlite3_column_int64(stmt, 13));

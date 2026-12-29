@@ -128,7 +128,7 @@ static void Attachment_FillMemberFile(xvalue* row, sqlite3_stmt* stmt)
 static void Attachment_FillUpload(xvalue* row, sqlite3_stmt* stmt)
 {
 	Attachment_FillMemberFile(row, stmt);
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7));
 	ValueSetInt(row, "accessType", sqlite3_column_int(stmt, 8));
 	ValueSetInt(row, "salesCount", sqlite3_column_int64(stmt, 9));
 	ValueSetInt(row, "downloadCount", sqlite3_column_int64(stmt, 10));
@@ -137,7 +137,7 @@ static void Attachment_FillUpload(xvalue* row, sqlite3_stmt* stmt)
 static void Attachment_FillPurchase(xvalue* row, sqlite3_stmt* stmt)
 {
 	Attachment_FillMemberFile(row, stmt);
-	ValueSetOwnedText(row, "purchaseTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
+	DB_SetTimeText(row, "purchaseTime", sqlite3_column_int64(stmt, 7));
 }
 
 static void Attachment_MemberPage(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, TableQuery* query)
