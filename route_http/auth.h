@@ -687,21 +687,22 @@ static bool Auth_SavePermission(XS_RequestObject req, XS_ResponseObject resp,
 		xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
 		return false;
 	}
-	const char* name = ValueText(form, "name");
-	const char* desc = ValueText(form, "desc");
-	size_t nameLen = name ? strlen(name) : 0, descLen = desc ? strlen(desc) : 0;
-	if (nameLen > 64 || descLen > 1024) {
+	xstrview name = {0}, desc = {0};
+	xrtValueGetString(ValueGet(form, "name"), &name);
+	xrtValueGetString(ValueGet(form, "desc"), &desc);
+	if (name.Size > 64 || desc.Size > 1024 || (name.Size && memchr(name.Data, 0, name.Size)) ||
+		(desc.Size && memchr(desc.Data, 0, desc.Size))) {
 		xrtValueRelease(form);
 		xsHttpReplyFormat(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"%s\"}",
-			nameLen > 64 ? "名称最多64个字符！" : "描述最多1024个字符！");
+			name.Size > 64 ? "名称最多64个字符！" : desc.Size > 1024 ? "描述最多1024个字符！" : "名称或描述包含无效字符！");
 		return false;
 	}
 
 	int64 now = XAdmin_UnixNowUs();
 	int i = 1;
 	bool ok = stmt && (!grouped || sqlite3_bind_int64(stmt, i++, ValueInt(form, "groupID")) == SQLITE_OK) &&
-		sqlite3_bind_text(stmt, i++, name, (int)nameLen, SQLITE_STATIC) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, i++, desc ? desc : missingDesc, (int)descLen, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, i++, name.Data, (int)name.Size, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, i++, desc.Data ? desc.Data : missingDesc, (int)desc.Size, SQLITE_STATIC) == SQLITE_OK &&
 		sqlite3_bind_int64(stmt, i++, ValueInt(form, "sort")) == SQLITE_OK &&
 		sqlite3_bind_int64(stmt, i++, now) == SQLITE_OK &&
 		sqlite3_bind_int64(stmt, i, create ? now : ValueInt(form, "id")) == SQLITE_OK;

@@ -180,6 +180,11 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
         if 'desc' not in payload:
             expected = '' if table.startswith('member') else None
             assert query(f'SELECT "desc",sort FROM "{table}" WHERE id=?', (row_id,)) == [(expected, 12)]
+            before = snapshot(table)
+            for field, text in (('name', 'short\0suffix'), ('desc', '前\0后'), ('desc', 'x' * 1024 + '\0')):
+                call('POST', path, {**payload, field: text}, success=False)
+                call('PUT', path, {**update, field: text}, success=False)
+            assert snapshot(table) == before, table
             assert request(port, 'GET', editor + '2147483647', cookie=cookie)[0] == 404
             execute(f'ALTER TABLE {table} RENAME TO offline_editor')
             try:
