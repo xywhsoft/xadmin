@@ -130,6 +130,24 @@ void Request_Content_Delete(XS_ServerObject objServer, XS_HostObject objHost, XS
 	PluginRoute_SendResult(objResp, true, "模型已删除");
 }
 
+static void Content_SendHistory(XS_ResponseObject resp, const char* sql, const int64* modelId,
+	const TableColumn* columns, int count, const char* error)
+{
+	sqlite3_stmt* stmt = XA_SQL(sql);
+	if (stmt && modelId && sqlite3_bind_int64(stmt, 1, *modelId) != SQLITE_OK) {
+		sqlite3_finalize(stmt);
+		stmt = NULL;
+	}
+	size_t size = 0;
+	bool queryError;
+	const TableFormat format = {columns, count, .dataOnly = true};
+	char* json = Table_JsonRows(resp, stmt, &format, false, &size, &queryError);
+	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
+	else if (queryError) Content_SendData(resp, false, error, NULL);
+	else Http_ReplyJsonOwn(resp, HTTP_CT_JSON, NULL);
+	xrtFree(json);
+}
+
 void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	char xid[128] = {0};
@@ -139,8 +157,9 @@ void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost,
 	char deleted[8] = {0};
 	xsReqQueryValue(objReq, "deleted", deleted, sizeof(deleted));
 	if (!strcmp(deleted, "1")) {
-		xvalue* rows = Content_DeletedModels();
-		Content_SendData(objResp, rows != NULL, rows ? NULL : "读取已删除模型失败", rows);
+		static const TableColumn fields[] = {{"xid", TABLE_TEXT}, {"revision", TABLE_INT32}};
+		Content_SendHistory(objResp, "SELECT xid,current_revision FROM content_model WHERE status='deleted' ORDER BY update_time DESC",
+			NULL, TABLE_FIELDS(fields), "读取已删除模型失败");
 		return;
 	}
 	xsReqQueryValue(objReq, "xid", xid, sizeof(xid));
@@ -149,10 +168,16 @@ void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost,
 		return;
 	}
 	int64 requested;
-	bool single = XA_ReadQueryInteger(objReq, "revision", &requested);
-	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
-	xvalue* result = single ? Content_RevisionSpec(xid, requested, false) : Content_ListHistory(modelId, false, &remaining);
-	Content_SendList(objResp, result, remaining, single ? "找不到指定修订" : "读取修订历史失败");
+	if (XA_ReadQueryInteger(objReq, "revision", &requested)) {
+		xvalue* spec = Content_RevisionSpec(xid, requested, false);
+		Content_SendList(objResp, spec, Http_JsonConfig(objResp).MaxOutputBytes, "找不到指定修订");
+		return;
+	}
+	static const TableColumn fields[] = {
+		{"revision", TABLE_INT32}, {"note", TABLE_REQUIRED_TEXT}, {"generatorVersion", TABLE_REQUIRED_TEXT}, {"createTime", TABLE_TIME}
+	};
+	Content_SendHistory(objResp, "SELECT revision,note,generator_version,create_time FROM content_model_revision "
+		"WHERE model_id=? ORDER BY revision DESC", &modelId, TABLE_FIELDS(fields), "读取修订历史失败");
 }
 
 void Request_Content_Generations(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -166,9 +191,13 @@ void Request_Content_Generations(XS_ServerObject objServer, XS_HostObject objHos
 		PluginRoute_SendResult(objResp, false, "模型不存在");
 		return;
 	}
-	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
-	xvalue* rows = Content_ListHistory(modelId, true, &remaining);
-	Content_SendList(objResp, rows, remaining, "读取生成记录失败");
+	static const TableColumn fields[] = {
+		{"targetRevision", TABLE_INT32}, {"pluginXid", TABLE_REQUIRED_TEXT}, {"status", TABLE_REQUIRED_TEXT},
+		{"outputJson", TABLE_REQUIRED_TEXT}, {"errorMessage", TABLE_REQUIRED_TEXT}, {"createTime", TABLE_TIME}, {"finishTime", TABLE_TIME}
+	};
+	Content_SendHistory(objResp, "SELECT target_revision,plugin_xid,status,output_json,error_message,create_time,finish_time "
+		"FROM content_generation WHERE model_id=? ORDER BY create_time DESC,id DESC LIMIT 20",
+		&modelId, TABLE_FIELDS(fields), "读取生成记录失败");
 }
 
 void Request_Content_Advisor(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

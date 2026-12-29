@@ -1226,39 +1226,6 @@ saved:
 	return NULL;
 }
 
-static xvalue* Content_ListHistory(int64 modelId, bool generations, size_t* remaining)
-{
-	sqlite3_stmt* stmt = XA_SQL(generations ?
-		"SELECT target_revision,plugin_xid,status,output_json,error_message,create_time,finish_time "
-		"FROM content_generation WHERE model_id=? ORDER BY create_time DESC,id DESC LIMIT 20" :
-		"SELECT revision,note,generator_version,create_time FROM content_model_revision WHERE model_id=? ORDER BY revision DESC");
-	xvalue* rows = ValueArray();
-	bool ok = rows && stmt && sqlite3_bind_int64(stmt, 1, modelId) == SQLITE_OK;
-	int rc = SQLITE_ERROR;
-	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		xvalue* row = ValueObject();
-		if (generations) {
-			ok = row && ValueSetInt(row, "targetRevision", sqlite3_column_int(stmt, 0)) &&
-				DB_SetColumnText(row, "pluginXid", stmt, 1, remaining) &&
-				DB_SetColumnText(row, "status", stmt, 2, remaining) &&
-				DB_SetColumnText(row, "outputJson", stmt, 3, remaining) &&
-				DB_SetColumnText(row, "errorMessage", stmt, 4, remaining) &&
-				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5)) &&
-				DB_SetTimeText(row, "finishTime", sqlite3_column_int64(stmt, 6));
-		} else {
-			ok = row && ValueSetInt(row, "revision", sqlite3_column_int(stmt, 0)) &&
-				DB_SetColumnText(row, "note", stmt, 1, remaining) &&
-				DB_SetColumnText(row, "generatorVersion", stmt, 2, remaining) &&
-				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 3));
-		}
-		if (ok) ok = ValueArrayOwn(rows, row);
-		else xrtValueRelease(row);
-	}
-	sqlite3_finalize(stmt);
-	if (!ok || rc != SQLITE_DONE) { xrtValueRelease(rows); return NULL; }
-	return rows;
-}
-
 /* ==================== advisor 体检（content_advisor） ==================== */
 
 static xvalue* Content_CreateAdvisorItem(const char* level, const char* message, const char* field)

@@ -80,8 +80,8 @@ void Request_View_Option_Menu_Edit(XS_ServerObject objServer, XS_HostObject objH
 static void Menu_ReplyList(XS_ResponseObject resp)
 {
 	size_t size = 0;
-	char* json = Table_JsonRows(resp, stmt_menu_all, Menu_Columns, TABLE_COLUMN_COUNT(Menu_Columns),
-		true, "菜单数据获取成功", &size);
+	static const TableFormat format = {TABLE_FIELDS(Menu_Columns), "菜单数据获取成功"};
+	char* json = Table_JsonRows(resp, stmt_menu_all, &format, true, &size, NULL);
 	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
 	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"菜单数据获取失败\"}", 0);
 	xrtFree(json);

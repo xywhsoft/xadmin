@@ -60,16 +60,14 @@ void Request_Content_Pages(XS_ServerObject s, XS_HostObject h, XS_RequestObject 
 	}
 	bool summary = XA_QueryInteger(r, "summary") == 1;
 	sqlite3_stmt* stmt = Standalone_Query(id, summary);
-	const TableFormat format = summary ? (TableFormat){TABLE_FIELDS(Standalone_Summary), .dataOnly = true}
-		: (TableFormat){TABLE_FIELDS(Standalone_Fields), .dataOnly = true};
-	TablePage page = {0};
+	bool queryError;
 	size_t size = 0;
 	(void)s; (void)h; (void)sess;
-	bool ok = Table_Snapshot(stmt, &format, Http_JsonConfig(w).MaxOutputBytes, &page);
-	if (sqlite3_finalize(stmt) != SQLITE_OK) ok = false;
-	char* json = Table_Encode(w, &format, &page, ok, NULL, &size);
+	static const TableFormat brief = {TABLE_FIELDS(Standalone_Summary), .dataOnly = true};
+	static const TableFormat full = {TABLE_FIELDS(Standalone_Fields), .dataOnly = true};
+	char* json = Table_JsonRows(w, stmt, summary ? &brief : &full, false, &size, &queryError);
 	if (json) xsHttpReplyAuto(w, 200, HTTP_CT_JSON, json, size);
-	else if (!ok && !page.overLimit) Standalone_Reply(w, "query pages failed", NULL);
+	else if (queryError) Standalone_Reply(w, "query pages failed", NULL);
 	else Standalone_EncodeError(w);
 	xrtFree(json);
 }

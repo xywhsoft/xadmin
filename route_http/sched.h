@@ -39,7 +39,8 @@ static void Sched_SendExport(XS_ResponseObject resp, sqlite3_stmt* stmt, const c
 	const TableColumn* columns, int count)
 {
 	size_t size = 0;
-	char* json = Table_JsonRows(resp, stmt, columns, count, false, NULL, &size);
+	const TableFormat format = {columns, count};
+	char* json = Table_JsonRows(resp, stmt, &format, false, &size, NULL);
 	if (!json) { Table_Error(resp); return; }
 	xsHttpReplyAuto(resp, 200, headers, json, size);
 	xrtFree(json);

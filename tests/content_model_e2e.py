@@ -218,6 +218,11 @@ def main():
             sql(f'ALTER TABLE {table} RENAME TO saved_history')
             try:
                 assert call(path, ok=False) is None
+                column = 'note' if name == 'revisions' else 'error_message'
+                sql(f'CREATE VIEW {table} AS SELECT CASE WHEN id<>(SELECT min(id) FROM saved_history) '
+                    f'THEN {column} END AS {column}, * FROM saved_history')
+                assert call(path, ok=False) is None
+                sql(f'DROP VIEW {table}')
                 # Fail while stepping the oldest row, after newer rows have been read.
                 sql(f'CREATE VIEW {table} AS SELECT * FROM saved_history WHERE '
                     'CASE WHEN id=(SELECT min(id) FROM saved_history) THEN abs(-9223372036854775808) ELSE 1 END')
@@ -355,6 +360,16 @@ def main():
     with limited_json(site, 65536), server(site, port):
         cookie = login()
         sql("DELETE FROM content_pack WHERE pack_id<>'qa.pack'")
+        recycle = 'content/revisions?deleted=1'
+        archived = 'qa.legacy\0old'
+        sql("INSERT INTO content_model(xid,name,title,status,spec_json,create_time,update_time) "
+            "VALUES(?,'test','test','deleted','{}',0,0)", (archived,))
+        assert dict(xid=archived, revision=0) in call(recycle)
+        for prefix in ('first', 'second'):
+            sql("INSERT INTO content_model(xid,name,title,status,spec_json,create_time,update_time) "
+                "VALUES(?,'test','test','deleted','{}',0,0)", (prefix + 'x' * 33000,))
+        status, _, raw = request(port, 'GET', '/admin/' + recycle, cookie=cookie)
+        assert status == 500 and json.loads(raw)['result'] is False and 'data' not in json.loads(raw)
         for path, table, field in (
             ('packs', 'content_pack', 'description'),
             ('pack?packId=qa.pack', 'content_pack', 'contracts_json'),

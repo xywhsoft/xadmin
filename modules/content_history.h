@@ -18,24 +18,6 @@ static xvalue* Content_RevisionSpec(const char* xid, int64 revision, bool delete
 	return result;
 }
 
-static xvalue* Content_DeletedModels(void)
-{
-	sqlite3_stmt* q = NULL;
-	xvalue* rows = ValueArray();
-	bool ok = rows && sqlite3_prepare_v2(G_DB,
-		"SELECT xid,current_revision FROM content_model WHERE status='deleted' ORDER BY update_time DESC", -1, &q, NULL) == SQLITE_OK;
-	int rc = SQLITE_ERROR;
-	while (ok && (rc = sqlite3_step(q)) == SQLITE_ROW) {
-		xvalue* row = ValueObject();
-		ok = row && ValueSetText(row, "xid", (const char*)sqlite3_column_text(q, 0)) &&
-			ValueSetInt(row, "revision", sqlite3_column_int(q, 1)) && ValueArrayRef(rows, row);
-		xrtValueRelease(row);
-	}
-	sqlite3_finalize(q);
-	if (!ok || rc != SQLITE_DONE) { xrtValueRelease(rows); return NULL; }
-	return rows;
-}
-
 static xvalue* Content_Undelete(const char* xid, int64 revision, str* error)
 {
 	if (!ContentDB_BeginImmediate()) return NULL;

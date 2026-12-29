@@ -1,5 +1,5 @@
 typedef enum {
-	TABLE_TEXT, TABLE_LOG, TABLE_HTML, TABLE_ACTION_URL, TABLE_LAST_TEXT = TABLE_ACTION_URL,
+	TABLE_TEXT, TABLE_REQUIRED_TEXT, TABLE_LOG, TABLE_HTML, TABLE_ACTION_URL, TABLE_LAST_TEXT = TABLE_ACTION_URL,
 	TABLE_INT, TABLE_NULLABLE_INT, TABLE_INT32, TABLE_BOOL, TABLE_BOOL_ONE, TABLE_TIME, TABLE_OPTIONAL_TIME
 } TableType;
 
@@ -46,6 +46,7 @@ typedef struct TableQuery {
 static bool Table_ReadText(sqlite3_stmt* stmt, int col, TableType type, size_t* remaining,
 	xstrview* raw, size_t* encoded)
 {
+	if (type == TABLE_REQUIRED_TEXT && sqlite3_column_type(stmt, col) == SQLITE_NULL) return false;
 	*raw = type == TABLE_ACTION_URL ? Notify_ActionUrl(stmt, col) : DB_TextOrEmpty(stmt, col);
 	size_t bytes = raw->Size;
 	if (!raw->Data) return false;
@@ -102,6 +103,7 @@ static xvalue* Table_ReadColumns(sqlite3_stmt* stmt, const TableColumn* columns,
 		const TableColumn* col = columns + i;
 		bool ok;
 		if (col->type == TABLE_LOG) ok = Table_LogText(row, col->key, stmt, i, remaining);
+		else if (col->type == TABLE_REQUIRED_TEXT) ok = DB_SetColumnText(row, col->key, stmt, i, remaining);
 		else if (col->type == TABLE_TEXT) ok = Table_SetText(row, col->key, stmt, i, remaining);
 		else if (col->type == TABLE_HTML) {
 			xstrview text;
@@ -317,15 +319,15 @@ static char* Table_Encode(XS_ResponseObject resp, const TableFormat* format, Tab
 	return json;
 }
 
-static char* Table_JsonRows(XS_ResponseObject resp, sqlite3_stmt* stmt, const TableColumn* columns, int count,
-	bool prepared, const char* message, size_t* size)
+static char* Table_JsonRows(XS_ResponseObject resp, sqlite3_stmt* stmt, const TableFormat* format,
+	bool prepared, size_t* size, bool* queryError)
 {
-	TableFormat format = {columns, count, message};
 	TablePage page = {0};
-	bool ok = Table_Snapshot(stmt, &format, Http_JsonConfig(resp).MaxOutputBytes, &page);
+	bool ok = Table_Snapshot(stmt, format, Http_JsonConfig(resp).MaxOutputBytes, &page);
 	if (prepared) sqlite3_reset(stmt);
-	else sqlite3_finalize(stmt);
-	return Table_Encode(resp, &format, &page, ok, NULL, size);
+	else if (sqlite3_finalize(stmt) != SQLITE_OK) ok = false;
+	if (queryError) *queryError = !ok && !page.overLimit;
+	return Table_Encode(resp, format, &page, ok, NULL, size);
 }
 
 /* data 由调用方持有，失败时不发布空结果。 */
