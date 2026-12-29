@@ -242,7 +242,10 @@ def main():
         def pending_peers():
             return sql(db,"SELECT count(*) FROM subscription WHERE member_id>=? AND next_grant_at<expires_at",(owner+1000,))[0][0]
         assert pending_peers()==101
-        call('GET','/admin/billing/state',cookie=admin)
+        state,_,_=call('GET','/admin/billing/state',cookie=admin)
+        # The 100-row cutoff falls inside a timestamp shared by both members.
+        expected=sql(db,'SELECT request_id FROM reservation NOT INDEXED ORDER BY created_at DESC,rowid LIMIT 100')
+        assert len(expected)==100 and [r['request_id'] for r in state['requests']]==[r[0] for r in expected]
         assert pending_peers()==1 and pending_holds()==1
         mutate('/admin/billing/subscribe',dict(sub,operation_id='subscribe.2'))
         assert account()['credit_micros']==500000, 'early renewal granted current period twice'

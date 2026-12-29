@@ -38,7 +38,12 @@ static void Billing_AdminAPI(XS_ServerObject server,XS_HostObject host,XS_Reques
         if(owner){xvalue* account=Billing_AccountValue(owner);if(!account){xrtValueRelease(data);XP_Reply(resp,404,"Member unavailable",NULL);return;}ValueSetOwn(data,"account",account);}
         ValueSetOwn(data,"plans",XP_Rows(XP_SQL(G_DB,"SELECT *,credit_amount AS credit_micros FROM plan ORDER BY id")));
         s=XP_SQL(G_DB,owner?"SELECT * FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT 100":"SELECT * FROM ledger ORDER BY id DESC LIMIT 100");if(s&&owner)sqlite3_bind_int64(s,1,owner);ValueSetOwn(data,"transactions",XP_Rows(s));
-        s=XP_SQL(G_DB,owner?"SELECT * FROM reservation WHERE member_id=? ORDER BY created_at DESC LIMIT 100":"SELECT * FROM reservation ORDER BY created_at DESC LIMIT 100");if(s&&owner)sqlite3_bind_int64(s,1,owner);ValueSetOwn(data,"requests",XP_Rows(s));
+        /* Sort only keys from reservation_member for the global view. Keep the original row order within a second. */
+        s=XP_SQL(G_DB,owner?"SELECT * FROM reservation WHERE member_id=? ORDER BY created_at DESC LIMIT 100":
+            "SELECT * FROM reservation WHERE rowid IN (SELECT rowid FROM reservation ORDER BY created_at DESC,rowid LIMIT 100) "
+            "ORDER BY created_at DESC,rowid");
+        if(s&&owner)sqlite3_bind_int64(s,1,owner);
+        ValueSetOwn(data,"requests",XP_Rows(s));
         s=XP_SQL(G_DB,owner?"SELECT * FROM subscription WHERE member_id=? ORDER BY id DESC LIMIT 100":"SELECT * FROM subscription ORDER BY id DESC LIMIT 100");if(s&&owner)sqlite3_bind_int64(s,1,owner);ValueSetOwn(data,"subscriptions",XP_Rows(s));
         XP_Reply(resp,200,"",data);return;
     }
