@@ -28,6 +28,9 @@ def make_site(site, executable, port):
     # A wizard-whitelisted asset identifies this process before any POST.
     (site / 'wwwroot/layui/layui.js').write_bytes(site.name.encode('ascii'))
     shutil.copytree(ROOT / 'plugin/perfmon', site / 'plugin/perfmon')
+    # Run the normal retention pass on sample two in this disposable copy.
+    collector = site / 'plugin/perfmon/main.c'
+    collector.write_bytes(collector.read_bytes().replace(b'iCleanupCounter >= 600', b'iCleanupCounter >= 2'))
     binary = site / executable.name
     shutil.copy2(executable, binary)
     config = {'services': [{'enabled': True, 'class': 'http', 'name': 'perfmon-test',
@@ -108,6 +111,19 @@ def exercise(site, port, process):
     until(rows)
     assert sample() > 0
 
+    history = '/admin/api/plugin/perfmon/history'
+    now = time.time_ns() // 1000
+    stamps = [now - minutes * 60_000_000 for minutes in (30, 120, 720, 2880, 29*1440, 31*1440)]
+    with closing(sqlite3.connect(private_db)) as db, db:
+        db.executemany('INSERT INTO performance(cpu,memory,memory_total,memory_used,network_tx,network_rx,'
+                       'disk_read,disk_write,timestamp) VALUES(1,2,3,4,5,6,7,8,?)', [(t,) for t in stamps])
+    for period, expected in (('', 1), ('unknown', 1), ('1h', 1), ('6h', 2), ('24h', 3), ('7d', 4), ('30d', 5)):
+        path = history + ('?period=' + period if period else '')
+        status, _, raw = request(port, 'GET', path, cookie=cookie)
+        assert status == 200 and json.loads(raw)['result']
+        times = [r['timestamp'] for r in json.loads(raw)['data'] if r['timestamp'] in stamps]
+        assert times == stamps[:expected], (period, times)
+
     # Now shorten a live 60-second wait. Block the write to exercise a stop
     # during a sample as well as a stop during the idle wait below.
     previous = sample()
@@ -127,6 +143,10 @@ def exercise(site, port, process):
             writer.rollback()
         stop.result(timeout=4)
     assert request(port, 'GET', current_path, cookie=cookie)[0] == 404
+    with closing(sqlite3.connect(private_db)) as db:
+        assert [t for t, in db.execute('SELECT timestamp FROM performance ORDER BY timestamp DESC')
+                if t in stamps] == stamps[:-1]
+    print('PASS history windows and 30-day retention use Unix microseconds')
     count = rows()
     time.sleep(1.2)
     assert rows() == count, 'collector wrote after disable'

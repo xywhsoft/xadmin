@@ -7,6 +7,7 @@
 #include "value_util.h"
 #include "util.h"
 #define xrtFileGetAll(p, n) ((char*)xrtFileReadAll(p, n))
+#define PM_HOUR_US (3600LL * 1000000)
 
 static str Managed_CopyStrN(const char* s, size_t n)
 {
@@ -34,7 +35,7 @@ typedef struct {
 	float network_rx;
 	float disk_read;
 	float disk_write;
-	xtime timestamp;
+	int64 timestamp;
 } PMData;
 
 static XAdminPluginHandle G_PMHandle = NULL;
@@ -46,7 +47,7 @@ static const char* G_PMPrivateDbPath = NULL;
 static PMConfigState G_PMConfig = { 3, 30 };
 
 static PMData G_PMLastData = {0};
-static xtime G_PMLastTime = 0;
+static double G_PMLastTime = 0;
 static int64 G_PMLastNetTx = 0;
 static int64 G_PMLastNetRx = 0;
 static int64 G_PMLastDiskRead = 0;
@@ -169,15 +170,6 @@ bool PM_EnsureSchema()
 	if ( sError ) sqlite3_free(sError);
 	PM_CloseDb(pDb);
 	return true;
-}
-
-str PM_ReadQuery(XS_RequestObject objReq, const char* sName)
-{
-	char sBuf[256];
-	memset(sBuf, 0, sizeof(sBuf));
-	xsReqQueryValue(objReq, sName, sBuf, sizeof(sBuf));
-	if ( sBuf[0] == '\0' ) return NULL;
-	return xrtStrDup(sBuf);
 }
 
 #ifdef _WIN32
@@ -592,10 +584,12 @@ static int PM_GetDiskList(str** ppMounts, int64** ppTotals, int64** ppUseds, int
 
 static void PM_CollectData(PMData* pData)
 {
-	xtime now = XAdmin_UnixNowUs();
-	float timeDiff = (float)(now - G_PMLastTime) / 1000.0f;
+	/* Rates use monotonic seconds. Stored samples and history cutoffs use Unix microseconds. */
+	double now = xrtTimer();
+	float timeDiff = (float)(now - G_PMLastTime);
 	int64 netTx, netRx, diskRead, diskWrite;
 
+	pData->timestamp = XAdmin_UnixNowUs();
 	pData->cpu = PM_GetCPUUsage();
 
 	PM_GetMemoryInfo(&pData->memory_total, &pData->memory_used);
@@ -637,7 +631,6 @@ static void PM_CollectData(PMData* pData)
 	G_PMLastDiskRead = diskRead;
 	G_PMLastDiskWrite = diskWrite;
 
-	pData->timestamp = now;
 	G_PMLastTime = now;
 }
 
@@ -684,7 +677,7 @@ static int32 PM_CollectThread(ptr param)
 
 		iCleanupCounter++;
 		if ( iCleanupCounter >= 600 ) {
-			xtime iCutoff = XAdmin_UnixNowUs() - ((int64)iRetentionDays * 24 * 60 * 60 * 1000);
+			int64 iCutoff = XAdmin_UnixNowUs() - iRetentionDays * 24 * PM_HOUR_US;
 			str sSQL = xrtFormat("DELETE FROM performance WHERE timestamp < %lld;", iCutoff);
 			if ( PM_OpenDb(&pDb) ) {
 				sqlite3_exec(pDb, sSQL, NULL, NULL, NULL);
@@ -1094,10 +1087,8 @@ void PM_Req_ApiDisk(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 
 void PM_Req_ApiHistory(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	str sPeriod;
-	xtime now = XAdmin_UnixNowUs();
-	xtime startTime = now;
-	int iLimit = 60;
+	char period[256] = {0};
+	int hours = 1, iLimit = 60;
 	sqlite3* pDb;
 	sqlite3_stmt* stmt;
 	str sSQL;
@@ -1106,23 +1097,16 @@ void PM_Req_ApiHistory(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 	(void)objServer; (void)objHost; (void)objSession;
 
-	sPeriod = PM_ReadQuery(objReq, "period");
-	if ( sPeriod ) {
-		if ( strcmp((char*)sPeriod, "1h") == 0 ) { startTime = now - (1LL * 60 * 60 * 1000); iLimit = 60; }
-		else if ( strcmp((char*)sPeriod, "6h") == 0 ) { startTime = now - (6LL * 60 * 60 * 1000); iLimit = 72; }
-		else if ( strcmp((char*)sPeriod, "24h") == 0 ) { startTime = now - (24LL * 60 * 60 * 1000); iLimit = 96; }
-		else if ( strcmp((char*)sPeriod, "7d") == 0 ) { startTime = now - (7LL * 24 * 60 * 60 * 1000); iLimit = 168; }
-		else if ( strcmp((char*)sPeriod, "30d") == 0 ) { startTime = now - (30LL * 24 * 60 * 60 * 1000); iLimit = 720; }
-		else { startTime = now - (1LL * 60 * 60 * 1000); }
-		xrtFree(sPeriod);
-	} else {
-		startTime = now - (1LL * 60 * 60 * 1000);
-	}
+	xsReqQueryValue(objReq, "period", period, sizeof(period));
+	if ( !strcmp(period, "6h") ) { hours = 6; iLimit = 72; }
+	else if ( !strcmp(period, "24h") ) { hours = 24; iLimit = 96; }
+	else if ( !strcmp(period, "7d") ) { hours = 7 * 24; iLimit = 168; }
+	else if ( !strcmp(period, "30d") ) { hours = 30 * 24; iLimit = 720; }
 
 	sSQL = xrtFormat(
 		"SELECT cpu, memory, network_tx, network_rx, disk_read, disk_write, timestamp "
 		"FROM performance WHERE timestamp >= %lld ORDER BY timestamp DESC LIMIT %d;",
-		startTime, iLimit);
+		XAdmin_UnixNowUs() - hours * PM_HOUR_US, iLimit);
 
 	tblRet = PM_CreateResult(true, NULL);
 	arrData = ValueArray();
