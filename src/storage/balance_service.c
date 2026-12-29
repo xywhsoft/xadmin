@@ -71,6 +71,8 @@ static int Member_ServiceAdjust(int64 owner,int64 cents,const char* reason,const
  * then record the stored balance in the same transaction. */
 static bool Member_ChangeBalance(int64 memberId, int type, int64 amount, str remark, str actor)
 {
+    /* Older admin forms send a positive magnitude even for a debit. */
+    if (type == 2 && amount > 0) amount = -amount;
     int managed = Member_ServiceAdjust(memberId, amount, remark, actor);
     if (managed) return managed > 0;
     sqlite3_stmt* update = stmt_member_balance;

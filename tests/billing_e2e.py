@@ -84,6 +84,16 @@ def main():
         admin_headers={'X-CSRF-Token':state['csrf_token'],'Origin':origin}
         db=target/'data/db/plugin/billing/plugin.db'
         assert account()['cash_micros']==1230000
+        balance_path='/admin/member/user/balance'
+        def change(kind,amount):
+            return call('POST',balance_path,{'id':owner,'type':kind,'amount':amount,'remark':'admin test'},admin)[2]['result']
+        assert change(2,30) and account()['cash_micros']==930000
+        assert change(2,-10) and account()['cash_micros']==830000
+        before=snapshot()
+        assert not change(2,84) and snapshot()==before
+        assert change(1,40) and account()['cash_micros']==1230000
+        assert sql(db,'SELECT amount FROM ledger WHERE member_id=? ORDER BY id DESC LIMIT 3',(owner,))==[(400000,),(-100000,),(-300000,)]
+        print('PASS managed admin debits, overdraft and signed cash ledger')
         adjust={'member_id':owner,'amount_micros':1000000,'operation_id':'topup.1','reason':'Test topup'}
         mutate('/admin/billing/adjust',adjust,status=200);mutate('/admin/billing/adjust',adjust)
         mutate('/admin/billing/adjust',dict(adjust,amount_micros=1000001),status=409)

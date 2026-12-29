@@ -68,20 +68,18 @@
 			
 			form.on('submit(submit)', function(data){
 				var field = data.field;
-				var fAmount = parseFloat(field.amount);
-				
-				if ( !fAmount || fAmount <= 0 ) {
-					layer.msg('请输入有效金额', {icon: 2});
+				var type = Number(field.type);
+				var cents = Math.round(Number(field.amount) * 100);
+				if ( (type !== 1 && type !== 2) || !/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(field.amount) ||
+					!Number.isSafeInteger(cents) || cents <= 0 ) {
+					layer.msg('请输入精确到分的正金额', {icon: 2});
 					return false;
 				}
-				
-				// 转换为分
-				var iAmountCent = Math.round(fAmount * 100);
-				
+
 				var submitData = {
 					id: iUserId,
-					type: parseInt(field.type),
-					amount: iAmountCent,
+					type: type,
+					amount: type === 2 ? -cents : cents,
 					remark: field.remark || ''
 				};
 				

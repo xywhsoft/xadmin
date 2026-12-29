@@ -524,7 +524,14 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     assert snapshot('member') == before_member and snapshot('memberBalanceLog') == before_logs
     call('POST', balance_path, dict(payload, amount=-maximum))
     assert api('GET', history + '1', auth=balance_cookie)['data'][0]['balance'] == 0
-    print('PASS legacy balance range, signed endpoints and ledger consistency')
+    for kind, amount, expected in [(1, 100, 100), (2, 30, 70), (2, -10, 60)]:
+        call('POST', balance_path, dict(payload, type=kind, amount=amount))
+        assert query('SELECT balance FROM member WHERE id=?', (member_id,)) == [(expected,)]
+    call('POST', balance_path, dict(payload, type=2, amount=61), success=False)
+    rows = api('GET', history + '1', auth=balance_cookie)['data']
+    assert [(r['type'], r['amount'], r['balance']) for r in rows[:3]] == [(2, -10, 60), (2, -30, 70), (1, 100, 100)]
+    assert query('SELECT balance FROM member WHERE id=?', (member_id,)) == [(60,)]
+    print('PASS legacy balance range, signed and unsigned debits, overdraft and ledger consistency')
 
     # F1: a failed disable must not revoke sessions; a successful one must.
     username = 'write_disable'
