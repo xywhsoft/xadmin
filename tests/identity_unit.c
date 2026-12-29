@@ -3,6 +3,8 @@
 #include <sqlite3.h>
 #include <stdio.h>
 #include <string.h>
+#include "../include/xadmin/time.h"
+#include "../modules/util.h"
 #include "../src/identity/identifier.c"
 #include "../src/storage/identity_migration.c"
 static int failures, assertions;
