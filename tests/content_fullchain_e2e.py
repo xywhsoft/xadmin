@@ -1,20 +1,18 @@
 # -*- coding: utf-8 -*-
 """内容系统阶段 2 全链路 e2e：建模型→生成→启用（30k 行 TCC 编译）→后台 CRUD→
 公开 API→能力包挂载（category）→契约→再生成换代。"""
-import sys, time, subprocess, json, sqlite3
-sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
-from pathlib import Path
-import importlib.util
-spec = importlib.util.spec_from_file_location('smoke', Path(__file__).parent / 'smoke.py')
-smoke = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(smoke)
+import json
+import sqlite3
+import sys
+import time
+from contextlib import closing
 
-ROOT = smoke.ROOT
-PORT = 18247
+import smoke
+from mainline_recovery_e2e import server, spare_port
+from probe_sched import login
+
+PORT = spare_port()
 target = smoke.fixture(PORT)
-proc = subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
-                        stdout=open(target / 'server.log', 'ab'), stderr=subprocess.STDOUT,
-                        creationflags=subprocess.CREATE_NO_WINDOW)
 ok = fail = 0
 def check(name, cond, detail=''):
     global ok, fail
@@ -32,17 +30,8 @@ SPEC = {
     'capabilities': [{'key': 'content.category', 'enabled': True, 'config': {}}],
 }
 
-try:
-    for _ in range(80):
-        if proc.poll() is not None:
-            raise RuntimeError((target / 'server.log').read_text(encoding='utf-8', errors='replace')[-2000:])
-        try:
-            if smoke.request(PORT, 'GET', '/admin/login')[0] in (200, 404): break
-        except OSError: pass
-        time.sleep(0.3)
-    st, hd, _ = smoke.request(PORT, 'POST', '/admin/login',
-                              {'username': smoke.USER, 'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
-    cookie = hd['Set-Cookie'].split(';')[0]
+with server(target, PORT) as log_path:
+    cookie = login(PORT)
 
     # 1. 建模型 + 生成
     st, _, body = smoke.request(PORT, 'POST', '/admin/content/save', SPEC, cookie=cookie)
@@ -68,7 +57,7 @@ try:
     enable_secs = time.time() - t0
     check('enable generated plugin', json.loads(body).get('result') is True, body[:300])
     print('  (enable took %.1fs)' % enable_secs)
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         row = db.execute("SELECT state, error_message FROM plugin_generation WHERE xid='news.post' ORDER BY id DESC LIMIT 1").fetchone()
     check('generation state active', row and row[0] == 'active', str(row))
     if row and row[0] != 'active':
@@ -113,16 +102,11 @@ try:
     st, _, body = smoke.request(PORT, 'POST', '/admin/content/generate', {'xid': 'news.post'}, cookie=cookie)
     r = json.loads(body)
     check('regenerate over existing', r.get('result') is True and r.get('data', {}).get('revision') == 2, body[:200])
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         gens = db.execute("SELECT status FROM content_generation WHERE plugin_xid='news.post' ORDER BY id").fetchall()
     check('content_generation rows', all(g[0] == 'success' for g in gens) and len(gens) == 2, str(gens))
-finally:
-    proc.terminate()
-    try: proc.wait(5)
-    except Exception: proc.kill()
-    time.sleep(0.5)
 
-log = (target / 'server.log').read_text(encoding='utf-8', errors='replace')
+log = log_path.read_text(encoding='utf-8', errors='replace')
 warn = [l for l in log.splitlines() if 'warning' in l.lower() or ('error' in l.lower() and '[tcc]' not in l and 'news.post' not in l)]
 print('=' * 60)
 print('unexpected warnings/errors:', warn[:5] if warn else 'NONE')

@@ -1,19 +1,16 @@
 # -*- coding: utf-8 -*-
 """内容模型系统阶段 1 e2e：7 表 + 能力包装载 + 模型 CRUD/修订/体检 + 菜单 + 17 路由。"""
-import sys, time, subprocess, json, sqlite3
-sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
-from pathlib import Path
-import importlib.util
-spec = importlib.util.spec_from_file_location('smoke', Path(__file__).parent / 'smoke.py')
-smoke = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(smoke)
+import json
+import sqlite3
+import sys
+from contextlib import closing
 
-ROOT = smoke.ROOT
-PORT = 18246
+import smoke
+from mainline_recovery_e2e import server, spare_port
+from probe_sched import login
+
+PORT = spare_port()
 target = smoke.fixture(PORT, legacy_static_pack=True)
-proc = subprocess.Popen([str(ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=ROOT,
-                        stdout=open(target / 'server.log', 'ab'), stderr=subprocess.STDOUT,
-                        creationflags=subprocess.CREATE_NO_WINDOW)
 ok = fail = 0
 def check(name, cond, detail=''):
     global ok, fail
@@ -32,20 +29,11 @@ SPEC = {
     ],
 }
 
-try:
-    for _ in range(80):
-        if proc.poll() is not None:
-            raise RuntimeError((target / 'server.log').read_text(encoding='utf-8', errors='replace')[-1500:])
-        try:
-            if smoke.request(PORT, 'GET', '/admin/login')[0] in (200, 404): break
-        except OSError: pass
-        time.sleep(0.3)
-    st, hd, _ = smoke.request(PORT, 'POST', '/admin/login',
-                              {'username': smoke.USER, 'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
-    cookie = hd['Set-Cookie'].split(';')[0]
+with server(target, PORT) as log_path:
+    cookie = login(PORT)
 
     # ---- 启动装载：21 包入库 + 菜单 ----
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         q = lambda sql: db.execute(sql).fetchone()[0]
         packs = q("SELECT COUNT(*) FROM content_pack")
         tables = q("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'content_%'")
@@ -76,7 +64,7 @@ try:
     st, _, body = smoke.request(PORT, 'POST', '/admin/content/pack/options',
                                 {'packId': 'content.comment', 'options': {'moderation': 'pre'}}, cookie=cookie)
     check('pack options saved', json.loads(body).get('result') is True, body[:150])
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         opt = db.execute("SELECT options_json FROM content_pack_option WHERE pack_id='content.comment'").fetchone()
     check('pack options row', opt and 'moderation' in opt[0], str(opt))
 
@@ -101,7 +89,7 @@ try:
     st, _, body = smoke.request(PORT, 'GET', '/admin/content/revisions?xid=demo.article', cookie=cookie)
     r = json.loads(body)
     check('revisions listed (2)', len(r.get('data', [])) == 2, body[:200])
-    with sqlite3.connect(target / 'data/db/main.db') as db:
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
         mp = db.execute("SELECT pack_id, enabled FROM content_model_pack").fetchall()
     check('model-pack row synced', mp == [('content.category', 1)], str(mp))
 
@@ -178,13 +166,8 @@ try:
     check('model deleted', json.loads(body).get('result') is True, body[:150])
     st, _, body = smoke.request(PORT, 'GET', '/admin/content/type?xid=demo.article', cookie=cookie)
     check('model gone after delete', json.loads(body).get('result') is False, body[:150])
-finally:
-    proc.terminate()
-    try: proc.wait(5)
-    except Exception: proc.kill()
-    time.sleep(0.5)
 
-log = (target / 'server.log').read_text(encoding='utf-8', errors='replace')
+log = log_path.read_text(encoding='utf-8', errors='replace')
 warn = [l for l in log.splitlines() if 'warning' in l.lower() or 'error' in l.lower()]
 print('=' * 60)
 print('warnings/errors:', warn if warn else 'NONE')
