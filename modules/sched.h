@@ -1522,6 +1522,9 @@ static bool Sched_EnsureStorage(void)
 		"CREATE INDEX IF NOT EXISTS idx_sched_task_due ON sched_task(enabled, isDelete, nextRunAt);"
 		"CREATE INDEX IF NOT EXISTS idx_sched_task_pending ON sched_task(pendingRun, enabled, isDelete, nextRunAt) WHERE pendingRun=1;"
 		"CREATE INDEX IF NOT EXISTS idx_sched_run_log_task ON sched_run_log(taskId, id);"
+		/* 正常任务从 running 变为 success，全程无需维护此索引。 */
+		"CREATE INDEX IF NOT EXISTS idx_sched_run_log_exception ON sched_run_log(status) "
+		"WHERE status<>'success' AND status<>'running';"
 		"CREATE INDEX IF NOT EXISTS idx_sched_run_log_time ON sched_run_log(startTime, status);", NULL, NULL, NULL) != SQLITE_OK) return false;
 	if (sqlite3_table_column_metadata(G_DB, NULL, "sched_task", "configRevision", NULL, NULL, NULL, NULL, NULL) != SQLITE_OK &&
 		sqlite3_exec(G_DB, "ALTER TABLE sched_task ADD COLUMN configRevision INTEGER NOT NULL DEFAULT 0", NULL, NULL, NULL) != SQLITE_OK) return false;

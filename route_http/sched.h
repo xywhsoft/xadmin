@@ -587,8 +587,13 @@ static bool Sched_LogQuery(XS_RequestObject req, SchedLogFilter* f, bool clear, 
 	if (*f->from && *f->to && q->id <= 0 && !*f->keyword && !*f->logId)
 		q->lookupTable = q->source;
 	if (q->id <= 0 && !*f->status && !*f->from && !*f->to && !*f->keyword && !*f->logId) return true;
+	/* 仅全局状态筛选匹配部分索引，避免挤掉任务或时间范围索引。 */
+	const char* status = *f->status ? " AND status=?" : "";
+	if (*f->status && q->id <= 0 && !*f->from && !*f->to && !*f->logId &&
+		strcmp(f->status, "success") && strcmp(f->status, "running"))
+		status = " AND status=? AND status<>'success' AND status<>'running'";
 	int size = snprintf(f->source, sizeof(f->source), "sched_run_log WHERE 1%s%s%s%s%s%s",
-		q->id > 0 ? " AND taskId=?" : "", *f->status ? " AND status=?" : "",
+		q->id > 0 ? " AND taskId=?" : "", status,
 		*f->from ? " AND startTime>=?" : "", *f->to ? " AND startTime<?" : "",
 		*f->keyword ? " AND (instr(lower(taskName),lower(:kw)) OR instr(lower(message),lower(:kw))"
 			" OR instr(lower(stdoutText),lower(:kw)) OR instr(lower(stderrText),lower(:kw)))" : "", *f->logId ? " AND id=?" : "");

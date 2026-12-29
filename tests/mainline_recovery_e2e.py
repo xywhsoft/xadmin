@@ -496,6 +496,13 @@ def main():
         dashboard = admin('GET', '/admin/sched/dashboard')['data']
         assert dashboard['lastDayStatus'] == {'success': 1, 'timeout': 1, 'custom': 2, '': 2}
         assert dashboard['health']['runCount24h'] == sum(dashboard['lastDayStatus'].values()) == 6
+        sql("INSERT INTO sched_run_log(status) VALUES('running')")
+        for state, count in [('running', 1), ('success', 1), ('timeout', 1), ('custom', 2)]:
+            rows = admin('GET', logs + '?status=' + state)['data']
+            assert [row['status'] for row in rows] == [state] * count
+        admin('POST', logs + '/clear', {'status': 'custom'})
+        assert sql('SELECT status FROM sched_run_log ORDER BY id') == [
+            (s,) for s in ('success', 'timeout', 'failed', None, '', 'failed', 'running')]
 
         def exported(body=None, query=''):
             method, path = ('GET', 'export') if body is None else ('POST', 'export_selected')
