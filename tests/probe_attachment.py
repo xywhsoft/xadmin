@@ -54,7 +54,8 @@ def main():
         bck = h['Set-Cookie'].split(';')[0]
 
         # ---- 后台上传（multipart，含中文与二进制内容） ----
-        content = bytes(range(256)) * 4 + '中文内容测试'.encode()
+        # Exceed the direct write window and finish on a partial file block.
+        content = bytes(range(251)) * 8400 + '中文内容测试'.encode()
         ctype, body = multipart({'modelName': 'probe'}, 'file', '测试 文件.zip', content)
         s, b = post(PORT, '/admin/attachment/upload', ck, ctype, body)
         ret = json.loads(b)

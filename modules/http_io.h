@@ -13,11 +13,19 @@
 typedef struct HttpDelivery {
 	XS_HttpReq raw;
 	xfile file;
-	size_t fileSize, length;
+	size_t fileSize, length, capacity;
 	unsigned char wire[];
 } HttpDelivery;
 
 #define HTTP_BUFFERED_BODY_MAX (32u * 1024u * 1024u)
+
+/* Keep TLS sends at one plaintext record and respect the fixed TCP write limit. */
+static size_t Http_SendBatch(XS_HttpReq* raw)
+{
+	if (raw->tls) return 16384;
+	size_t limit = xrtNetStreamWriteLimit(raw->tcp);
+	return limit < 256u * 1024u ? limit : 256u * 1024u;
+}
 
 /* Reserve space for headers and TLS records before committing a direct write. */
 static size_t Http_DirectCapacity(XS_HttpReq* raw)
@@ -100,11 +108,15 @@ static bool ReplyRawHeaders(
 		if (!file && sendSize > HTTP_BUFFERED_BODY_MAX)
 			return ReplyText(pReq, 500, "response too large to buffer");
 		size_t length = iHeadSize + (file ? 0 : sendSize);
-		HttpDelivery* job = xrtMalloc(sizeof(*job) + length);
+		/* File delivery reuses the header buffer after the header drains. */
+		size_t capacity = file ? Http_SendBatch(pReq) : 0;
+		if (capacity < length) capacity = length;
+		HttpDelivery* job = xrtMalloc(sizeof(*job) + capacity);
 		if (!job) return ReplyText(pReq, 503, "response buffer unavailable");
 		job->file = file;
 		job->fileSize = file ? sendSize : 0;
 		job->length = length;
+		job->capacity = capacity;
 		memcpy(job->wire, arrHead, iHeadSize);
 		if (!file) memcpy(job->wire + iHeadSize, pBody, sendSize);
 		*pending = job;

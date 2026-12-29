@@ -175,11 +175,8 @@ static void PluginStream_Abort(XS_RequestObject req)
 static bool PluginStream_Send(XS_RequestObject req, const void* bytes, size_t size)
 {
     if (!size) return true;
-    /* Drain once per TCP batch while respecting the fixed per-stream limit.
-     * TLS keeps one plaintext record per send. */
-    size_t batch = req->raw->tls ? 16384 : xrtNetStreamWriteLimit(req->raw->tcp);
+    size_t batch = Http_SendBatch(req->raw);
     if (!batch) return false;
-    if (batch > 256u * 1024u) batch = 256u * 1024u;
     size_t offset = 0;
     while (offset < size) {
         size_t n = size-offset < batch ? size-offset : batch;
@@ -213,10 +210,9 @@ static int32 Http_Deliver(void* data)
     req.raw = &job->raw;
     req.stream_deadline = XAdmin_DeadlineAfterMs(30000);
     bool ok = PluginStream_Send(&req, job->wire, job->length);
-    unsigned char block[16384];
     while (ok && job->fileSize) {
-        size_t n = job->fileSize < sizeof(block) ? job->fileSize : sizeof(block), read = 0;
-        ok = xrtReadFull(job->file, block, n, &read) && read == n && PluginStream_Send(&req, block, n);
+        size_t n = job->fileSize < job->capacity ? job->fileSize : job->capacity, read = 0;
+        ok = xrtReadFull(job->file, job->wire, n, &read) && read == n && PluginStream_Send(&req, job->wire, n);
         job->fileSize -= n;
     }
     if (!ok) PluginStream_Abort(&req);
