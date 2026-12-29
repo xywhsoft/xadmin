@@ -1,26 +1,5 @@
 /* 站内通知路由：前台 /api/v1/notify 六接口 + 后台管理与视图页。 */
 
-static xvalue* NotifyParseIDArray(xvalue* form)
-{
-	xvalue* ids = ValueArray();
-	xvalue* input = ValueGet(form, "ids");
-	if (!ids) return NULL;
-	if (xrtValueType(input) == XVALUE_ARRAY) {
-		size_t count = xrtValueCount(input);
-		for (size_t i = 0; i < count; i++) {
-			int64 id = ValueArrayInt(input, i);
-			if (id > 0 && !ValueArrayOwn(ids, xrtValueInt(id))) goto failed;
-		}
-	} else if (ValueGet(form, "id")) {
-		int64 id = ValueInt(form, "id");
-		if (id > 0 && !ValueArrayOwn(ids, xrtValueInt(id))) goto failed;
-	} else if (!Notify_ParseIDText(ValueText(form, "ids"), ids)) goto failed;
-	return ids;
-failed:
-	xrtValueRelease(ids);
-	return NULL;
-}
-
 // 站内信管理列表页
 void Request_View_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
@@ -182,7 +161,8 @@ void API_Notify_Detail(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 static void Notify_Apply(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, NotifyAction action)
 {
-	xvalue* ids = NULL;
+	char* ids = NULL;
+	size_t size = 0;
 	if (xsReqMethodID(req) != XHTTP_METHOD_POST) {
 		xsHttpReplyAuto(resp, 405, HTTP_CT_JSON, "{\"code\":405,\"msg\":\"Method Not Allowed\"}", 0);
 		return;
@@ -194,17 +174,17 @@ static void Notify_Apply(XS_RequestObject req, XS_ResponseObject resp, xvalue* s
 			xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"code\":400,\"msg\":\"无效的请求数据\"}", 0);
 			return;
 		}
-		ids = NotifyParseIDArray(form);
+		ids = Notify_IDJson(form, NULL, &size);
 		xrtValueRelease(form);
-		if (ids && !xrtValueCount(ids)) {
-			xrtValueRelease(ids);
+		if (ids && !strcmp(ids, "[]")) {
+			xrtFree(ids);
 			xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, action == NOTIFY_DELETE
 				? "{\"code\":400,\"msg\":\"没有可删除的消息\"}" : "{\"code\":400,\"msg\":\"没有可标记的消息\"}", 0);
 			return;
 		}
 	}
-	bool ok = Notify_Update(ValueInt(session, "id"), ids, action);
-	xrtValueRelease(ids);
+	bool ok = Notify_Update(ValueInt(session, "id"), ids, size, action);
+	xrtFree(ids);
 	if (ok) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"code\":0,\"msg\":\"success\"}", 0);
 	else XA_Reply(resp, 500, "消息更新失败", NULL, NULL);
 }

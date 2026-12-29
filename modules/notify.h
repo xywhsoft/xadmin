@@ -29,20 +29,35 @@ static const char* Notify_SafeActionUrl(const char* url)
 	return "";
 }
 
-/* ID 文本兼容逗号、空格等分隔符；超出 int64 的整段数字无效。 */
-static bool Notify_ParseIDText(const char* text, xvalue* ids)
+/* 直接生成 json_each 使用的正整数数组，避免为每个 ID 再建一个 xvalue。
+ * 回执依次采用 ids 数组、单个 id、分隔文本。收件人使用相同的文本规则。 */
+static char* Notify_IDJson(const xvalue* form, const char* text, size_t* size)
 {
-	if (!ids) return false;
-	const char* p = Notify_StrOrEmpty(text);
-	while (*p) {
-		if (*p < '0' || *p > '9') { ++p; continue; }
-		const char* begin = p;
-		do { ++p; } while (*p >= '0' && *p <= '9');
-		int64 id;
-		if (xrtIntParse(xrtStrViewN(begin, p - begin), 10, 0, &id) && id > 0 &&
-			!ValueArrayOwn(ids, xrtValueInt(id))) return false;
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	xjsonwriter* writer = xrtJsonWriterCreate(&config);
+	bool ok = writer && xrtJsonWriterArray(writer);
+	xvalue* ids = form ? ValueGet(form, "ids") : NULL;
+	bool array = ids && xrtValueType(ids) == XVALUE_ARRAY;
+	if (array || (form && ValueGet(form, "id"))) {
+		size_t count = array ? xrtValueCount(ids) : 1;
+		for (size_t i = 0; ok && i < count; ++i) {
+			int64 id = array ? ValueArrayInt(ids, i) : ValueInt(form, "id");
+			if (id > 0) ok = xrtJsonWriterInt(writer, id);
+		}
+	} else {
+		const char* p = Notify_StrOrEmpty(form ? ValueTextOf(ids) : text);
+		while (ok && *p) {
+			if (*p < '0' || *p > '9') { ++p; continue; }
+			const char* begin = p;
+			do { ++p; } while (*p >= '0' && *p <= '9');
+			int64 id;
+			if (xrtIntParse(xrtStrViewN(begin, p - begin), 10, 0, &id) && id > 0) ok = xrtJsonWriterInt(writer, id);
+		}
 	}
-	return true;
+	char* json = ok && xrtJsonWriterEnd(writer) && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, size) : NULL;
+	xrtJsonWriterFree(writer);
+	return json;
 }
 
 #define NOTIFY_TARGETS(key) " JOIN (SELECT value AS target,MIN(key) AS seq FROM json_each(?1) GROUP BY value) t ON m." key "=t.target"
@@ -70,9 +85,7 @@ static sqlite3_stmt* Notify_OpenRecipients(const char* sendType, const char* mem
 	size_t size = 0;
 	if (!all) {
 		if (!groups && (!sendType || (strcmp(sendType, "single") && strcmp(sendType, "users")))) return NULL;
-		xvalue* ids = ValueArray();
-		if (Notify_ParseIDText(groups ? groupIds : memberIds, ids)) json = xrtJsonStringify(ids, false, &size);
-		xrtValueRelease(ids);
+		json = Notify_IDJson(NULL, groups ? groupIds : memberIds, &size);
 		if (!json) return NULL;
 	}
 	const char* join = all ? "" : groups ? NOTIFY_TARGETS("groupId") : NOTIFY_TARGETS("id");
@@ -202,19 +215,15 @@ static xvalue* Notify_MemberDetail(int64 memberId, int64 recipientId)
 	return row;
 }
 
-static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
+static bool Notify_Update(int64 memberId, const char* json, size_t size, NotifyAction action)
 {
+	if (!json && action != NOTIFY_READ_ALL) return false;
 	const char* sql = action == NOTIFY_READ_ALL
 		? "UPDATE notify_recipient SET isRead=1,readTime=?3" NOTIFY_UNREAD
 		: action == NOTIFY_DELETE
 		? "UPDATE notify_recipient NOT INDEXED SET isDelete=1,deleteTime=?3" NOTIFY_SELECTED
 		: "UPDATE notify_recipient NOT INDEXED SET isRead=1,readTime=?3" NOTIFY_MARKABLE;
 	sqlite3_stmt* stmt = NULL;
-	size_t size = 0;
-	char* json = NULL;
-	if (action != NOTIFY_READ_ALL) {
-		if (!ids || !xrtValueCount(ids) || !(json = xrtJsonStringify(ids, false, &size))) return false;
-	}
 	bool ok = false;
 	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK &&
 		sqlite3_bind_int64(stmt, 1, memberId) == SQLITE_OK &&
@@ -230,7 +239,6 @@ static bool Notify_Update(int64 memberId, xvalue* ids, NotifyAction action)
 		ok = DB_EndWrite(ok);
 	}
 	sqlite3_finalize(stmt);
-	xrtFree(json);
 	return ok;
 }
 #undef NOTIFY_UNREAD

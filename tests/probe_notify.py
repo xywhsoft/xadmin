@@ -406,7 +406,7 @@ def main(tls=False):
         send('users', '9102 9103 9223372036854775808', ok=False)
         for kind, ids, expected in [('all', '', sorted([mid, 9101, 9104])),
                                     ('groups', f'2,2 {group}', [9101, 9104, mid]),
-                                    ('users', f'9101,{mid},9101 9103', [9101, mid])]:
+                                    ('users', f'0009101,{mid},9101 9103 9223372036854775808', [9101, mid])]:
             sent = send(kind, ids)
             recipients = sql('SELECT memberId FROM notify_recipient WHERE messageId=? ORDER BY id', (sent['id'],))
             assert sent['recipientCount'] == len(expected) and [r[0] for r in recipients] == expected
@@ -500,7 +500,10 @@ def main(tls=False):
 
         other = sql('SELECT id FROM notify_recipient WHERE memberId=9101 LIMIT 1')[0][0]
         ids = chosen + [chosen[0], rid, other, 999999, -1, 0]
-        update('read', {'ids': []}, (200, 400))
+        for invalid in ({'ids': []}, {'ids': [], 'id': chosen[0]}, {'ids': [-1, 0, None, '42']},
+                        {'ids': '0 9223372036854775808'}, {'id': 0, 'ids': str(chosen[0])}):
+            update('read', invalid, (200, 400))
+        assert receipts() == before
         update('read', {'ids': ids})
         assert [row[0] for row, old in zip(receipts(), before) if row != old] == chosen
         assert all(row[1:3] == (1, 0) for row in receipts() if row[0] in chosen)
