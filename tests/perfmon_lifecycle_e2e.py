@@ -123,6 +123,22 @@ def exercise(site, port, process):
         assert status == 200 and json.loads(raw)['result']
         times = [r['timestamp'] for r in json.loads(raw)['data'] if r['timestamp'] in stamps]
         assert times == stamps[:expected], (period, times)
+    # An unavailable table and a failure after readable rows must both reject the whole history.
+    with closing(sqlite3.connect(private_db)) as db:
+        db.execute('ALTER TABLE performance RENAME TO samples')
+        try:
+            for error in ('prepare', 'step'):
+                if error == 'step':
+                    db.execute(f'CREATE VIEW performance AS SELECT CASE WHEN timestamp={stamps[1]} '
+                               'THEN abs(-9223372036854775808) ELSE cpu END AS cpu, memory, network_tx, '
+                               'network_rx, disk_read, disk_write, timestamp FROM samples')
+                status, _, raw = request(port, 'GET', history + '?period=30d', cookie=cookie)
+                result = json.loads(raw)
+                assert status == 200 and result['result'] is False and 'data' not in result, (error, result)
+        finally:
+            db.execute('DROP VIEW IF EXISTS performance')
+            db.execute('ALTER TABLE samples RENAME TO performance')
+    assert json.loads(request(port, 'GET', history, cookie=cookie)[2])['data']
 
     # Now shorten a live 60-second wait. Block the write to exercise a stop
     # during a sample as well as a stop during the idle wait below.

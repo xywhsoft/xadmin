@@ -96,17 +96,17 @@ void PM_SendJson(XS_ResponseObject objResp, xvalue* tblData)
 	if ( sJson ) {
 		xsHttpReplyAuto(objResp, 200, "Content-Type: application/json\r\n", sJson, iSize);
 		xrtFree(sJson);
-	}
+	} else xsHttpReplyAuto(objResp, 500, "Content-Type: application/json\r\n", "{\"result\":false}", 0);
 	xrtValueRelease(tblData);
 }
 
 xvalue* PM_CreateResult(bool bResult, const char* sMessage)
 {
 	xvalue* tblRet = ValueObject();
-	if ( tblRet == NULL ) return NULL;
-	ValueSetBool(tblRet, "result", bResult);
-	if ( sMessage ) {
-		ValueSetText(tblRet, "message", (str)sMessage);
+	if ( !tblRet || !ValueSetBool(tblRet, "result", bResult) ||
+		(sMessage && !ValueSetText(tblRet, "message", sMessage)) ) {
+		xrtValueRelease(tblRet);
+		return NULL;
 	}
 	return tblRet;
 }
@@ -136,13 +136,13 @@ bool PM_SendAssetHtml(XS_ResponseObject objResp, const char* sFileName)
 	return true;
 }
 
-bool PM_OpenDb(sqlite3** ppDb)
+static bool PM_OpenDb(sqlite3** ppDb, int flags)
 {
 	sqlite3* pDb = NULL;
 	int iRet;
 	if ( ppDb ) *ppDb = NULL;
 	if ( (ppDb == NULL) || (G_PMPrivateDbPath == NULL) || (G_PMPrivateDbPath[0] == '\0') ) return false;
-	iRet = sqlite3_open_v2(G_PMPrivateDbPath, &pDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
+	iRet = sqlite3_open_v2(G_PMPrivateDbPath, &pDb, flags | SQLITE_OPEN_FULLMUTEX, NULL);
 	if ( iRet != SQLITE_OK ) {
 		if ( pDb ) sqlite3_close(pDb);
 		return false;
@@ -161,7 +161,7 @@ bool PM_EnsureSchema()
 {
 	sqlite3* pDb = NULL;
 	char* sError = NULL;
-	if ( !PM_OpenDb(&pDb) ) return false;
+	if ( !PM_OpenDb(&pDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) ) return false;
 	if ( sqlite3_exec(pDb, G_PMSchemaSql, NULL, NULL, &sError) != SQLITE_OK ) {
 		if ( sError ) sqlite3_free(sError);
 		PM_CloseDb(pDb);
@@ -655,7 +655,7 @@ static int32 PM_CollectThread(ptr param)
 		G_PMLastData = data;
 		xrtMutexUnlock(G_PMLock);
 
-		if ( PM_OpenDb(&pDb) ) {
+		if ( PM_OpenDb(&pDb, SQLITE_OPEN_READWRITE) ) {
 			if ( sqlite3_prepare_v2(pDb,
 				"INSERT INTO performance (cpu, memory, memory_total, memory_used, network_tx, network_rx, disk_read, disk_write, timestamp) "
 				"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
@@ -679,7 +679,7 @@ static int32 PM_CollectThread(ptr param)
 		if ( iCleanupCounter >= 600 ) {
 			int64 iCutoff = XAdmin_UnixNowUs() - iRetentionDays * 24 * PM_HOUR_US;
 			str sSQL = xrtFormat("DELETE FROM performance WHERE timestamp < %lld;", iCutoff);
-			if ( PM_OpenDb(&pDb) ) {
+			if ( PM_OpenDb(&pDb, SQLITE_OPEN_READWRITE) ) {
 				sqlite3_exec(pDb, sSQL, NULL, NULL, NULL);
 				PM_CloseDb(pDb);
 			}
@@ -1089,11 +1089,9 @@ void PM_Req_ApiHistory(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 {
 	char period[256] = {0};
 	int hours = 1, iLimit = 60;
-	sqlite3* pDb;
-	sqlite3_stmt* stmt;
-	str sSQL;
-	xvalue* tblRet; xvalue* arrData;
-	int rc;
+	sqlite3* pDb = NULL;
+	sqlite3_stmt* stmt = NULL;
+	int rc = SQLITE_ERROR;
 
 	(void)objServer; (void)objHost; (void)objSession;
 
@@ -1103,36 +1101,36 @@ void PM_Req_ApiHistory(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	else if ( !strcmp(period, "7d") ) { hours = 7 * 24; iLimit = 168; }
 	else if ( !strcmp(period, "30d") ) { hours = 30 * 24; iLimit = 720; }
 
-	sSQL = xrtFormat(
+	xvalue* arrData = ValueArray();
+	if ( arrData && PM_OpenDb(&pDb, SQLITE_OPEN_READONLY) && sqlite3_prepare_v2(pDb,
 		"SELECT cpu, memory, network_tx, network_rx, disk_read, disk_write, timestamp "
-		"FROM performance WHERE timestamp >= %lld ORDER BY timestamp DESC LIMIT %d;",
-		XAdmin_UnixNowUs() - hours * PM_HOUR_US, iLimit);
-
-	tblRet = PM_CreateResult(true, NULL);
-	arrData = ValueArray();
-
-	if ( PM_OpenDb(&pDb) ) {
-		rc = sqlite3_prepare_v2(pDb, sSQL, -1, &stmt, NULL);
-		if ( rc == SQLITE_OK ) {
-			while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-				xvalue* tblRow = ValueObject();
-				ValueSetFloat(tblRow, "cpu", (float)sqlite3_column_double(stmt, 0));
-				ValueSetFloat(tblRow, "memory", (float)sqlite3_column_double(stmt, 1));
-				ValueSetFloat(tblRow, "network_tx", (float)sqlite3_column_double(stmt, 2));
-				ValueSetFloat(tblRow, "network_rx", (float)sqlite3_column_double(stmt, 3));
-				ValueSetFloat(tblRow, "disk_read", (float)sqlite3_column_double(stmt, 4));
-				ValueSetFloat(tblRow, "disk_write", (float)sqlite3_column_double(stmt, 5));
-				ValueSetInt(tblRow, "timestamp", sqlite3_column_int64(stmt, 6));
-				ValueArrayOwn(arrData, tblRow);
+		"FROM performance WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs() - hours * PM_HOUR_US) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 2, iLimit) == SQLITE_OK ) {
+		while ( (rc = sqlite3_step(stmt)) == SQLITE_ROW ) {
+			xvalue* row = ValueObject();
+			if ( !row || !ValueSetFloat(row, "cpu", (float)sqlite3_column_double(stmt, 0)) ||
+				!ValueSetFloat(row, "memory", (float)sqlite3_column_double(stmt, 1)) ||
+				!ValueSetFloat(row, "network_tx", (float)sqlite3_column_double(stmt, 2)) ||
+				!ValueSetFloat(row, "network_rx", (float)sqlite3_column_double(stmt, 3)) ||
+				!ValueSetFloat(row, "disk_read", (float)sqlite3_column_double(stmt, 4)) ||
+				!ValueSetFloat(row, "disk_write", (float)sqlite3_column_double(stmt, 5)) ||
+				!ValueSetInt(row, "timestamp", sqlite3_column_int64(stmt, 6)) ) {
+				xrtValueRelease(row);
+				break;
 			}
-			sqlite3_finalize(stmt);
+			if ( !ValueArrayOwn(arrData, row) ) break;
 		}
-		PM_CloseDb(pDb);
 	}
-
-	xrtFree(sSQL);
-	ValueSetOwn(tblRet, "data", arrData);
-	PM_SendJson(objResp, tblRet);
+	if ( sqlite3_finalize(stmt) != SQLITE_OK ) rc = SQLITE_ERROR;
+	PM_CloseDb(pDb);
+	xvalue* result = rc == SQLITE_DONE ? PM_CreateResult(true, NULL) : NULL;
+	if ( result && ValueSetRef(result, "data", arrData) ) PM_SendJson(objResp, result);
+	else {
+		xrtValueRelease(result);
+		PM_SendError(objResp, "Performance history unavailable");
+	}
+	xrtValueRelease(arrData);
 }
 
 void PM_Req_ApiServerInfo(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
