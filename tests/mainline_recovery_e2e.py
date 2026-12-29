@@ -481,6 +481,12 @@ def main():
             assert dashboard['stats']['todayFailed'] == 0
         assert [row['status'] for row in dashboard['recentRuns']] == ['failed', 'timeout', 'success']
         assert all('stdout' not in row and not row['finishTimeText'] for row in dashboard['recentRuns'])
+        # Count past custom statuses, merge both representations of an unset name, exclude future runs.
+        sql("INSERT INTO sched_run_log(startTime,status) VALUES(?1,'custom'),(?1,'custom'),(?1,NULL),(?1,''),(?2,'failed')",
+            (now * 1000000, (now + 3600) * 1000000))
+        dashboard = admin('GET', '/admin/sched/dashboard')['data']
+        assert dashboard['lastDayStatus'] == {'success': 1, 'timeout': 1, 'custom': 2, '': 2}
+        assert dashboard['health']['runCount24h'] == sum(dashboard['lastDayStatus'].values()) == 6
 
         def exported(body=None, query=''):
             method, path = ('GET', 'export') if body is None else ('POST', 'export_selected')

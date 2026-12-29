@@ -438,34 +438,53 @@ static void Sched_FillUpcoming(xvalue* row, sqlite3_stmt* stmt)
 	ValueSetBool(row, "enabled", true);
 }
 
-/* Aggregate local today and the rolling day in one bounded scan, including
- * the extra local hour on days when daylight saving ends. */
+/* 沿时间索引扫描一次，每种状态只保留两个计数，避免为全部运行记录排序。
+ * 夏令时结束时本地当天可能超过 24 小时，取两个窗口中较早的起点。 */
 static bool Sched_DashboardRuns(xvalue* data, xvalue* stats)
 {
+	typedef struct { int64 recent, today; } RunCounts;
 	xtime now = xrtNow(), midnight;
 	xdatetime date;
 	if (!xrtTimeLocal(now, &date)) return false;
 	date.Hour = date.Minute = date.Second = date.Millisecond = 0;
 	if (!xrtTimeFromLocal(&date, XTIME_FOLD_EARLIER, &midnight)) return false;
+	int64 since = XAdmin_UnixUsFromTime(now - XRT_TIME_DAY), start = XAdmin_UnixUsFromTime(midnight);
 	sqlite3_stmt* stmt = NULL;
+	xmap* counts = xrtMapCreate(sizeof(RunCounts));
 	xvalue* last = ValueObject(), *today = ValueObject(), *health = ValueObject();
 	int64 runs = 0, recent = 0;
-	bool ok = last && today && health && sqlite3_prepare_v2(G_DB,
-		"SELECT status,sum(startTime>?1),sum(startTime>=?2) FROM sched_run_log "
-		"WHERE startTime BETWEEN min(?1,?2) AND ?3 GROUP BY status", -1, &stmt, NULL) == SQLITE_OK &&
-		sqlite3_bind_int64(stmt, 1, XAdmin_UnixUsFromTime(now - XRT_TIME_DAY)) == SQLITE_OK &&
-		sqlite3_bind_int64(stmt, 2, XAdmin_UnixUsFromTime(midnight)) == SQLITE_OK &&
-		sqlite3_bind_int64(stmt, 3, XAdmin_UnixUsFromTime(now)) == SQLITE_OK;
+	bool ok = counts && last && today && health && sqlite3_prepare_v2(G_DB,
+		"SELECT status,startTime FROM sched_run_log WHERE startTime BETWEEN ? AND ?", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, since < start ? since : start) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, XAdmin_UnixUsFromTime(now)) == SQLITE_OK;
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		const char* status = Sched_SQLiteTextOrEmpty(stmt, 0);
-		int64 n = sqlite3_column_int64(stmt, 1), m = sqlite3_column_int64(stmt, 2);
-		recent += n;
-		runs += m;
-		ok = (!n || ValueSetInt(last, status, n)) && ValueSetInt(today, status, m);
+		const char* status = (const char*)sqlite3_column_text(stmt, 0);
+		if (!status && sqlite3_column_type(stmt, 0) != SQLITE_NULL) break;
+		if (!status) status = "";
+		/* 键包含终止符，迭代时可直接作为 JSON 字段名。 */
+		RunCounts* count = xrtMapGetOrAdd(counts, KeyViewN(status, strlen(status) + 1), NULL);
+		if (!count) break;
+		int64 at = sqlite3_column_int64(stmt, 1);
+		count->recent += at > since;
+		count->today += at >= start;
 	}
 	sqlite3_finalize(stmt);
-	ok = ok && rc == SQLITE_DONE &&
+	xmapiter it = {0};
+	ok = ok && rc == SQLITE_DONE && xrtMapIterBegin(counts, &it);
+	if (ok) {
+		xbytesview key;
+		RunCounts* count;
+		while (ok && (count = xrtMapIterNext(&it, &key))) {
+			const char* status = (const char*)key.Data;
+			recent += count->recent;
+			runs += count->today;
+			ok = (!count->recent || ValueSetInt(last, status, count->recent)) && ValueSetInt(today, status, count->today);
+		}
+		xrtMapIterEnd(&it);
+	}
+	if (counts) xrtMapDestroy(counts);
+	ok = ok &&
 		ValueSetInt(stats, "todayRuns", runs) && ValueSetInt(stats, "todaySuccess", ValueInt(today, "success")) &&
 		ValueSetInt(stats, "todayFailed", ValueInt(today, "failed")) && ValueSetInt(stats, "todayTimeout", ValueInt(today, "timeout")) &&
 		ValueSetInt(health, "runCount24h", recent) && ValueSetInt(health, "success24h", ValueInt(last, "success")) &&
