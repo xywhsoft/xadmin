@@ -287,6 +287,9 @@ def main():
         assert account()['credit_reserved_micros']==0
         assert sql(db,"SELECT state FROM reservation WHERE request_id='request.broken'")==[('released',)]
         manage('reload','billing')
+        # The first read created a zero wallet for fresh_member. No cash moved on reload.
+        assert sql(db,'SELECT cash FROM account WHERE member_id=?',(owner+20,))==[(0,)]
+        assert not sql(db,"SELECT amount FROM ledger WHERE member_id=? AND kind='migration'",(owner+20,))
         assert sql(db,"""SELECT a.member_id,a.cash,l.amount FROM account a JOIN ledger l ON l.member_id=a.member_id
             WHERE a.member_id IN (?,?) AND l.kind='migration' ORDER BY a.member_id""",(owner+1,owner+2))==[
                 (owner+1,70000,70000),(owner+2,130000,130000)]

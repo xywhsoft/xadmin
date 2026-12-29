@@ -125,18 +125,21 @@ static bool Billing_Migrate(void)
     sqlite3_finalize(authority);if(!owns)return false;
     if(!Billing_Begin())return false;
     sqlite3_stmt* source=XP_SQL(G_Host->main_db,"SELECT id,balance FROM member WHERE isDelete=0");
-    sqlite3_stmt* check=XP_SQL(G_DB,"SELECT 1 FROM ledger WHERE entry_key=?");
+    /* A first read after cutover may already have created the wallet without
+     * importing legacy cash. Never log a migration for an existing wallet. */
+    sqlite3_stmt* check=XP_SQL(G_DB,"SELECT 1 FROM account WHERE member_id=?1 "
+        "UNION ALL SELECT 1 FROM ledger WHERE entry_key='import.member.'||?1");
     bool ok=source && check;int rc=SQLITE_DONE;
     while(ok && (rc=sqlite3_step(source))==SQLITE_ROW){
         int64_t owner=sqlite3_column_int64(source,0),cents=sqlite3_column_int64(source,1);
         if(cents<0 || cents>XBILL_MAX_AMOUNT/10000){ok=false;break;}
-        char key[80];snprintf(key,sizeof(key),"import.member.%lld",(long long)owner);
-        if(sqlite3_bind_text(check,1,key,-1,SQLITE_TRANSIENT)!=SQLITE_OK){ok=false;break;}
+        if(sqlite3_bind_int64(check,1,owner)!=SQLITE_OK){ok=false;break;}
         int found=sqlite3_step(check);
         if(sqlite3_reset(check)!=SQLITE_OK){ok=false;break;}
         if(found==SQLITE_ROW)continue;if(found!=SQLITE_DONE){ok=false;break;}
-        sqlite3_stmt* s=XP_SQL(G_DB,"INSERT OR IGNORE INTO account(member_id,cash)VALUES(?,?)");
-        if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int64(s,2,cents*10000);}ok=XP_Done(s) &&
+        char key[80];snprintf(key,sizeof(key),"import.member.%lld",(long long)owner);
+        sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO account(member_id,cash)VALUES(?,?)");
+        if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int64(s,2,cents*10000);}ok=Billing_WriteOne(s) &&
             Billing_Ledger(owner,key,"migration",cents*10000,"cash","","Imported legacy cent balance","system");
     }
     sqlite3_finalize(check);sqlite3_finalize(source);return Billing_End(ok && rc==SQLITE_DONE);
