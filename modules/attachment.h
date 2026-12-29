@@ -305,7 +305,9 @@ void Attachment_Init(void)
 		"CREATE INDEX IF NOT EXISTS idx_attachment_usage ON attachment(uploaderId,uploaderType,size) WHERE isDelete=0;"
 		/* 已购列表依赖同一会员下的 rowid 顺序。单件查询单独按两列定位，兼容历史重复订单。 */
 		"CREATE INDEX IF NOT EXISTS idx_attachment_order_member ON attachmentOrder(memberId);"
-		"CREATE INDEX IF NOT EXISTS idx_attachment_order_item ON attachmentOrder(attachmentXid,memberId);",
+		"CREATE INDEX IF NOT EXISTS idx_attachment_order_item ON attachmentOrder(attachmentXid,memberId);"
+		/* 常量键让有效附件按 rowid 排列，统计和搜索计数不必按上传者顺序随机回表。 */
+		"CREATE INDEX IF NOT EXISTS idx_attachment_active ON attachment(1) WHERE isDelete=0;",
 		NULL, NULL, NULL) != SQLITE_OK) printf("[attachment] could not prepare list indexes\n");
 
 	sqlite3_prepare_v3(G_DB,

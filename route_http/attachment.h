@@ -168,7 +168,7 @@ void Request_Attachment_List(XS_ServerObject objServer, XS_HostObject objHost, X
 		if (!filter[n]) { Table_Error(objResp); goto done; }
 	}
 	if (!strcmp(filter[3], "%%")) filter[3][0] = 0;
-	snprintf(source, sizeof(source), "attachment WHERE isDelete = 0%s%s%s%s",
+	snprintf(source, sizeof(source), "attachment WHERE likely(isDelete = 0)%s%s%s%s",
 		*filter[0] ? " AND modelName = ?" : "", *filter[1] ? " AND ext = ?" : "",
 		*filter[2] ? " AND accessType = ?" : "", *filter[3] ? " AND filename LIKE ?" : "");
 	TableQuery query = {ATTACHMENT_COLUMNS, source, "createTime DESC, rowid", Attachment_FillRow,

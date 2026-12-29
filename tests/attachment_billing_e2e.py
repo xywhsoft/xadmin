@@ -138,6 +138,7 @@ def main():
         assert sql(main_db, "SELECT COUNT(*) FROM attachmentOrder WHERE attachmentXid='old' AND memberId=98") == [(2,)]
         assert [r[2] for r in sql(main_db, 'PRAGMA index_info(idx_attachment_order_item)')] == ['attachmentXid', 'memberId']
         assert [r[2] for r in sql(main_db, 'PRAGMA index_info(idx_attachment_usage)')] == ['uploaderId', 'uploaderType', 'size']
+        assert sql(main_db, "SELECT partial FROM pragma_index_list('attachment') WHERE name='idx_attachment_active'") == [(1,)]
         admin = login()
         stats = '/admin/attachment/stats'
         assert call('GET', stats, cookie=admin)[0]['data'] == {
