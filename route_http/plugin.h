@@ -1,71 +1,84 @@
 /* 插件管理路由（v1 契约照搬；import/export 为 P3 批次占位）。 */
-static void PluginRoute_SendResult(XS_ResponseObject objResp, bool bResult, const char* sMessage)
+static void PluginRoute_Reply(XS_ResponseObject resp, xvalue* result, bool ok)
 {
-	xvalue* tblRet = ValueObject();
-	bool ok = tblRet && ValueSetBool(tblRet, "result", bResult) && ValueSetText(tblRet, "message", sMessage);
-	if (!ok) { xrtValueRelease(tblRet); tblRet = NULL; }
-	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
+	if (!ok) { xrtValueRelease(result); result = NULL; }
+	Http_ReplyJsonOwn(resp, HTTP_CT_JSON, result);
+}
+
+static void PluginRoute_SendResult(XS_ResponseObject resp, bool success, const char* message)
+{
+	xvalue* result = ValueObject();
+	PluginRoute_Reply(resp, result, result && ValueSetBool(result, "result", success) && ValueSetText(result, "message", message));
 }
 
 static xvalue* PluginRoute_Manifest(PluginInstance* inst)
 {
+	/* 清单在请求锁内只读。直接引用字符串，缺失或非文本字段沿用空串。 */
+	static const char* const fields[][2] = {
+		{"title", "title"}, {"description", "desc"}, {"author", "author"}, {"version", "version"}, {"kind", "kind"}
+	};
 	xvalue* row = ValueObject();
-	ValueSetText(row, "name", inst->xid);
-	ValueSetText(row, "title", ValueText(inst->manifest, "title"));
-	ValueSetText(row, "desc", ValueText(inst->manifest, "description"));
-	ValueSetText(row, "author", ValueText(inst->manifest, "author"));
-	ValueSetText(row, "version", ValueText(inst->manifest, "version"));
-	ValueSetText(row, "kind", ValueText(inst->manifest, "kind"));
-	return row;
+	bool ok = row && ValueSetText(row, "name", inst->xid);
+	for (size_t i = 0; ok && i < sizeof(fields) / sizeof(*fields); ++i) {
+		const char* key = fields[i][1];
+		xvalue* value = ValueGet(inst->manifest, fields[i][0]);
+		ok = xrtValueType(value) == XVALUE_STRING ? ValueSetRef(row, key, value) : ValueSetText(row, key, "");
+	}
+	if (ok) return row;
+	xrtValueRelease(row);
+	return NULL;
 }
 
-static xvalue* PluginRoute_ListRow(PluginInstance* inst, sqlite3_stmt* stmt)
+static xvalue* PluginRoute_ListRow(PluginInstance* inst, sqlite3_stmt* stmt, size_t* remaining)
 {
 	xvalue* row = PluginRoute_Manifest(inst);
-	const char* status = stmt ? (const char*)sqlite3_column_text(stmt, 3) : NULL;
-	ValueSetText(row, "status", status ? status : "discovered");
-	ValueSetBool(row, "enabled", stmt && sqlite3_column_int(stmt, 1));
-	ValueSetBool(row, "loaded", inst->started); /* 运行态以本进程为准。 */
-	ValueSetBool(row, "installed", stmt && sqlite3_column_int(stmt, 2));
-	ValueSetInt(row, "generation", stmt ? sqlite3_column_int64(stmt, 4) : 0);
-	ValueSetText(row, "dataPath", inst->dataPath);
-	ValueSetText(row, "path", inst->rootPath);
-	return row;
+	bool hasStatus = stmt && sqlite3_column_type(stmt, 3) != SQLITE_NULL;
+	if (row && (hasStatus ? Table_SetText(row, "status", stmt, 3, remaining) : ValueSetText(row, "status", "discovered")) &&
+		ValueSetBool(row, "enabled", stmt && sqlite3_column_int(stmt, 1)) &&
+		ValueSetBool(row, "loaded", inst->started) && ValueSetBool(row, "installed", stmt && sqlite3_column_int(stmt, 2)) &&
+		ValueSetInt(row, "generation", stmt ? sqlite3_column_int64(stmt, 4) : 0) &&
+		ValueSetText(row, "dataPath", inst->dataPath) && ValueSetText(row, "path", inst->rootPath)) return row;
+	xrtValueRelease(row);
+	return NULL;
 }
 
 void Request_Plugin_List(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* rows[PLUGIN_MAX] = {0};
-	xvalue* arrList = ValueArray();
-	xvalue* tblRet;
-	sqlite3_stmt* stmt = NULL;
+	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
 	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
 
 	/* 一次读取同一快照，保留宿主扫描顺序；忽略未扫描的旧记录。 */
-	int rc = sqlite3_prepare_v2(G_DB, "SELECT xid, enabled, installed, status, active_generation FROM plugin_runtime", -1, &stmt, NULL);
-	if (rc == SQLITE_OK) {
-		size_t found = 0;
-		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-			PluginInstance* inst = Plugin_Find((const char*)sqlite3_column_text(stmt, 0));
-			if (!inst) continue;
-			size_t i = inst - G_Plugins;
-			if (rows[i]) continue;
-			rows[i] = PluginRoute_ListRow(inst, stmt);
-			if (++found == G_PluginCount) { rc = SQLITE_DONE; break; }
-		}
+	sqlite3_stmt* stmt = XA_SQL("SELECT xid, enabled, installed, status, active_generation FROM plugin_runtime");
+	int rc = SQLITE_ERROR;
+	size_t found = 0;
+	bool ok = true;
+	while (stmt && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		char xid[PLUGIN_NAME_MAX];
+		if (!XA_CopyColumn(stmt, 0, xid, sizeof(xid))) continue;
+		PluginInstance* inst = Plugin_Find(xid);
+		if (!inst) continue;
+		size_t i = inst - G_Plugins;
+		if (rows[i]) continue;
+		rows[i] = PluginRoute_ListRow(inst, stmt, &remaining);
+		if (!rows[i]) { ok = false; break; }
+		if (++found == G_PluginCount) { rc = SQLITE_DONE; break; }
 	}
 	sqlite3_finalize(stmt);
+	xvalue* list = ValueArray();
+	ok = ok && list;
 	for (size_t i = 0; i < G_PluginCount; ++i) {
-		if (rc == SQLITE_DONE) ValueArrayOwn(arrList, rows[i] ? rows[i] : PluginRoute_ListRow(&G_Plugins[i], NULL));
-		else xrtValueRelease(rows[i]);
+		if (ok && rc == SQLITE_DONE) {
+			xvalue* row = rows[i] ? rows[i] : PluginRoute_ListRow(&G_Plugins[i], NULL, &remaining);
+			ok = row && ValueArrayOwn(list, row);
+		} else xrtValueRelease(rows[i]);
 	}
-
-	tblRet = ValueObject();
-	ValueSetInt(tblRet, "code", rc == SQLITE_DONE ? 0 : 1);
-	ValueSetText(tblRet, "msg", rc == SQLITE_DONE ? "" : "读取插件状态失败");
-	ValueSetInt(tblRet, "count", ValueCount(arrList));
-	ValueSetOwn(tblRet, "data", arrList);
-	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
+	xvalue* result = ValueObject();
+	ok = ok && result && ValueSetInt(result, "code", rc == SQLITE_DONE ? 0 : 1) &&
+		ValueSetText(result, "msg", rc == SQLITE_DONE ? "" : "读取插件状态失败") &&
+		ValueSetInt(result, "count", ValueCount(list)) && ValueSetRef(result, "data", list);
+	xrtValueRelease(list);
+	PluginRoute_Reply(objResp, result, ok);
 }
 
 static PluginInstance* PluginRoute_Query(XS_RequestObject req)
@@ -78,26 +91,20 @@ static PluginInstance* PluginRoute_Query(XS_RequestObject req)
 void Request_Plugin_Get(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	PluginInstance* inst = PluginRoute_Query(objReq);
-	xvalue* tblData;
-	xvalue* tblRet;
 	(void)objServer; (void)objHost; (void)objSession;
 
 	if (!inst) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Plugin not found\"}", 0);
 		return;
 	}
-	tblData = PluginRoute_Manifest(inst);
-	ValueSetText(tblData, "rootPath", inst->rootPath);
-	ValueSetText(tblData, "dataPath", inst->dataPath);
-	ValueSetText(tblData, "dbPath", inst->dbPath);
-	if (inst->config) {
-		xrtValueRetain(inst->config);
-		ValueSetOwn(tblData, "config", inst->config);
-	}
-	tblRet = ValueObject();
-	ValueSetBool(tblRet, "result", true);
-	ValueSetOwn(tblRet, "data", tblData);
-	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
+	xvalue* data = PluginRoute_Manifest(inst);
+	xvalue* result = ValueObject();
+	bool ok = data && result && ValueSetText(data, "rootPath", inst->rootPath) &&
+		ValueSetText(data, "dataPath", inst->dataPath) && ValueSetText(data, "dbPath", inst->dbPath) &&
+		(!inst->config || ValueSetRef(data, "config", inst->config)) &&
+		ValueSetBool(result, "result", true) && ValueSetRef(result, "data", data);
+	xrtValueRelease(data);
+	PluginRoute_Reply(objResp, result, ok);
 }
 
 static PluginInstance* PluginRoute_Target(XS_RequestObject req, XS_ResponseObject resp)
@@ -184,13 +191,10 @@ void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, X
 		/* v1 契约补齐：返回当前生效配置 */
 		inst = PluginRoute_Query(objReq);
 		if (!inst) { PluginRoute_SendResult(objResp, false, "插件不存在"); return; }
-		{
-			xvalue* tblRet = ValueObject();
-			xvalue* tblData = inst->config ? xrtValueClone(inst->config) : Plugin_LoadConfig(inst);
-			ValueSetBool(tblRet, "result", true);
-			ValueSetOwn(tblRet, "config", tblData);
-			Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
-		}
+		xvalue* result = ValueObject();
+		bool ok = result && ValueSetBool(result, "result", true) &&
+			(inst->config ? ValueSetRef(result, "config", inst->config) : ValueSetOwn(result, "config", Plugin_LoadConfig(inst)));
+		PluginRoute_Reply(objResp, result, ok);
 		return;
 	}
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {

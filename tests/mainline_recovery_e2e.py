@@ -321,6 +321,14 @@ def route_recovery():
                 assert latest['nickname'] == latest['phone'] == latest['email'] == ''
                 assert old['nickname'] == old['phone'] == old['email'] == text
                 assert not old['balance_available'] and old['balance'] is None and old['balance_micros'] is None
+            with db:
+                db.execute("UPDATE plugin_runtime SET status=? WHERE xid='hello-sdk'", ('x' * 65536,))
+            status, _, raw = request(port, 'GET', '/admin/plugin/list', cookie=cookie)
+            assert status == 500 and 'data' not in json.loads(raw)
+            with db:
+                db.execute("UPDATE plugin_runtime SET status=NULL WHERE xid='hello-sdk'")
+            status, _, raw = request(port, 'GET', '/admin/plugin/list', cookie=cookie)
+            assert status == 200 and next(r for r in json.loads(raw)['data'] if r['name'] == 'hello-sdk')['status'] == 'discovered'
             check_form_limit(site, port, cookie)
             check_menu_tree(port, db, cookie)
     print('PASS route synchronization rollback, legacy rows and restart')

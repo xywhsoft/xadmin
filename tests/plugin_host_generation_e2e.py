@@ -91,8 +91,8 @@ def main():
     manifest = site / 'plugin' / xid / 'plugin.json'
     candidate = site / 'plugin' / retry
     candidate.mkdir()
-    (candidate / 'plugin.json').write_text(json.dumps(dict(json.loads(manifest.read_bytes()), xid=retry, name=retry)),
-                                            encoding='utf-8')
+    package = dict(json.loads(manifest.read_bytes()), xid=retry, name=retry, description='前\0后', author=None)
+    (candidate / 'plugin.json').write_text(json.dumps(package), encoding='utf-8')
     sql(f"CREATE TRIGGER skip_runtime BEFORE INSERT ON plugin_runtime WHEN NEW.xid='{retry}' "
         "BEGIN SELECT RAISE(IGNORE); END")
 
@@ -125,14 +125,15 @@ def main():
         submit('/admin/plugin/enable', {'name': bad}, False)
         submit('/admin/plugin/enable?name=invalid%00suffix', {'name': xid}, False)
         assert not path.exists() and listing()[xid] == original[xid]
-        status = 'pending-' + 'x' * 36
+        status = 'pending-\0' + 'x' * 36
         sql('UPDATE plugin_runtime SET status=?,active_generation=3000000000 WHERE xid=?', (status, xid))
         assert listing()[xid] == dict(original[xid], status=status, generation=3000000000)
-        sql('UPDATE plugin_runtime SET xid=? WHERE xid=?', ('unscanned', xid))
+        stale = xid + '\0unscanned'
+        sql('UPDATE plugin_runtime SET xid=? WHERE xid=?', (stale, xid))
         missing = listing()
         assert list(missing) == list(original) and missing[xid] == original[xid]
         sql('UPDATE plugin_runtime SET xid=?,status=?,active_generation=0 WHERE xid=?',
-            (xid, original[xid]['status'], 'unscanned'))
+            (xid, original[xid]['status'], stale))
 
         def check_dispatch(name):
             hold.touch()
@@ -245,12 +246,15 @@ def main():
         assert request(port, 'GET', fallback, cookie=cookie)[0] == 403
         refreshed = listing()
         assert refreshed[retry]['status'] == 'discovered'
+        assert refreshed[retry]['desc'] == package['description'] and refreshed[retry]['author'] == ''
         for endpoint in ('get', 'settings'):
             for suffix in ('', 'extra', '%61'):
                 name = retry if suffix == 'extra' else retry.replace('x', '%78')
                 url = '/admin/plugin/' + endpoint + '?name=' + name + suffix
                 status, _, raw = request(port, 'GET', url, cookie=cookie)
                 assert status == 200 and json.loads(raw)['result'] is (not suffix)
+                if endpoint == 'get' and not suffix:
+                    assert json.loads(raw)['data']['desc'] == package['description']
         assert sql('SELECT manifest_json FROM plugin_package WHERE xid=?', (xid,)) == [(manifest.read_text(encoding='utf-8'),)]
         row = refreshed[xid]
         assert row['title'] == title
