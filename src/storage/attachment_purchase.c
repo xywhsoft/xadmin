@@ -1,9 +1,8 @@
 /* The wallet receipt survives host order failures. Both purchase retries and
  * downloads repair the order from that receipt, without a second payment. */
-static const XBillingCashService* Attachment_CashService(XAdminServiceLease* lease)
+static const XBillingCashService* Attachment_CashService(const char* authority,XAdminServiceLease* lease)
 {
-    char authority[65],name[70];const void* table=NULL;*lease=NULL;
-    if(Member_BalanceAuthority(authority)!=1)return NULL;
+    char name[70];const void* table=NULL;*lease=NULL;
     snprintf(name,sizeof(name),"%s.cash",authority);
     if(XAdmin_AcquireService(NULL,name,1,lease,&table))return NULL;
     const XBillingCashService* service=table;
@@ -27,25 +26,33 @@ static bool Attachment_RecordPayment(const char* xid,int64 memberId,const XBilli
         payment->seller_income<0 || payment->seller_income>payment->amount ||
         payment->amount%10000 || payment->seller_income%10000)return false;
     if(!DB_BeginWrite())return false;
-    bool ok=Attachment_HasOrder(xid,memberId) ||
-        (Attachment_AddOrder(xid,memberId,payment->amount/10000,0,payment->seller_id,payment->seller_income/10000) &&
+    int rc=Attachment_ProbeOrder(xid,memberId);
+    bool ok=rc==SQLITE_ROW || (rc==SQLITE_DONE &&
+         Attachment_AddOrder(xid,memberId,payment->amount/10000,0,payment->seller_id,payment->seller_income/10000) &&
          Attachment_UpdateSales(xid));
     return DB_EndWrite(ok);
 }
-static bool Attachment_RecoverPurchase(const char* xid,int64 memberId)
+static int Attachment_PurchaseStatus(const char* xid,int64 memberId)
 {
-    char key[80];XAdminServiceLease lease;const XBillingCashService* service=Attachment_CashService(&lease);
+    int rc=Attachment_ProbeOrder(xid,memberId);
+    if(rc==SQLITE_ROW)return XBILL_OK;
+    if(rc!=SQLITE_DONE)return XBILL_UNAVAILABLE;
+    char authority[65],key[80];int managed=Member_BalanceAuthority(authority);
+    if(!managed)return 404;
+    if(managed<0 || !Attachment_PaymentKey(xid,memberId,key))return XBILL_UNAVAILABLE;
+    XAdminServiceLease lease;const XBillingCashService* service=Attachment_CashService(authority,&lease);
     XBillingCashPayment payment={sizeof(payment)};
-    bool ok=service && Attachment_PaymentKey(xid,memberId,key) && !service->lookup(key,&payment);
+    int status=service?service->lookup(key,&payment):XBILL_UNAVAILABLE;
     if(lease)XAdmin_ReleaseService(lease);
-    return ok && Attachment_RecordPayment(xid,memberId,&payment);
+    if(status==404)return 404;
+    return !status && Attachment_RecordPayment(xid,memberId,&payment)?XBILL_OK:XBILL_UNAVAILABLE;
 }
 static int Attachment_Pay(const char* xid,int64 buyer,int64 seller,int64 price,int64 income)
 {
     char authority[65];int managed=Member_BalanceAuthority(authority);
     if(managed<0)return XBILL_UNAVAILABLE;
     if(managed){
-        char key[80];XAdminServiceLease lease;const XBillingCashService* service=Attachment_CashService(&lease);
+        char key[80];XAdminServiceLease lease;const XBillingCashService* service=Attachment_CashService(authority,&lease);
         XBillingCashPayment payment={sizeof(payment),buyer,seller,price*10000,income*10000};
         XBillingCashPayment receipt={sizeof(receipt)};int status=XBILL_UNAVAILABLE;
         if(service && Attachment_PaymentKey(xid,buyer,key)){
@@ -71,9 +78,9 @@ static int Attachment_Pay(const char* xid,int64 buyer,int64 seller,int64 price,i
     int rc=ok?sqlite3_step(stmt):SQLITE_ERROR;
     int changed=sqlite3_changes(G_DB);sqlite3_finalize(stmt);stmt=NULL;
     if(rc==SQLITE_DONE && !changed){
-        bool purchased=Attachment_HasOrder(xid,buyer);
+        int order=Attachment_ProbeOrder(xid,buyer);
         DB_EndWrite(false);
-        return purchased?XBILL_OK:XBILL_INSUFFICIENT;
+        return order==SQLITE_ROW?XBILL_OK:order==SQLITE_DONE?XBILL_INSUFFICIENT:XBILL_UNAVAILABLE;
     }
     /* A concurrent wallet migration can finish before the debit takes the write lock. */
     ok=rc==SQLITE_DONE && changed==1 && Member_BalanceAuthority(NULL)==0;

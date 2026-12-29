@@ -244,21 +244,14 @@ static bool Attachment_Add(const char* xid, const char* filename, const char* ex
 	return DB_Write(stmt_attachment_add, true);
 }
 
-static bool Attachment_RecoverPurchase(const char* xid, int64 memberId);
-static bool Attachment_HasOrder(const char* xid, int64 memberId)
+/* Only SQLITE_DONE confirms the order is absent. */
+static int Attachment_ProbeOrder(const char* xid, int64 memberId)
 {
-	sqlite3_bind_text(stmt_attachment_check_order, 1, xid, -1, NULL);
-	sqlite3_bind_int64(stmt_attachment_check_order, 2, memberId);
-	{
-		bool purchased = sqlite3_step(stmt_attachment_check_order) == SQLITE_ROW;
-		DB_ResetStatement(stmt_attachment_check_order);
-		return purchased;
-	}
-}
-
-static bool Attachment_CheckPurchased(const char* xid, int64 memberId)
-{
-	return Attachment_HasOrder(xid, memberId) || Attachment_RecoverPurchase(xid, memberId);
+	sqlite3_stmt* stmt = stmt_attachment_check_order;
+	int rc = stmt && sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, memberId) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	DB_ResetStatement(stmt);
+	return rc;
 }
 
 static bool Attachment_AddOrder(const char* xid, int64 memberId, int64 price, int priceType,

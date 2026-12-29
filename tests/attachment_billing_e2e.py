@@ -119,13 +119,6 @@ def main():
 
     # Pre-index installations can already have duplicate order history.
     sql(main_db, "INSERT INTO attachmentOrder(attachmentXid,memberId) VALUES('old',98),('old',98)")
-    # Simulate a stale preflight miss on this one asset. Another connection can commit
-    # after the initial order lookup but before the debit obtains its writer lock.
-    route = target / 'route_http/attachment_api.h'
-    source = route.read_bytes()
-    check = b'if (Attachment_CheckPurchased(xid, memberId))'
-    assert source.count(check) == 1
-    route.write_bytes(source.replace(check, b'if (strcmp(xid, "legacy") && Attachment_CheckPurchased(xid, memberId))'))
     process = launch()
     try:
         ready()
@@ -197,6 +190,14 @@ def main():
             assert call('GET', url, headers=other)[0]['count'] == 0
             empty = call('GET', url + '?page=21474838&limit=100', headers=owner)[0]
             assert empty['count'] == 1 and not empty['data']
+        # Commit a real order after the initial lookup but before the debit takes its lock.
+        asset('external')
+        before = legacy()
+        while_writing(f"INSERT INTO attachmentOrder(attachmentXid,memberId) VALUES('external',{buyer})",
+                      lambda: buy('external'))
+        assert legacy() == before
+        assert sql(main_db, "SELECT count(*) FROM attachmentOrder WHERE attachmentXid='external'") == [(1,)]
+        assert sql(main_db, "SELECT salesCount FROM attachment WHERE xid='external'") == [(0,)]
         print('PASS legacy debit, seller payout, order and sales roll back together; duplicate purchase')
 
         # The provider marker commits while a legacy write waits on another connection.
@@ -224,6 +225,15 @@ def main():
         old_legacy = legacy()
         asset('wallet')
         before = balances()
+        # An imported order has no wallet receipt. An unreadable order table must not start another payment.
+        sql(main_db, 'ALTER TABLE attachmentOrder RENAME TO unavailable_orders')
+        try:
+            assert request(args.port, 'GET', '/attachment?xid=legacy', extra_headers=bearer)[0] == 503
+            buy('legacy', 503)
+            assert balances() == before and not sql(wallet_db, 'SELECT 1 FROM cash_payment')
+        finally:
+            sql(main_db, 'ALTER TABLE unavailable_orders RENAME TO attachmentOrder')
+        assert buy('legacy')['message'] == 'Already purchased'
         buy('wallet')
         after = balances()
         member_balances(True, {owner: cash for owner, cash, _ in after})

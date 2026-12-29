@@ -394,8 +394,12 @@ void Request_Attachment_Access(XS_ServerObject objServer, XS_HostObject objHost,
 	}
 	if (accessType == 2) {
 		int64 memberId = ValueInt(objSession, "id");
-		if (!(uploaderType == 2 && uploaderId == memberId)
-			&& !Attachment_CheckPurchased(xid, memberId)) {
+		int purchase = uploaderType == 2 && uploaderId == memberId ? XBILL_OK : Attachment_PurchaseStatus(xid, memberId);
+		if (purchase == XBILL_UNAVAILABLE) {
+			xsHttpReplyAuto(objResp, 503, HTTP_CT_JSON, "{\"error\":\"Purchase history unavailable\"}", 0);
+			goto done;
+		}
+		if (purchase != XBILL_OK) {
 			str json = xrtFormat("{\"error\":\"Payment required\",\"price\":%lld,\"priceType\":%d}",
 				(long long)price, priceType);
 			xsHttpReplyAuto(objResp, 402, HTTP_CT_JSON, json, 0);

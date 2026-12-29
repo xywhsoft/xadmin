@@ -47,9 +47,12 @@ void Request_Api_Attachment_Purchase(XS_ServerObject objServer, XS_HostObject ob
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Missing xid\"}", 0);
 		return;
 	}
-	if (Attachment_CheckPurchased(xid, memberId)) {
+	int purchase = Attachment_PurchaseStatus(xid, memberId);
+	if (purchase != 404) {
 		xrtValueRelease(form);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":true,\"message\":\"Already purchased\"}", 0);
+		if (purchase == XBILL_OK)
+			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":true,\"message\":\"Already purchased\"}", 0);
+		else xsHttpReplyAuto(objResp, 503, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Purchase history unavailable\"}", 0);
 		return;
 	}
 	sqlite3_stmt* stmt = Attachment_Find(xid);
