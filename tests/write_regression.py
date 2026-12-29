@@ -494,6 +494,12 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     execute('DELETE FROM auth WHERE id=?', (orphan,))
     uri_id = execute("INSERT INTO uris(uri,plugin_xid,namespace,isPersistent) VALUES('/__write/plugin','write_demo','write_ns',1)")
     path = '/admin/auth/uris?plugin=write_demo&search=write_ns'
+    owners = ['2', '10', '', None, '10']
+    for i, owner in enumerate(owners):
+        execute('INSERT INTO uris(uri,plugin_xid) VALUES(?,?)', (f'/__write/owner/{i}', owner))
+    expected = query("SELECT DISTINCT plugin_xid FROM uris WHERE plugin_xid<>'' ORDER BY plugin_xid")
+    assert call('GET', path)[1]['plugins'] == [name for name, in expected]
+    execute("DELETE FROM uris WHERE uri GLOB '/__write/owner/*'")
     _, listing = call('GET', path)
     assert listing['count'] == 1 and listing['data'][0]['id'] == uri_id and 'write_demo' in listing['plugins']
     _, empty = call('GET', path + '&limit=100&page=9223372036854775807')
@@ -513,7 +519,8 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     assert query(meta, (uri_id,)) == [('edited', 1, 'changed')]
     prefix = 'p' * 95
     execute('UPDATE uris SET plugin_xid=? WHERE id=?', (prefix, uri_id))
-    assert call('GET', '/admin/auth/uris?plugin=' + prefix)[1]['count'] == 1
+    _, renamed = call('GET', '/admin/auth/uris?plugin=' + prefix)
+    assert renamed['count'] == 1 and prefix in renamed['plugins'] and 'write_demo' not in renamed['plugins']
     assert call('GET', '/admin/auth/uris?plugin=' + prefix + 'x')[1]['count'] == 0
     execute(f'CREATE TRIGGER remove_uri AFTER UPDATE ON uris WHEN NEW.id={uri_id} '
             'BEGIN DELETE FROM uris WHERE id=NEW.id; END')
