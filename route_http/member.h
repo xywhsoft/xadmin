@@ -353,56 +353,8 @@ void Request_Member_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 			.format={TABLE_FIELDS(Member_GroupColumns)}
 		};
 		Table_SearchPage(objReq, objResp, &query, "memberGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
-		str name = ValueText(tblForm, "name");
-		str desc = ValueText(tblForm, "desc");
-		str authList = ValueText(tblForm, "authList");
-		int64 authLevel = ValueInt(tblForm, "authLevel");
-		if ( !authList || strlen(authList) == 0 ) authList = "[]";
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( name && strlen(name) > 64 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"名称最多64个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		if ( desc && strlen(desc) > 1024 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"描述最多1024个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		if ( strlen(authList) > 4096 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"权限列表最多4096个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		xtime now = XAdmin_UnixNowUs();
-		sqlite3_bind_text(stmt_mgroup_add, 1, name, -1, NULL);
-		sqlite3_bind_text(stmt_mgroup_add, 2, desc ? desc : (str)"", -1, NULL);
-		sqlite3_bind_text(stmt_mgroup_add, 3, authList, -1, NULL);
-		sqlite3_bind_int64(stmt_mgroup_add, 4, authLevel);
-		sqlite3_bind_int64(stmt_mgroup_add, 5, now);
-		sqlite3_bind_int64(stmt_mgroup_add, 6, now);
-		bool written = DB_Write(stmt_mgroup_add, true);
-		int64 newId = written ? sqlite3_last_insert_rowid(G_DB) : 0;
-		xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"用户组添加成功！\", \"data\": {\"id\": %lld}}", newId);
-		MemberAuth_ReloadCache();
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
-		int64 id = ValueInt(tblForm, "id");
-		str name = ValueText(tblForm, "name");
-		str desc = ValueText(tblForm, "desc");
-		str authList = ValueText(tblForm, "authList");
-		int64 authLevel = ValueInt(tblForm, "authLevel");
-		if ( !authList || strlen(authList) == 0 ) authList = "[]";
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( name && strlen(name) > 64 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"名称最多64个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		if ( desc && strlen(desc) > 1024 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"描述最多1024个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		if ( strlen(authList) > 4096 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"权限列表最多4096个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		xtime now = XAdmin_UnixNowUs();
-		sqlite3_bind_text(stmt_mgroup_put, 1, name, -1, NULL);
-		sqlite3_bind_text(stmt_mgroup_put, 2, desc ? desc : (str)"", -1, NULL);
-		sqlite3_bind_text(stmt_mgroup_put, 3, authList, -1, NULL);
-		sqlite3_bind_int64(stmt_mgroup_put, 4, authLevel);
-		sqlite3_bind_int64(stmt_mgroup_put, 5, now);
-		sqlite3_bind_int64(stmt_mgroup_put, 6, id);
-		bool written = DB_Write(stmt_mgroup_put, true);
-		xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"用户组更新成功！\"}", 0);
-		MemberAuth_ReloadCache();
+	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
+		Auth_SaveSubject(objReq, objResp, false);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {

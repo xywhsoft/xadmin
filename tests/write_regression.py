@@ -100,7 +100,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     )
     for table, path, key, fields in families:
         payload = {'desc': '', 'authList': '[]', 'authLevel': 0, 'sort': 0, **fields}
-        if table in ('authGroup', 'auth', 'memberAuthGroup', 'memberAuth'):
+        if table in ('authGroup', 'auth', 'memberAuthGroup', 'memberAuth', 'role', 'memberGroup'):
             del payload['desc']  # The two editors persist different defaults.
         if 'username' in payload:
             payload['password'] = password if table == 'member' else client_hash(payload['username'], password)
@@ -179,9 +179,17 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             assert status == 200 and value.encode() in html
         if 'desc' not in payload:
             expected = '' if table.startswith('member') else None
-            assert query(f'SELECT "desc",sort FROM "{table}" WHERE id=?', (row_id,)) == [(expected, 12)]
+            subject = table in ('role', 'memberGroup')
+            number = 'authLevel' if subject else 'sort'
+            assert query(f'SELECT "desc",{number} FROM "{table}" WHERE id=?', (row_id,)) == [(expected, 12)]
+            bad = [('name', 'short\0suffix'), ('desc', '前\0后'), ('desc', 'x' * 1024 + '\0')]
+            if subject:
+                bad.append(('authList', '[]\0more'))
+                execute(f'UPDATE {table} SET authList=? WHERE id=?', ('[]\0more', row_id))
+                assert request(port, 'GET', view, cookie=cookie)[0] == 500
+                execute(f'UPDATE {table} SET authList=? WHERE id=?', ('[]', row_id))
             before = snapshot(table)
-            for field, text in (('name', 'short\0suffix'), ('desc', '前\0后'), ('desc', 'x' * 1024 + '\0')):
+            for field, text in bad:
                 call('POST', path, {**payload, field: text}, success=False)
                 call('PUT', path, {**update, field: text}, success=False)
             assert snapshot(table) == before, table
@@ -192,7 +200,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             finally:
                 execute(f'ALTER TABLE offline_editor RENAME TO {table}')
             status, _, body = request(port, 'GET', view, cookie=cookie)
-            assert status == 200 and value.encode() in body and b'name="sort" value="12"' in body, table
+            assert status == 200 and value.encode() in body and f'name="{number}" value="12"'.encode() in body, table
         call('PUT', path, {**update, 'id': 2147483647}, success=False)
         sessions = [login(fields['username'], table == 'member') for _ in range(2)] if table in ('user', 'member') else []
         if sessions:

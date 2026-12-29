@@ -427,12 +427,14 @@ static void Auth_EditSubject(XS_RequestObject req, XS_ResponseObject resp, sqlit
 		LoadPage(resp, 404, HTTP_CT_HTML, "status/404.html");
 		return;
 	}
-	xvalue* data = ValueObject();
-	xvalue* ids = rc == SQLITE_ROW ? Auth_GrantList(stmt, 3) : NULL;
-	bool ok = rc == SQLITE_ROW && data && ValueSetInt(data, "id", id) &&
-		ValueSetText(data, "name", (const char*)sqlite3_column_text(stmt, 1)) &&
-		ValueSetText(data, "desc", (const char*)sqlite3_column_text(stmt, 2)) &&
+	static const TableColumn fields[] = {{"id", TABLE_INT}, {"name"}, {"desc"}};
+	size_t remaining = Http_JsonConfig(resp).MaxOutputBytes;
+	xvalue* data = rc == SQLITE_ROW ? Table_ReadColumns(stmt, TABLE_FIELDS(fields), &remaining) : NULL;
+	xstrview grants = data ? DB_TextOrEmpty(stmt, 3) : (xstrview){0};
+	bool ok = grants.Data && grants.Size < remaining && !memchr(grants.Data, 0, grants.Size) &&
+		XA_Text(data, "name", INT_MAX) && XA_Text(data, "desc", INT_MAX) &&
 		ValueSetInt(data, "authLevel", sqlite3_column_int64(stmt, 4));
+	xvalue* ids = ok ? Auth_GrantList(stmt, 3) : NULL;
 	DB_ResetStatement(stmt);
 	size_t size = 0;
 	char* html = ok && Auth_LoadCatalog(catalog, true) && Auth_SetCheckedGroups(data, catalog->groups, ids) ?
@@ -455,120 +457,73 @@ static const TableColumn Auth_RoleColumns[] = {
 	{"userCount", TABLE_INT}
 };
 
+static xvalue* Auth_NamedForm(XS_RequestObject req, XS_ResponseObject resp, xstrview* name, xstrview* desc)
+{
+	xvalue* form = JsonParseN((str)xsReqBody(req), xsReqBodyLen(req));
+	if (xrtValueType(form) != XVALUE_OBJECT) {
+		xrtValueRelease(form);
+		xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
+		return NULL;
+	}
+	xrtValueGetString(ValueGet(form, "name"), name);
+	xrtValueGetString(ValueGet(form, "desc"), desc);
+	if (name->Size > 64 || desc->Size > 1024 || (name->Size && memchr(name->Data, 0, name->Size)) ||
+		(desc->Size && memchr(desc->Data, 0, desc->Size))) {
+		xrtValueRelease(form);
+		xsHttpReplyFormat(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"%s\"}",
+			name->Size > 64 ? "名称最多64个字符！" : desc->Size > 1024 ? "描述最多1024个字符！" : "名称或描述包含无效字符！");
+		return NULL;
+	}
+	return form;
+}
+
+/* 角色和会员组的写入列顺序一致。只有后台角色调整级别时需要撤销管理会话。 */
+static void Auth_SaveSubject(XS_RequestObject req, XS_ResponseObject resp, bool admin)
+{
+	bool create = xsReqMethodID(req) == XHTTP_METHOD_POST;
+	sqlite3_stmt* stmt = admin ? (create ? stmt_role_add : stmt_role_put) :
+		(create ? stmt_mgroup_add : stmt_mgroup_put);
+	xstrview name = {0}, desc = {0}, grants = {0};
+	xvalue* form = Auth_NamedForm(req, resp, &name, &desc);
+	if (!form) return;
+	xrtValueGetString(ValueGet(form, "authList"), &grants);
+	if (!grants.Size) grants = xrtStrView("[]");
+	if (grants.Size > 4096 || memchr(grants.Data, 0, grants.Size)) {
+		xrtValueRelease(form);
+		xsHttpReplyFormat(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"%s\"}",
+			grants.Size > 4096 ? "权限列表最多4096个字符！" : "权限列表包含无效字符！");
+		return;
+	}
+	if (!admin && !desc.Data) desc = xrtStrView("");
+	int64 now = XAdmin_UnixNowUs(), id = create ? 0 : ValueInt(form, "id");
+	int64 level = ValueInt(form, "authLevel"), previous = -1;
+	if (admin && !create) Auth_DBRoleGetAccess(id, 0, &previous);
+	bool ok = stmt && sqlite3_bind_text(stmt, 1, name.Data, (int)name.Size, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, desc.Data, (int)desc.Size, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, grants.Data, (int)grants.Size, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 4, level) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 5, now) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 6, create ? now : id) == SQLITE_OK;
+	if (ok) ok = DB_Write(stmt, true);
+	else DB_ResetStatement(stmt);
+	xrtValueRelease(form);
+	if (ReplyIfWriteFailed(resp, ok)) return;
+	if (admin && !create && previous != level) Session_RevokeRole(id);
+	const char* label = admin ? "角色" : "用户组";
+	if (create) xsHttpReplyFormat(resp, 200, HTTP_CT_JSON,
+		"{\"result\": true, \"message\": \"%s添加成功！\", \"data\": {\"id\": %lld}}", label, sqlite3_last_insert_rowid(G_DB));
+	else xsHttpReplyFormat(resp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"%s更新成功！\"}", label);
+	Auth_ReloadSubjects(admin ? &G_AdminRoles : &G_MemberGroups);
+}
+
 // role 主接口
 void Request_Auth_Role(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		Table_List(objReq, objResp, &authRoles, (TableQuery){
 			.format={TABLE_FIELDS(Auth_RoleColumns), "角色数据获取成功！"}});
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
-		
-		// 添加角色
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		str name = ValueText(tblForm, "name");
-		str desc = ValueText(tblForm, "desc");
-		str authList = ValueText(tblForm, "authList");
-		int64 authLevel = ValueInt(tblForm, "authLevel");
-		if ( !authList || (strlen(authList) == 0) ) {
-			authList = "[]";
-		}
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( name && (strlen(name) > 64) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"名称最多64个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		if ( desc && (strlen(desc) > 1024) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"描述最多1024个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		if ( strlen(authList) > 4096 ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"权限列表最多4096个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		
-		// 添加数据库记录
-		xtime now = XAdmin_UnixNowUs();
-		sqlite3_bind_text(stmt_role_add, 1, name, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt_role_add, 2, desc, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt_role_add, 3, authList, -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt_role_add, 4, authLevel);
-		sqlite3_bind_int64(stmt_role_add, 5, now);
-		sqlite3_bind_int64(stmt_role_add, 6, now);
-		bool written = DB_Write(stmt_role_add, true);
-		int64 newId = written ? sqlite3_last_insert_rowid(G_DB) : 0;
-		xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		
-		// 返回成功信息和新创建的ID
-		xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"角色添加成功！\", \"data\": {\"id\": %lld}}", newId);
-		
-		// 刷新角色缓存
-		Auth_ReloadCache();
-		
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
-		
-		// 更新角色
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		int64 id = ValueInt(tblForm, "id");
-		str name = ValueText(tblForm, "name");
-		str desc = ValueText(tblForm, "desc");
-		str authList = ValueText(tblForm, "authList");
-		int64 authLevel = ValueInt(tblForm, "authLevel");
-		if ( !authList || (strlen(authList) == 0) ) {
-			authList = "[]";
-		}
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( name && (strlen(name) > 64) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"名称最多64个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		if ( desc && (strlen(desc) > 1024) ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"描述最多1024个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		if ( strlen(authList) > 4096 ) {
-			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"权限列表最多4096个字符！\"}", 0);
-			xrtValueRelease(tblForm);
-			return;
-		}
-		
-		// 更新数据库记录
-		xtime now = XAdmin_UnixNowUs();
-		sqlite3_bind_text(stmt_role_put, 1, name, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt_role_put, 2, desc, -1, SQLITE_STATIC);
-		sqlite3_bind_text(stmt_role_put, 3, authList, -1, SQLITE_STATIC);
-		sqlite3_bind_int64(stmt_role_put, 4, authLevel);
-		sqlite3_bind_int64(stmt_role_put, 5, now);
-		sqlite3_bind_int64(stmt_role_put, 6, id);
-		int64 previousLevel = -1;
-		Auth_DBRoleGetAccess(id, 0, &previousLevel);
-		bool written = DB_Write(stmt_role_put, true);
-		xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		if (previousLevel != authLevel) Session_RevokeRole(id);
-		
-		// 返回成功信息
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"角色更新成功！\"}", 0);
-		
-		// 刷新角色缓存
-		Auth_ReloadCache();
-
-		
+	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
+		Auth_SaveSubject(objReq, objResp, true);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		
 		// 删除角色（软删除）
@@ -681,23 +636,9 @@ static bool Auth_SavePermission(XS_RequestObject req, XS_ResponseObject resp,
 {
 	bool create = xsReqMethodID(req) == XHTTP_METHOD_POST;
 	sqlite3_stmt* stmt = create ? add : update;
-	xvalue* form = JsonParseN((str)xsReqBody(req), xsReqBodyLen(req));
-	if (xrtValueType(form) != XVALUE_OBJECT) {
-		xrtValueRelease(form);
-		xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0);
-		return false;
-	}
 	xstrview name = {0}, desc = {0};
-	xrtValueGetString(ValueGet(form, "name"), &name);
-	xrtValueGetString(ValueGet(form, "desc"), &desc);
-	if (name.Size > 64 || desc.Size > 1024 || (name.Size && memchr(name.Data, 0, name.Size)) ||
-		(desc.Size && memchr(desc.Data, 0, desc.Size))) {
-		xrtValueRelease(form);
-		xsHttpReplyFormat(resp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"%s\"}",
-			name.Size > 64 ? "名称最多64个字符！" : desc.Size > 1024 ? "描述最多1024个字符！" : "名称或描述包含无效字符！");
-		return false;
-	}
-
+	xvalue* form = Auth_NamedForm(req, resp, &name, &desc);
+	if (!form) return false;
 	int64 now = XAdmin_UnixNowUs();
 	int i = 1;
 	bool ok = stmt && (!grouped || sqlite3_bind_int64(stmt, i++, ValueInt(form, "groupID")) == SQLITE_OK) &&
