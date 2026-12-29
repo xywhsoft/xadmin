@@ -93,6 +93,19 @@ def main():
                 assert not result.done()
             return result.result()
 
+    def stale_quotes(managed):
+        before = balances() if managed else legacy()
+        for i, change in enumerate(('isDelete=1', 'accessType=0', 'price=1', 'priceType=1', 'uploaderType=1')):
+            xid = f'quote-{int(managed)}-{i}'
+            asset(xid)
+            while_writing(f"UPDATE attachment SET {change} WHERE xid='{xid}'",
+                          lambda: buy(xid, 503 if i == 0 else 409))
+            assert not sql(main_db, 'SELECT 1 FROM attachmentOrder WHERE attachmentXid=?', (xid,))
+            assert sql(main_db, 'SELECT salesCount FROM attachment WHERE xid=?', (xid,)) == [(0,)]
+        assert (balances() if managed else legacy()) == before
+        if managed:
+            assert not sql(wallet_db, 'SELECT 1 FROM cash_payment')
+
     def member_balances(managed, expected):
         page, _ = call('GET', '/admin/member/user?search=attachment%25', cookie=admin)
         assert page['count'] == len(page['data']) == 2
@@ -170,7 +183,7 @@ def main():
                 with fail(main_db, table, event, ignore):
                     buy('legacy', 503)
                 assert legacy() == before and sql(main_db, "SELECT count(*) FROM attachmentOrder WHERE attachmentXid='legacy'") == [(0,)]
-        buy('legacy')
+        while_writing("UPDATE attachment SET remark='unchanged price' WHERE xid='legacy'", lambda: buy('legacy'))
         for price in (100, 0, 1000, 100):
             sql(main_db, "UPDATE attachment SET price=? WHERE xid='legacy'", (price,))
             buy('legacy')
@@ -216,6 +229,7 @@ def main():
         assert sql(main_db, "SELECT salesCount FROM attachment WHERE xid='cutover'") == [(0,)]
         sql(main_db, 'DROP TABLE xadmin_balance_provider')
         print('PASS queued adjustments and purchases reject legacy writes after wallet cutover')
+        stale_quotes(False)
 
         member_balances(False, {owner: cents * 10000 for owner, cents in legacy()})
         manage('enable', 'billing')
@@ -234,7 +248,8 @@ def main():
         finally:
             sql(main_db, 'ALTER TABLE unavailable_orders RENAME TO attachmentOrder')
         assert buy('legacy')['message'] == 'Already purchased'
-        buy('wallet')
+        stale_quotes(True)
+        while_writing("UPDATE attachment SET remark='unchanged price' WHERE xid='wallet'", lambda: buy('wallet'))
         after = balances()
         member_balances(True, {owner: cash for owner, cash, _ in after})
         assert next(r[1] for r in before if r[0] == buyer) - next(r[1] for r in after if r[0] == buyer) == 1000000

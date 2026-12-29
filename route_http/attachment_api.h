@@ -96,11 +96,13 @@ void Request_Api_Attachment_Purchase(XS_ServerObject objServer, XS_HostObject ob
 		return;
 	}
 	sellerIncome = uploaderType == 2 ? price * (100 - platformFeeRate) / 100 : 0;
-	int status = Attachment_Pay(xid, memberId, uploaderType == 2 ? uploaderId : 0, price, sellerIncome);
+	int status = Attachment_Settle(xid, memberId, uploaderType == 2 ? uploaderId : 0, price, sellerIncome, false);
 	xrtValueRelease(form);
 
 	if (status == XBILL_OK) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":true,\"message\":\"Purchase successful\"}", 0);
+	} else if (status == XBILL_CONFLICT) {
+		xsHttpReplyAuto(objResp, 409, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Attachment changed; refresh before purchasing\"}", 0);
 	} else {
 		xsHttpReplyAuto(objResp, status, HTTP_CT_JSON, status == XBILL_INSUFFICIENT ?
 			"{\"result\":false,\"message\":\"Insufficient cash balance\"}" :
