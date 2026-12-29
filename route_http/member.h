@@ -208,10 +208,12 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		int64 authLevel = ValueInt(tblForm, "authLevel");
 		str nickname = ValueText(tblForm, "nickname");
 		if (ValueHas(tblForm,"email") || ValueHas(tblForm,"phone") || ValueHas(tblForm,"email_verified_at") || ValueHas(tblForm,"phone_verified_at") || ValueHas(tblForm,"phone_verified") || ValueHas(tblForm,"email_verified") || ValueHas(tblForm,"security_questions_configured")) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"联系方式只能通过验证码绑定流程修改\"}",0); xrtValueRelease(tblForm); return; }
-		str avatar = ValueText(tblForm, "avatar");
+		/* 编辑页不提交头像。省略时由 UPDATE 保留当前值，显式 null 或空串仍可清空。 */
+		xvalue* avatarField = ValueGet(tblForm, "avatar");
+		const char* avatar = avatarField && xrtValueType(avatarField) == XVALUE_NULL ? "" : XA_Text(tblForm, "avatar", 512);
 		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
 		if ( nickname && strlen(nickname) > 64 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"昵称最多64个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		if ( avatar && strlen(avatar) > 512 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"头像地址最多512个字符！\"}", 0); xrtValueRelease(tblForm); return; }
+		if (avatarField && !avatar) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"头像地址无效或超过512字节！\"}", 0); xrtValueRelease(tblForm); return; }
 		int64 status = ValueInt(tblForm, "status");
 		if ( groupId < 1 ) groupId = 1;
 		if ( status != 0 && status != 1 ) status = 1; /* L7：与 POST 同款钳位 */
@@ -227,7 +229,7 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		sqlite3_bind_int64(stmt_member_put, 1, groupId);
 		sqlite3_bind_int64(stmt_member_put, 2, authLevel);
 		sqlite3_bind_text(stmt_member_put, 3, nickname ? nickname : (str)"", -1, NULL);
-		sqlite3_bind_text(stmt_member_put, 4, avatar ? avatar : (str)"", -1, NULL);
+		sqlite3_bind_text(stmt_member_put, 4, avatar, -1, SQLITE_STATIC);
 		sqlite3_bind_int(stmt_member_put, 5, status);
 		sqlite3_bind_int64(stmt_member_put, 6, now);
 		sqlite3_bind_int64(stmt_member_put, 7, id);

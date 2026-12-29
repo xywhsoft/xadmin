@@ -57,7 +57,7 @@ void Member_Init()
 	
 	// member 表 - 修改前台用户记录
 	sqlite3_prepare_v3(db,
-		"UPDATE member SET groupId = ?, authLevel = ?, nickname = ?, avatar = ?, status = ?, updateTime = ? WHERE id = ? AND isDelete = 0 "
+		"UPDATE member SET groupId = ?, authLevel = ?, nickname = ?, avatar = COALESCE(?,avatar), status = ?, updateTime = ? WHERE id = ? AND isDelete = 0 "
 		"AND EXISTS(SELECT 1 FROM memberGroup WHERE id=?1 AND isDelete=0)",
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_put, NULL);
 	

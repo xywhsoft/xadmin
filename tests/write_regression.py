@@ -707,6 +707,18 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     disable = {'id': disable_id, 'groupId': 1, 'authLevel': 0, 'nickname': 'n',
                'avatar': '', 'status': 0}
     session = login(username, member=True)
+    # The admin form never sends avatar. A profile edit made after opening it must survive.
+    assert request(port, 'GET', f'/admin/view/member/user/edit?id={disable_id}', cookie=cookie)[0] == 200
+    api('PUT', '/api/v1/profile', {'avatar': '/头像.png'}, auth=session)
+    edit = dict(id=disable_id, groupId=1, authLevel=0, nickname='changed', status=1)
+    call('PUT', '/admin/member/user', edit)
+    assert api('GET', '/api/v1/profile', auth=session)['data']['avatar'] == '/头像.png'
+    for invalid in ('broken\0url', 42):
+        call('PUT', '/admin/member/user', dict(edit, avatar=invalid), success=False)
+    assert query('SELECT avatar FROM member WHERE id=?', (disable_id,)) == [('/头像.png',)]
+    for avatar in ('/' + 'x' * 511, '', '/next.png', None):
+        call('PUT', '/admin/member/user', dict(edit, avatar=avatar))
+        assert api('GET', '/api/v1/profile', auth=session)['data']['avatar'] == (avatar or '')
     with fail('member'):
         call('PUT', '/admin/member/user', disable, success=False)
     assert access(session, member=True) == 200, 'failed disable revoked a session'
