@@ -42,6 +42,8 @@ try:
         page.write('{{#form}}{"source":"option","file":"example.json"}{{#end}}')
         page.write('{{#form}}{"groups":[{"fields":[{"name":"precise","type":"radio","value":1.0000002,'
                    '"list":[{"value":1.0000001},{"value":1.0000002}]}]}]}{{#end}}')
+        page.write('{{#form}}{"groups":[{"fields":[{"name":"mixed","type":"checklist","value":["","a&b",0,0],'
+                   '"list":[{"value":""},{"value":"a&b"},{"value":0},{"value":1}]}]}]}{{#end}}')
 
     # 2. v1 对齐路由 /admin/template/rebuild（20/20 收录，block_demo 不再编译失败）
     st, _, body = smoke.request(PORT, 'POST', '/admin/template/rebuild', cookie=cookie)
@@ -58,6 +60,9 @@ try:
           b'name="input_checklist" value="true" checked' in body)
     check('exact radio values', b'name="precise" value="1.0000002" checked' in body and
           b'name="precise" value="1.0000001"><span>' in body)
+    check('empty, escaped and repeated selections', all(
+        b'name="mixed" value="' + v + b'" checked' in body for v in (b'', b'a&amp;b', b'0')) and
+        b'name="mixed" value="1"><span>' in body)
 
     # 4. 坏 JSON 块：渲染期报错，页面 500 且不影响其它模板
     bad = target / 'template/form/bad_demo.html'

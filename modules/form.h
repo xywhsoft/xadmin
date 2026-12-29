@@ -547,13 +547,31 @@ static void Form_RenderTemplateOptionList(xbuffer* buf, const xvalue* list, cons
 	}
 }
 
-static void Form_RenderTemplateChoices(xbuffer* buf, const xvalue* field, const xvalue* list, const xvalue* value, const char* inputType)
+/* 键包含终止符，空字符串也是有效选项。建表失败时沿用逐项比较。 */
+static xmap* Form_CheckedValues(const xvalue* values)
 {
-	uint32 i, j;
-	char* currentText;
+	xmap* set = xrtMapCreate(sizeof(bool));
+	if (!set) return NULL;
+	for (size_t i = 0; i < ValueCount(values); i++) {
+		const xvalue* value = xrtValueArrayGet(values, i);
+		char* owned = NULL;
+		const char* text = ValueTextOf(value);
+		if (!text) text = owned = Form_ValueToTextDup(value);
+		bool ok = text && xrtMapGetOrAdd(set, KeyViewN(text, strlen(text) + 1), NULL);
+		xrtFree(owned);
+		if (!ok) { xrtMapDestroy(set); return NULL; }
+	}
+	return set;
+}
+
+static void Form_RenderTemplateChoices(xbuffer* buf, const xvalue* field, const xvalue* list, const xvalue* value, bool radio)
+{
 	if (!list || xrtValueType(list) != XVALUE_ARRAY) return;
-	currentText = Form_ValueToTextDup(value);
-	for (i = 0; i < ValueCount(list); i++) {
+	const char* name = ValueText(field, "name");
+	size_t count = !radio && xrtValueType(value) == XVALUE_ARRAY ? ValueCount(value) : 0;
+	char* current = radio ? Form_ValueToTextDup(value) : count == 1 ? Form_ValueToTextDup(xrtValueArrayGet(value, 0)) : NULL;
+	xmap* set = count > 1 && ValueCount(list) > 1 ? Form_CheckedValues(value) : NULL;
+	for (size_t i = 0; i < ValueCount(list); i++) {
 		const xvalue* item = xrtValueArrayGet(list, i);
 		char* owned;
 		bool checked = false;
@@ -561,20 +579,20 @@ static void Form_RenderTemplateChoices(xbuffer* buf, const xvalue* field, const 
 		const char* itemValue = Form_ChoiceValue(item, &owned);
 		const char* itemLabel = ValueText(item, "label");
 		if (!Form_HasNonSpaceText(itemLabel)) itemLabel = itemValue;
-		if (!strcmp(inputType, "radio")) {
-			checked = currentText && itemValue && !strcmp(currentText, itemValue);
-		} else if (value && xrtValueType(value) == XVALUE_ARRAY) {
-			for (j = 0; j < ValueCount(value); j++) {
+		if (current) checked = itemValue && !strcmp(current, itemValue);
+		else if (set) checked = itemValue && xrtMapHas(set, KeyViewN(itemValue, strlen(itemValue) + 1));
+		else if (itemValue) {
+			for (size_t j = 0; j < count; j++) {
 				char* text = Form_ValueToTextDup(xrtValueArrayGet(value, j));
-				if (text && itemValue && !strcmp(text, itemValue)) checked = true;
+				checked = text && !strcmp(text, itemValue);
 				xrtFree(text);
 				if (checked) break;
 			}
 		}
 		Form_BufferAppendText(buf, "<label class=\"xform-tpl-choice\"><input type=\"");
-		Form_BufferAppendText(buf, inputType);
+		Form_BufferAppendText(buf, radio ? "radio" : "checkbox");
 		Form_BufferAppendText(buf, "\" name=\"");
-		Form_BufferAppendEscaped(buf, ValueText(field, "name") ? ValueText(field, "name") : "");
+		Form_BufferAppendEscaped(buf, name);
 		Form_BufferAppendText(buf, "\" value=\"");
 		Form_BufferAppendEscaped(buf, itemValue ? itemValue : "");
 		Form_BufferAppendText(buf, "\"");
@@ -584,7 +602,8 @@ static void Form_RenderTemplateChoices(xbuffer* buf, const xvalue* field, const 
 		Form_BufferAppendText(buf, "</span></label>");
 		xrtFree(owned);
 	}
-	xrtFree(currentText);
+	if (set) xrtMapDestroy(set);
+	xrtFree(current);
 }
 
 static char* Form_GetRangeItemText(const xvalue* value, uint32 index)
@@ -642,11 +661,18 @@ static void Form_RenderTemplateFieldInput(xbuffer* buf, const xvalue* field, con
 	str name = ValueText(field, "name");
 	const xvalue* list = ValueGet(field, "list");
 	const xvalue* props = ValueGet(field, "props");
-	char* valueText = Form_ValueToTextDup(value);
 	str height = (props && xrtValueType(props) == XVALUE_OBJECT) ? ValueText(props, "height") : NULL;
 
 	if (!Form_HasNonSpaceText(type)) type = "text";
+	bool radio = !strcmp(type, "radio");
+	if (radio || !strcmp(type, "checkbox") || !strcmp(type, "checklist")) {
+		Form_BufferAppendText(buf, "<div class=\"xform-tpl-choice-list\">");
+		Form_RenderTemplateChoices(buf, field, list, value, radio);
+		Form_BufferAppendText(buf, "</div>");
+		return;
+	}
 
+	char* valueText = Form_ValueToTextDup(value);
 	if (!strcmp(type, "textarea") || !strcmp(type, "editor_html") || !strcmp(type, "editor_md") || !strcmp(type, "editor_code")) {
 		Form_BufferAppendText(buf, "<textarea class=\"xform-tpl-textarea\" name=\"");
 		Form_BufferAppendEscaped(buf, name ? name : "");
@@ -677,14 +703,6 @@ static void Form_RenderTemplateFieldInput(xbuffer* buf, const xvalue* field, con
 		Form_BufferAppendText(buf, "\">");
 		Form_RenderTemplateOptionList(buf, list, NULL, true);
 		Form_BufferAppendText(buf, "</datalist>");
-	} else if (!strcmp(type, "radio")) {
-		Form_BufferAppendText(buf, "<div class=\"xform-tpl-choice-list\">");
-		Form_RenderTemplateChoices(buf, field, list, value, "radio");
-		Form_BufferAppendText(buf, "</div>");
-	} else if (!strcmp(type, "checkbox") || !strcmp(type, "checklist")) {
-		Form_BufferAppendText(buf, "<div class=\"xform-tpl-choice-list\">");
-		Form_RenderTemplateChoices(buf, field, list, value, "checkbox");
-		Form_BufferAppendText(buf, "</div>");
 	} else if (!strcmp(type, "switch")) {
 		Form_BufferAppendText(buf, "<label class=\"xform-tpl-switch\"><input type=\"checkbox\" name=\"");
 		Form_BufferAppendEscaped(buf, name ? name : "");
