@@ -53,8 +53,10 @@ static bool ContentCatalog_Register(xvalue* body)
 		ValueSetText(manifest, "storeSha256", hash) && ValueSetText(manifest, "source", "catalog") &&
 		ValueSetText(manifest, "installType", "catalog") && DB_BeginWrite();
 	if (ok) {
-		xvalue* current = ContentPack_GetDetail(key);
-		if (current) {
+		size_t remaining = (size_t)-1;
+		xvalue* current;
+		if (!ContentPack_ReadDetail(key, &remaining, &current)) ok = false;
+		else if (current) {
 			/* Only a previously staged version can be replaced. */
 			char* expected = ContentCatalog_Path(previous);
 			ok = expected && !strcmp(expected, ContentPack_TextOr(ValueText(current, "path"), "")) &&

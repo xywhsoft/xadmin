@@ -325,9 +325,39 @@ def main():
             sql("DROP VIEW IF EXISTS content_model")
             sql("ALTER TABLE models RENAME TO content_model")
         assert len(call('content/types?limit=100')['items']) == len(visible)
+        # Pack list and detail must preserve byte-counted fields and reject incomplete reads.
+        pack = 'content/pack?packId=qa.pack'
+        text = '甲\0乙'
+        manifest = json.dumps(dict(requires=dict(packs=['content.category']), storeSha256=text))
+        sql("INSERT INTO content_pack(pack_id,description,manifest_json,sort,create_time,update_time) "
+            "VALUES('qa.pack',?,?,999999,0,0)", (text, manifest))
+        row = call('content/packs')[-1]
+        assert row['packId'] == 'qa.pack' and row['description'] == row['storeSha256'] == text
+        assert row['dependencies'] == ['content.category'] and 'manifestJson' not in row
+        detail = call(pack)
+        assert detail['description'] == text and detail['manifestJson'] == manifest
+        sql("UPDATE content_pack SET manifest_json='{' WHERE pack_id='qa.pack'")
+        row = call('content/packs')[-1]
+        assert 'dependencies' not in row and 'storeSha256' not in row
+        sql('ALTER TABLE content_pack RENAME TO packs')
+        try:
+            assert call('content/packs', ok=False) is None
+            for expr in ('NULL', 'abs(-9223372036854775808)'):
+                sql(f"CREATE VIEW content_pack AS SELECT CASE WHEN pack_id='qa.pack' THEN {expr} "
+                    "ELSE title END AS title, * FROM packs")
+                assert call('content/packs', ok=False) is None
+                status, _, raw = request(port, 'GET', '/admin/' + pack, cookie=cookie)
+                assert status == 200 and json.loads(raw) == dict(result=False, message='读取能力包失败')
+                sql('DROP VIEW content_pack')
+        finally:
+            sql('DROP VIEW IF EXISTS content_pack')
+            sql('ALTER TABLE packs RENAME TO content_pack')
     with limited_json(site, 65536), server(site, port):
         cookie = login()
+        sql("DELETE FROM content_pack WHERE pack_id<>'qa.pack'")
         for path, table, field in (
+            ('packs', 'content_pack', 'description'),
+            ('pack?packId=qa.pack', 'content_pack', 'contracts_json'),
             ('types?limit=100', 'content_model', 'description'),
             ('revisions?xid=' + xid, 'content_model_revision', 'note'),
             ('generations?xid=' + xid, 'content_generation', 'output_json'),

@@ -114,6 +114,8 @@ static bool ContentDB_Init(void)
 		"update_time INTEGER NOT NULL"
 		");"
 		"CREATE INDEX IF NOT EXISTS idx_content_pack_status_sort ON content_pack(status, sort);"
+		/* ORDER BY sort,id uses the implicit rowid without sorting pack files. */
+		"CREATE INDEX IF NOT EXISTS idx_content_pack_sort ON content_pack(sort);"
 		"CREATE TABLE IF NOT EXISTS content_pack_option ("
 		"id INTEGER PRIMARY KEY AUTOINCREMENT,"
 		"pack_id TEXT NOT NULL UNIQUE,"
@@ -334,82 +336,79 @@ static bool ContentPack_Init(void)
 	return ok;
 }
 
-static xvalue* ContentPack_ListAll(void)
+#define CONTENT_PACK_SELECT(files) "SELECT pack_id AS packId,name,title,description,version,author,source,install_type AS installType,status,path," \
+	files "update_channel AS updateChannel,update_package_id AS updatePackageId,can_update,can_uninstall,readonly,system,sort"
+
+static bool ContentPack_SetMetadata(xvalue* row, sqlite3_stmt* stmt, int col)
 {
-	sqlite3_stmt* stmt = NULL;
-	xvalue* rows = ValueArray();
-	if (!rows) return NULL;
-	if (sqlite3_prepare_v2(G_DB, "SELECT pack_id,name,title,description,version,author,source,install_type,status,path,update_channel,update_package_id,can_update,can_uninstall,readonly,system,sort,effects_json,instance_form_json,manifest_json FROM content_pack ORDER BY sort ASC,id ASC", -1, &stmt, NULL) == SQLITE_OK) {
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			xvalue* row = ValueObject();
-			ValueSetText(row, "packId", (const char*)sqlite3_column_text(stmt, 0));
-			ValueSetText(row, "name", (const char*)sqlite3_column_text(stmt, 1));
-			ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 2));
-			ValueSetText(row, "description", (const char*)sqlite3_column_text(stmt, 3));
-			ValueSetText(row, "version", (const char*)sqlite3_column_text(stmt, 4));
-			ValueSetText(row, "author", (const char*)sqlite3_column_text(stmt, 5));
-			ValueSetText(row, "source", (const char*)sqlite3_column_text(stmt, 6));
-			ValueSetText(row, "installType", (const char*)sqlite3_column_text(stmt, 7));
-			ValueSetText(row, "status", (const char*)sqlite3_column_text(stmt, 8));
-			ValueSetText(row, "path", (const char*)sqlite3_column_text(stmt, 9));
-			ValueSetText(row, "updateChannel", (const char*)sqlite3_column_text(stmt, 10));
-			ValueSetText(row, "updatePackageId", (const char*)sqlite3_column_text(stmt, 11));
-			ValueSetBool(row, "canUpdate", sqlite3_column_int(stmt, 12) != 0);
-			ValueSetBool(row, "canUninstall", sqlite3_column_int(stmt, 13) != 0);
-			ValueSetBool(row, "readonly", sqlite3_column_int(stmt, 14) != 0);
-			ValueSetBool(row, "system", sqlite3_column_int(stmt, 15) != 0);
-			ValueSetInt(row, "sort", sqlite3_column_int(stmt, 16));
-			ValueSetText(row, "effectsJson", (const char*)sqlite3_column_text(stmt, 17));
-			ValueSetText(row, "instanceFormJson", (const char*)sqlite3_column_text(stmt, 18));
-			xvalue* manifest = JsonParseN((const char*)sqlite3_column_text(stmt, 19), 0);
-			xvalue* deps = ValueGet(ValueGet(manifest, "requires"), "packs");
-			if (deps) ValueSetRef(row, "dependencies", deps);
-			if (ValueText(manifest, "storeSha256")) ValueSetText(row, "storeSha256", ValueText(manifest, "storeSha256"));
-			xrtValueRelease(manifest);
-			ValueArrayOwn(rows, row);
-		}
-		sqlite3_finalize(stmt);
+	const char* text = (const char*)sqlite3_column_text(stmt, col);
+	if (!text) return false;
+	xvalue* manifest = JsonParseN(text, sqlite3_column_bytes(stmt, col));
+	/* A malformed legacy manifest has no optional metadata. */
+	if (!manifest) return xrtErrorKind(xrtGetError()) != XERR_MEMORY;
+	xvalue* deps = ValueGet(ValueGet(manifest, "requires"), "packs");
+	xvalue* sha = ValueGet(manifest, "storeSha256");
+	bool ok = (!deps || ValueSetRef(row, "dependencies", deps)) &&
+		(!sha || xrtValueType(sha) != XVALUE_STRING || ValueSetRef(row, "storeSha256", sha));
+	xrtValueRelease(manifest);
+	return ok;
+}
+
+static xvalue* ContentPack_Row(sqlite3_stmt* stmt, bool detail, size_t* remaining)
+{
+	xvalue* row = ValueObject();
+	bool ok = row != NULL;
+	int flags = detail ? 20 : 12;
+	for (int i = 0; ok && i < flags; i++) {
+		const char* key = sqlite3_column_name(stmt, i);
+		ok = key && DB_SetColumnText(row, key, stmt, i, remaining);
 	}
+	ok = ok && ValueSetBool(row, "canUpdate", sqlite3_column_int(stmt, flags) != 0) &&
+		ValueSetBool(row, "canUninstall", sqlite3_column_int(stmt, flags + 1) != 0) &&
+		ValueSetBool(row, "readonly", sqlite3_column_int(stmt, flags + 2) != 0) &&
+		ValueSetBool(row, "system", sqlite3_column_int(stmt, flags + 3) != 0) &&
+		ValueSetInt(row, "sort", sqlite3_column_int(stmt, flags + 4));
+	if (ok && !detail)
+		ok = DB_SetColumnText(row, "effectsJson", stmt, 17, remaining) &&
+			DB_SetColumnText(row, "instanceFormJson", stmt, 18, remaining) &&
+			ContentPack_SetMetadata(row, stmt, 19);
+	if (!ok) { xrtValueRelease(row); return NULL; }
+	return row;
+}
+
+static xvalue* ContentPack_ListAll(size_t* remaining)
+{
+	sqlite3_stmt* stmt = XA_SQL(CONTENT_PACK_SELECT("")
+		",effects_json,instance_form_json,manifest_json FROM content_pack ORDER BY sort,id");
+	xvalue* rows = ValueArray();
+	bool ok = stmt && rows;
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW)
+		ok = ValueArrayOwn(rows, ContentPack_Row(stmt, false, remaining));
+	sqlite3_finalize(stmt);
+	if (!ok || rc != SQLITE_DONE) { xrtValueRelease(rows); return NULL; }
 	return rows;
+}
+
+static bool ContentPack_ReadDetail(const char* packId, size_t* remaining, xvalue** row)
+{
+	*row = NULL;
+	if (!packId || !packId[0]) return true;
+	sqlite3_stmt* stmt = XA_SQL(CONTENT_PACK_SELECT(
+		"manifest_json AS manifestJson,global_form_json AS globalFormJson,instance_form_json AS instanceFormJson,"
+		"effects_json AS effectsJson,hooks_json AS hooksJson,symbols_json AS symbolsJson,patches_json AS patchesJson,contracts_json AS contractsJson,")
+		" FROM content_pack WHERE pack_id=? LIMIT 1");
+	int rc = stmt && sqlite3_bind_text(stmt, 1, packId, -1, SQLITE_STATIC) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	if (rc == SQLITE_ROW) *row = ContentPack_Row(stmt, true, remaining);
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_DONE || *row != NULL;
 }
 
 static xvalue* ContentPack_GetDetail(const char* packId)
 {
-	sqlite3_stmt* stmt = NULL;
-	xvalue* row = NULL;
-	if (!packId || !packId[0]) return NULL;
-	if (sqlite3_prepare_v2(G_DB, "SELECT pack_id,name,title,description,version,author,source,install_type,status,path,manifest_json,global_form_json,instance_form_json,effects_json,hooks_json,symbols_json,patches_json,contracts_json,update_channel,update_package_id,can_update,can_uninstall,readonly,system,sort FROM content_pack WHERE pack_id=? LIMIT 1", -1, &stmt, NULL) != SQLITE_OK)
-		return NULL;
-	Plugin_BindText(stmt, 1, packId);
-	if (sqlite3_step(stmt) == SQLITE_ROW) {
-		row = ValueObject();
-		ValueSetText(row, "packId", (const char*)sqlite3_column_text(stmt, 0));
-		ValueSetText(row, "name", (const char*)sqlite3_column_text(stmt, 1));
-		ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 2));
-		ValueSetText(row, "description", (const char*)sqlite3_column_text(stmt, 3));
-		ValueSetText(row, "version", (const char*)sqlite3_column_text(stmt, 4));
-		ValueSetText(row, "author", (const char*)sqlite3_column_text(stmt, 5));
-		ValueSetText(row, "source", (const char*)sqlite3_column_text(stmt, 6));
-		ValueSetText(row, "installType", (const char*)sqlite3_column_text(stmt, 7));
-		ValueSetText(row, "status", (const char*)sqlite3_column_text(stmt, 8));
-		ValueSetText(row, "path", (const char*)sqlite3_column_text(stmt, 9));
-		ValueSetText(row, "manifestJson", (const char*)sqlite3_column_text(stmt, 10));
-		ValueSetText(row, "globalFormJson", (const char*)sqlite3_column_text(stmt, 11));
-		ValueSetText(row, "instanceFormJson", (const char*)sqlite3_column_text(stmt, 12));
-		ValueSetText(row, "effectsJson", (const char*)sqlite3_column_text(stmt, 13));
-		ValueSetText(row, "hooksJson", (const char*)sqlite3_column_text(stmt, 14));
-		ValueSetText(row, "symbolsJson", (const char*)sqlite3_column_text(stmt, 15));
-		ValueSetText(row, "patchesJson", (const char*)sqlite3_column_text(stmt, 16));
-		ValueSetText(row, "contractsJson", (const char*)sqlite3_column_text(stmt, 17));
-		ValueSetText(row, "updateChannel", (const char*)sqlite3_column_text(stmt, 18));
-		ValueSetText(row, "updatePackageId", (const char*)sqlite3_column_text(stmt, 19));
-		ValueSetBool(row, "canUpdate", sqlite3_column_int(stmt, 20) != 0);
-		ValueSetBool(row, "canUninstall", sqlite3_column_int(stmt, 21) != 0);
-		ValueSetBool(row, "readonly", sqlite3_column_int(stmt, 22) != 0);
-		ValueSetBool(row, "system", sqlite3_column_int(stmt, 23) != 0);
-		ValueSetInt(row, "sort", sqlite3_column_int(stmt, 24));
-	}
-	sqlite3_finalize(stmt);
+	size_t remaining = (size_t)-1;
+	xvalue* row;
+	ContentPack_ReadDetail(packId, &remaining, &row);
 	return row;
 }
 

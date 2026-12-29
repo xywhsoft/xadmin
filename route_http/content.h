@@ -241,7 +241,9 @@ void Request_Content_Packs(XS_ServerObject objServer, XS_HostObject objHost, XS_
 {
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
-	Content_SendData(objResp, true, NULL, ContentPack_ListAll());
+	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
+	xvalue* rows = ContentPack_ListAll(&remaining);
+	Content_SendList(objResp, rows, remaining, "读取能力包列表失败");
 }
 
 void Request_Content_Pack(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -251,9 +253,9 @@ void Request_Content_Pack(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
 	xsReqQueryValue(objReq, "packId", packId, sizeof(packId));
-	detail = packId[0] ? ContentPack_GetDetail(packId) : NULL;
-	if (!detail) { PluginRoute_SendResult(objResp, false, "能力包不存在"); return; }
-	Content_SendData(objResp, true, NULL, detail);
+	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
+	bool ok = ContentPack_ReadDetail(packId, &remaining, &detail);
+	Content_SendList(objResp, detail, remaining, ok ? "能力包不存在" : "读取能力包失败");
 }
 
 /* 能力包属性面板：服务端把 instanceForm 渲染为自包含 HTML（标准属性接口，
