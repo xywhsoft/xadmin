@@ -710,15 +710,13 @@ static bool Mail_DeleteTask(int64 taskId, str* outMessage)
 		if (outMessage) *outMessage = xrtStrDup("邮件任务 ID 无效");
 		return false;
 	}
-	/* 日志清理和任务删除一起提交。仅在触发器可能跳过删除时复查，避免再扫一遍日志。 */
+	/* 仅清理可删除任务的日志。按任务索引复查，触发器跳过日志时整笔回滚。 */
 	bool ok = sqlite3_prepare_v2(G_DB,
-		"DELETE FROM mail_log WHERE id IN (SELECT l.id FROM mail_task t CROSS JOIN mail_log l "
-		"WHERE t.id=? AND t.status!='sending' AND l.taskId=t.id)", -1, &logs, NULL) == SQLITE_OK &&
+		"DELETE FROM mail_log WHERE taskId=(SELECT id FROM mail_task WHERE id=? AND status!='sending')",
+		-1, &logs, NULL) == SQLITE_OK &&
 		sqlite3_prepare_v2(G_DB,
 			"DELETE FROM mail_task WHERE id=?1 AND status!='sending' "
-			"AND (NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='mail_log' COLLATE NOCASE "
-			"UNION ALL SELECT 1 FROM sqlite_temp_schema WHERE type='trigger' AND tbl_name='mail_log' COLLATE NOCASE) "
-			"OR NOT EXISTS(SELECT 1 FROM mail_log WHERE taskId=?1))", -1, &task, NULL) == SQLITE_OK &&
+			"AND NOT EXISTS(SELECT 1 FROM mail_log WHERE taskId=?1)", -1, &task, NULL) == SQLITE_OK &&
 		sqlite3_bind_int64(logs, 1, taskId) == SQLITE_OK && sqlite3_bind_int64(task, 1, taskId) == SQLITE_OK &&
 		DB_MoveAndDelete(logs, task);
 	sqlite3_finalize(logs);
@@ -761,7 +759,8 @@ static bool Mail_Init(void)
 		"CREATE TABLE IF NOT EXISTS mail_template (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE, name TEXT DEFAULT '', sourcePlugin TEXT DEFAULT '', subjectTpl TEXT DEFAULT '', htmlTpl TEXT DEFAULT '', textTpl TEXT DEFAULT '', enabled INTEGER DEFAULT 1, remark TEXT DEFAULT '', createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0);"
 		"CREATE TABLE IF NOT EXISTS mail_task (id INTEGER PRIMARY KEY AUTOINCREMENT, memberId INTEGER DEFAULT 0, toEmail TEXT DEFAULT '', templateCode TEXT DEFAULT '', subject TEXT DEFAULT '', htmlBody TEXT DEFAULT '', textBody TEXT DEFAULT '', payloadJson TEXT DEFAULT '', sourcePlugin TEXT DEFAULT '', bizType TEXT DEFAULT '', bizId INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', retryCount INTEGER DEFAULT 0, maxRetryCount INTEGER DEFAULT 0, nextRetryAt INTEGER DEFAULT 0, errorMessage TEXT DEFAULT '', createTime INTEGER DEFAULT 0, updateTime INTEGER DEFAULT 0, sendTime INTEGER DEFAULT 0);"
 		"CREATE TABLE IF NOT EXISTS mail_log (id INTEGER PRIMARY KEY AUTOINCREMENT, taskId INTEGER DEFAULT 0, memberId INTEGER DEFAULT 0, toEmail TEXT DEFAULT '', status TEXT DEFAULT '', responseText TEXT DEFAULT '', errorMessage TEXT DEFAULT '', createTime INTEGER DEFAULT 0);"
-		"CREATE INDEX IF NOT EXISTS idx_mail_task_due ON mail_task(status, nextRetryAt);", NULL, NULL, NULL) == SQLITE_OK;
+		"CREATE INDEX IF NOT EXISTS idx_mail_task_due ON mail_task(status, nextRetryAt);"
+		"CREATE INDEX IF NOT EXISTS idx_mail_log_task ON mail_log(taskId);", NULL, NULL, NULL) == SQLITE_OK;
 }
 
 static void Mail_Start(void)
