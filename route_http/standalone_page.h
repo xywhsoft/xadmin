@@ -4,7 +4,8 @@ static void Standalone_ReplyJson(XS_ResponseObject resp, xvalue* ret)
 {
 	size_t size = 0;
 	char* json = xrtJsonStringify(ret, false, &size);
-	xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
+	if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
+	else xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"encode page failed\"}", 0);
 	xrtFree(json);
 	xrtValueRelease(ret);
 }
@@ -25,20 +26,35 @@ static void Standalone_ReplySuccess(XS_ResponseObject resp, xvalue* data)
 	Standalone_ReplyJson(resp, ret);
 }
 
-static xvalue* Standalone_RowToValue(sqlite3_stmt* stmt)
+/* 默认仍返回完整页面。列表可只取展示字段，编辑时在同一列表权限下按 ID 取一行。 */
+static sqlite3_stmt* Standalone_Query(int64 id, bool summary)
+{
+	sqlite3_stmt* stmt = DB_PageSQL(summary ? "id,title,status,uris,updateTime" :
+		"id,title,status,uris,header,useTemplate,content,cacheSeconds,createTime,updateTime",
+		"standalone_page WHERE status<>'deleted'", id > 0 ? " AND id=?" : " ORDER BY id DESC", NULL, 0);
+	if (stmt && id > 0 && sqlite3_bind_int64(stmt, 1, id) != SQLITE_OK) {
+		sqlite3_finalize(stmt);
+		return NULL;
+	}
+	return stmt;
+}
+
+static xvalue* Standalone_RowToValue(sqlite3_stmt* stmt, bool summary)
 {
 	xvalue* row = ValueObject();
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "status", (const char*)sqlite3_column_text(stmt, 2));
-	ValueSetText(row, "uris", (const char*)sqlite3_column_text(stmt, 3));
-	ValueSetText(row, "header", (const char*)sqlite3_column_text(stmt, 4));
-	ValueSetInt(row, "useTemplate", sqlite3_column_int(stmt, 5));
-	ValueSetText(row, "content", (const char*)sqlite3_column_text(stmt, 6));
-	ValueSetInt(row, "cacheSeconds", sqlite3_column_int64(stmt, 7));
-	ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 8), TIME_TEXT_DATETIME));
-	ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, 9), TIME_TEXT_DATETIME));
-	return row;
+	bool ok = row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
+		ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 1)) &&
+		ValueSetText(row, "status", (const char*)sqlite3_column_text(stmt, 2)) &&
+		ValueSetText(row, "uris", (const char*)sqlite3_column_text(stmt, 3));
+	if (!summary) ok = ok && ValueSetText(row, "header", (const char*)sqlite3_column_text(stmt, 4)) &&
+		ValueSetInt(row, "useTemplate", sqlite3_column_int(stmt, 5)) &&
+		ValueSetText(row, "content", (const char*)sqlite3_column_text(stmt, 6)) &&
+		ValueSetInt(row, "cacheSeconds", sqlite3_column_int64(stmt, 7)) &&
+		ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 8), TIME_TEXT_DATETIME));
+	if (ok && ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, summary ? 4 : 9), TIME_TEXT_DATETIME)))
+		return row;
+	xrtValueRelease(row);
+	return NULL;
 }
 
 // 独立页面管理列表页
@@ -51,21 +67,21 @@ void Request_View_Content_Page(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 // 独立页面列表 API
 void Request_Content_Pages(XS_ServerObject s, XS_HostObject h, XS_RequestObject r, XS_ResponseObject w, xvalue* sess)
 {
-	sqlite3_stmt* stmt = NULL;
-	xvalue* data = ValueArray();
-	int rc;
-
-	(void)s; (void)h; (void)r; (void)sess;
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT id,title,status,uris,header,useTemplate,content,cacheSeconds,createTime,updateTime "
-		"FROM standalone_page WHERE status <> 'deleted' ORDER BY id DESC",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		Standalone_ReplyError(w, "query pages failed");
-		xrtValueRelease(data);
+	int64 id;
+	if (XA_ReadQueryInteger(r, "pageId", &id) && id <= 0) {
+		Standalone_ReplyError(w, "invalid page id");
 		return;
 	}
-	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
-		ValueArrayOwn(data, Standalone_RowToValue(stmt));
+	bool summary = XA_QueryInteger(r, "summary") == 1;
+	sqlite3_stmt* stmt = Standalone_Query(id, summary);
+	xvalue* data = ValueArray();
+	int rc = SQLITE_ERROR;
+
+	(void)s; (void)h; (void)sess;
+	while (stmt && data && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		xvalue* row = Standalone_RowToValue(stmt, summary);
+		if (!row || !ValueArrayOwn(data, row)) break;
+	}
 	if (sqlite3_finalize(stmt) != SQLITE_OK || rc != SQLITE_DONE) {
 		xrtValueRelease(data);
 		Standalone_ReplyError(w, "query pages failed");
@@ -86,23 +102,12 @@ void Request_Content_Page(XS_ServerObject s, XS_HostObject h, XS_RequestObject r
 		Standalone_ReplyError(w, "invalid page id");
 		return;
 	}
-	if (sqlite3_prepare_v3(G_DB,
-		"SELECT id,title,status,uris,header,useTemplate,content,cacheSeconds,createTime,updateTime "
-		"FROM standalone_page WHERE id = ? AND status <> 'deleted'",
-		-1, 0, &stmt, NULL) != SQLITE_OK) {
-		Standalone_ReplyError(w, "query page failed");
-		return;
-	}
-	rc = sqlite3_bind_int64(stmt, 1, id);
-	if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
-	if (rc == SQLITE_ROW) {
-		xvalue* row = Standalone_RowToValue(stmt);
-		sqlite3_finalize(stmt);
-		Standalone_ReplySuccess(w, row);
-		return;
-	}
+	stmt = Standalone_Query(id, false);
+	rc = stmt ? sqlite3_step(stmt) : SQLITE_ERROR;
+	xvalue* row = rc == SQLITE_ROW ? Standalone_RowToValue(stmt, false) : NULL;
 	sqlite3_finalize(stmt);
-	Standalone_ReplyError(w, rc == SQLITE_DONE ? "page not found" : "query page failed");
+	if (row) Standalone_ReplySuccess(w, row);
+	else Standalone_ReplyError(w, rc == SQLITE_DONE ? "page not found" : "query page failed");
 }
 
 // 独立页面保存（POST）

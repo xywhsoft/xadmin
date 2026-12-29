@@ -110,6 +110,7 @@
 		var layer = layui.layer;
 		var allRows = [];
 		var editorIndex = 0;
+		var opening = false;
 
 		function textOf(value) {
 			return value == null ? "" : String(value);
@@ -135,27 +136,45 @@
 			});
 		}
 
-		function loadRows() {
-			fetch("/admin/content/pages", {
+		async function readPages(query) {
+			var response = await fetch("/admin/content/pages?" + query, {
 				credentials: "same-origin",
 				headers: { "Accept": "application/json" }
-			})
-			.then(function(response){ return response.json(); })
-			.then(function(result){
-				if ( !result || result.result !== true ) {
-					throw new Error((result && result.message) || "加载独立页面失败");
-				}
-				allRows = Array.isArray(result.data) ? result.data : [];
-				reloadRows();
-			})
-			.catch(function(error){
-				layer.msg(error.message || "加载独立页面失败", { icon: 2 });
-				allRows = [];
-				reloadRows();
 			});
+			var result = await response.json();
+			if ( !result || result.result !== true || !Array.isArray(result.data) ) {
+				throw new Error((result && result.message) || "加载独立页面失败");
+			}
+			return result.data;
 		}
 
-		function openEditor(row) {
+		async function loadRows() {
+			try {
+				allRows = await readPages("summary=1");
+			} catch (error) {
+				layer.msg(error.message || "加载独立页面失败", { icon: 2 });
+				allRows = [];
+			}
+			reloadRows();
+		}
+
+		async function openEditor(row) {
+			if ( opening || editorIndex ) return;
+			if ( row && typeof row.content !== "string" ) {
+				opening = true;
+				try {
+					var pages = await readPages("pageId=" + row.id);
+					if ( pages.length !== 1 || pages[0].id !== row.id || typeof pages[0].content !== "string" ) {
+						throw new Error("页面已删除或加载失败，请刷新列表");
+					}
+					row = pages[0];
+				} catch (error) {
+					layer.msg(error.message || "加载独立页面失败", { icon: 2 });
+					return;
+				} finally {
+					opening = false;
+				}
+			}
 			var data = row || {
 				id: 0,
 				title: "",

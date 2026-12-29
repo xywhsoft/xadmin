@@ -78,12 +78,20 @@ def checks(site, port):
         draft_id = api('POST', SAVE, {'title': 'Draft', 'status': 'draft', 'uris': PRIMARY,
                                      'content': 'draft'})['id']
         api('GET', f'{PAGE}?id={draft_id}')
-        assert len(api('GET', PAGES)) == 3
+        pages = api('GET', PAGES)
+        assert len(pages) == 3 and pages[1] == detail
+        fields = ('id', 'title', 'status', 'uris', 'updateTime')
+        summary = api('GET', PAGES + '?summary=1')
+        assert summary == [{key: page[key] for key in fields} for page in pages]
+        assert api('GET', f'{PAGES}?pageId={page_id}') == [detail]
+        assert api('GET', f'{PAGES}?summary=1&pageId={draft_id}') == summary[:1]
+        api('GET', PAGES + '?pageId=9223372036854775808', ok=False)
 
         newer = api('POST', SAVE, {'title': 'Duplicate URI', 'status': 'enabled', 'uris': PRIMARY,
                                   'content': 'newest'})['id']
         check_page(PRIMARY, 'newest')
         api('POST', DELETE, {'id': newer})
+        assert api('GET', f'{PAGES}?pageId={newer}') == []
         check_page(PRIMARY, RAW, 'text/plain; charset=utf-8')
 
         # Keep an overlapping binding in the DB across restart. The admin
