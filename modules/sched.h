@@ -1366,6 +1366,7 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 	sqlite3_stmt *row = NULL, *update = NULL;
 	size_t count = ids && xrtValueType(ids) == XVALUE_ARRAY ? xrtValueCount(ids) : single > 0;
 	size_t changed = 0;
+	bool unchanged = false;
 	const char* reason = "任务不存在";
 	const char* sql = remove ?
 		"UPDATE sched_task SET isDelete=1,enabled=0,nextRunAt=0,pendingRun=0,retryState=0,updateTime=?1 "
@@ -1382,9 +1383,13 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 		return false;
 	}
 	int64 now = XAdmin_UnixNowUs();
-	bool ok = sqlite3_prepare_v3(G_DB,
-		"SELECT systemKey IS NOT NULL,isRunning OR runningCount>0," SCHED_TIME_COLUMNS " "
-		"FROM sched_task WHERE id=? AND isDelete=0", -1, 0, &row, NULL) == SQLITE_OK &&
+	/* 重复启用不能推迟下一次触发或重试。停用仍须修复遗留的排队和重试状态。 */
+#define SCHED_CHANGE_ROW(fields) "SELECT systemKey IS NOT NULL," fields " FROM sched_task WHERE id=? AND isDelete=0"
+	const char* check = remove ? SCHED_CHANGE_ROW("isRunning OR runningCount>0") :
+		enabled ? SCHED_CHANGE_ROW("enabled=1 AND (nextRunAt>0 OR isRunning OR runningCount>0 OR pendingRun=1)," SCHED_TIME_COLUMNS) :
+		SCHED_CHANGE_ROW("enabled=0 AND nextRunAt=0 AND pendingRun=0 AND retryState=0");
+#undef SCHED_CHANGE_ROW
+	bool ok = sqlite3_prepare_v3(G_DB, check, -1, 0, &row, NULL) == SQLITE_OK &&
 		sqlite3_prepare_v3(G_DB, sql, -1, 0, &update, NULL) == SQLITE_OK;
 	for (size_t i = 0; ok && i < count; ++i) {
 		int64 id = ids ? ValueArrayInt(ids, i) : single;
@@ -1393,9 +1398,12 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 		int rc = sqlite3_bind_int64(row, 1, id);
 		if (rc == SQLITE_OK) rc = sqlite3_step(row);
 		if (rc != SQLITE_ROW && rc != SQLITE_DONE) { ok = false; break; }
-		if (rc == SQLITE_DONE || sqlite3_column_int(row, 0) || (remove && sqlite3_column_int(row, 1))) {
-			if (rc == SQLITE_ROW) reason = sqlite3_column_int(row, 0) ?
-				"此系统任务由全局配置管理，请在设置中调整" : "运行中的任务不能删除";
+		if (rc == SQLITE_DONE || sqlite3_column_int(row, 0) || sqlite3_column_int(row, 1)) {
+			if (rc == SQLITE_ROW) {
+				if (sqlite3_column_int(row, 0)) reason = "此系统任务由全局配置管理，请在设置中调整";
+				else if (remove) reason = "运行中的任务不能删除";
+				else unchanged = true;
+			}
 			sqlite3_reset(row);
 			continue;
 		}
@@ -1414,8 +1422,8 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 	}
 	if (ids) *message = xrtFormat("%s %lld 个任务，跳过 %lld 个", remove ? "已删除" : "已更新",
 		(long long)changed, (long long)(count - changed));
-	else *message = xrtStrDup(!changed ? reason : remove ? "任务已删除" : enabled ? "任务已启用" : "任务已停用");
-	return changed > 0;
+	else *message = xrtStrDup(!changed && !unchanged ? reason : remove ? "任务已删除" : enabled ? "任务已启用" : "任务已停用");
+	return changed > 0 || unchanged;
 }
 
 static bool Sched_CopyTask(int64 id, str* message, int64* taskId)

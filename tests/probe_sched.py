@@ -133,6 +133,30 @@ def main():
         with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
             rows = db.execute("SELECT name,parallelLimit FROM sched_task WHERE name IN ('probe-limits','bad-limit')")
             assert rows.fetchall() == [('probe-limits', 2**31 - 1)]
+            task_id = db.execute("SELECT id FROM sched_task WHERE name='probe-limits'").fetchone()[0]
+            toggle = f'/admin/sched/task/enable?id={task_id}&enabled='
+            batch = '/admin/sched/task/batch_enable'
+            def switch(path, body=None):
+                result = json.loads(r(PORT, 'POST', path, body, ck)[2])
+                assert result['result'], result
+
+            # Idempotent switches must not rewrite a live deadline or a pending retry.
+            due = time.time_ns() // 1000 + 3600 * 1000000
+            db.execute('UPDATE sched_task SET enabled=1,nextRunAt=?,updateTime=1 WHERE id=?', (due, task_id))
+            db.commit()
+            switch(batch, {'ids': [task_id, task_id], 'enabled': 1})
+            switch(toggle + '1')
+            assert db.execute('SELECT nextRunAt,updateTime FROM sched_task WHERE id=?', (task_id,)).fetchone() == (due, 1)
+            db.execute('UPDATE sched_task SET retryState=1 WHERE id=?', (task_id,))
+            db.commit()
+            switch(toggle + '1')
+            assert db.execute('SELECT nextRunAt,retryState FROM sched_task WHERE id=?', (task_id,)).fetchone() == (due, 1)
+            switch(toggle + '0')
+            db.execute('UPDATE sched_task SET updateTime=1 WHERE id=?', (task_id,))
+            db.commit()
+            switch(batch, {'ids': [task_id], 'op': 'disable'})
+            assert db.execute('SELECT updateTime,nextRunAt,retryState FROM sched_task WHERE id=?', (task_id,)).fetchone() == (1, 0, 0)
+            print('PASS repeated scheduler toggles preserve deadlines and retry state without rewriting tasks')
 
         # 校验失败分支（缺代码）
         s, _, b = r(PORT, 'POST', '/admin/sched/task/save', {
