@@ -1314,6 +1314,7 @@ static bool Sched_CommitChanges(bool ok, bool changed)
 static bool Sched_ImportTasks(xvalue* tasks, const char* policy, int64* imported, int64* skipped, int64* failed)
 {
 	sqlite3_stmt *find = NULL, *insert = NULL, *update = NULL;
+	xmap* suffixes = NULL;
 	bool array = xrtValueType(tasks) == XVALUE_ARRAY;
 	size_t count = array ? ValueCount(tasks) : 1;
 	bool rename = Sched_TextEquals(policy, "rename");
@@ -1328,16 +1329,22 @@ static bool Sched_ImportTasks(xvalue* tasks, const char* policy, int64* imported
 			!name.Size || memchr(name.Data, 0, name.Size)) { (*failed)++; continue; }
 		const char* base = (const char*)name.Data;
 		str copy = NULL;
-		int64 id = 0;
-		for (int suffix = 1; ; ++suffix) {
+		int64 id = 0, *suffix = NULL;
+		for (;;) {
 			int rc = sqlite3_bind_text(find, 1, copy ? copy : base, -1, SQLITE_STATIC);
 			if (rc == SQLITE_OK) rc = sqlite3_step(find);
 			id = rc == SQLITE_ROW ? sqlite3_column_int64(find, 0) : 0;
 			DB_ResetStatement(find);
 			if (rc != SQLITE_ROW && rc != SQLITE_DONE) ok = false;
 			if (!id || !rename) break;
+			/* 同一写事务内已占用的编号不会释放。只为重名项记录进度，仍逐个核对候选名。 */
+			if (!suffix) {
+				if (!suffixes) suffixes = xrtMapCreate(sizeof(*suffix));
+				suffix = suffixes ? xrtMapGetOrAdd(suffixes, KeyViewN(base, name.Size), NULL) : NULL;
+				if (!suffix) { ok = false; break; }
+			}
 			xrtFree(copy);
-			copy = suffix == 1 ? xrtFormat("%s - 导入副本", base) : xrtFormat("%s - 导入副本 %d", base, suffix);
+			copy = ++*suffix == 1 ? xrtFormat("%s - 导入副本", base) : xrtFormat("%s - 导入副本 %lld", base, (long long)*suffix);
 			if (!copy) { ok = false; break; }
 		}
 		if (ok && id && !overwrite) (*skipped)++;
@@ -1345,8 +1352,10 @@ static bool Sched_ImportTasks(xvalue* tasks, const char* policy, int64* imported
 			SchedTaskSnapshot task = {0};
 			Sched_BorrowTask(item, &task);
 			if (copy) task.sName = copy;
-			if (!Sched_TaskIsValidForSave(&task, NULL)) (*failed)++;
-			else {
+			if (!Sched_TaskIsValidForSave(&task, NULL)) {
+				if (suffix) --*suffix; /* 未写入的候选名留给下一项。 */
+				(*failed)++;
+			} else {
 				ok = Sched_WriteTask(id ? &update : &insert, &task, id, false);
 				if (ok) (*imported)++;
 			}
@@ -1356,6 +1365,7 @@ static bool Sched_ImportTasks(xvalue* tasks, const char* policy, int64* imported
 	sqlite3_finalize(find);
 	sqlite3_finalize(insert);
 	sqlite3_finalize(update);
+	xrtMapDestroy(suffixes);
 	return Sched_CommitChanges(ok, *imported > 0);
 }
 

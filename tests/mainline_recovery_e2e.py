@@ -443,6 +443,14 @@ def main():
         renamed = admin('POST', transfer, dict(tasks=[record, record], conflictPolicy='rename'))
         assert renamed['count'] == 2 and exported(query='?search=other') == [
             'other', 'other - 导入副本', 'other - 导入副本 2']
+        left, right = (dict(record, name='merge-' + key) for key in ('a', 'b'))
+        copies = [left, right, dict(left, name='merge-a - 导入副本 2'), left, right,
+                  dict(left, codeText=''), right, left]
+        renamed = admin('POST', transfer, dict(tasks=copies, conflictPolicy='rename'), False)
+        assert (renamed['count'], renamed['failed']) == (7, 1)
+        assert exported(query='?search=merge-') == [
+            'merge-a', 'merge-b', 'merge-a - 导入副本 2', 'merge-a - 导入副本',
+            'merge-b - 导入副本', 'merge-b - 导入副本 2', 'merge-a - 导入副本 3']
         admin('POST', transfer, dict(record, codeText='@echo replaced', conflictPolicy='overwrite'))
         assert sql('SELECT codeText FROM sched_task WHERE id IN (?,?) ORDER BY id', (once, other)) == [
             (task['codeText'],), ('@echo replaced',)]
