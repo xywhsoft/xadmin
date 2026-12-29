@@ -126,6 +126,24 @@ def check_form_limit(site, port, cookie):
             assert status == 500 and not reply['result'] and 'data' not in reply
     print('PASS form response limit, escaped values and recovery')
 
+    # The six-byte preview cuts through a UTF-8 character. Keep only the complete prefix.
+    key = 'field_' * 8 + 'ToKeN'
+    for text in ('\t' * 33000, 'ready'):
+        value = {'text': text, 'cp_url': 'demo中文例', key: '123456789', 'small_pwd': 'tiny'}
+        field = {'name': 'preview', 'value': [value, None, {}]}
+        source = {'namespace': 'diagnostic', 'classList': [{'options': [field]}]}
+        (site / 'data/options/diagnostic.json').write_text(json.dumps(source), encoding='utf-8')
+        saved = request(port, 'POST', '/admin/option', {'file': 'example.json', 'data': {'input_text': 'ok'}}, cookie)
+        assert json.loads(saved[2])['result']
+        status, _, raw = request(port, 'GET', '/admin/trace/option', cookie=cookie)
+        reply = json.loads(raw)
+        if text == 'ready':
+            expected = {'text': text, 'cp_url': 'demo' + '*' * 9, key: '123456***', 'small_pwd': '****'}
+            assert status == 200 and reply['data']['diagnostic']['preview'] == [expected, None, {}]
+        else:
+            assert status == 500 and not reply['result'] and 'data' not in reply
+    print('PASS diagnostic JSON limit, complete UTF-8 previews and full field names')
+
 
 def check_menu_tree(port, db, cookie):
     check_option_order(port, db, cookie)

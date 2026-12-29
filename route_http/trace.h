@@ -14,97 +14,53 @@ static xvalue* Trace_SessionSummary(const xvalue* sessions)
 	return summary;
 }
 
-/* 配置脱敏只读遍历源结构，逐节点重建快照，不修改共享缓存。 */
-static bool Trace_ShouldMask(const char* name)
+/* 按完整键名匹配。兼容旧实现将 cp_url 后的零字节视为键名结束。 */
+static bool Trace_ShouldMask(xstrview name)
 {
-	char lower[40];
-	size_t k;
-	for (k = 0; name[k] && k < sizeof(lower) - 1; k++)
-		lower[k] = (name[k] >= 'A' && name[k] <= 'Z') ? (char)(name[k] + 32) : name[k];
-	lower[k] = '\0';
-	return (strstr(lower, "pass") != NULL || strstr(lower, "pwd") != NULL
-		|| strstr(lower, "secret") != NULL || strstr(lower, "token") != NULL
-		|| strcmp(lower, "cp_url") == 0);
+	return xrtStrCaseContains(name, XRT_STR_LITERAL("pass")) ||
+		xrtStrCaseContains(name, XRT_STR_LITERAL("pwd")) ||
+		xrtStrCaseContains(name, XRT_STR_LITERAL("secret")) ||
+		xrtStrCaseContains(name, XRT_STR_LITERAL("token")) ||
+		xrtStrCaseEqual(name, XRT_STR_LITERAL("cp_url")) ||
+		xrtStrCaseStarts(name, XRT_STR_LITERAL("cp_url\0"));
 }
 
-static xvalue* Trace_MaskedString(const xvalue* src)
+static bool Trace_WriteMask(xjsonwriter* writer, const xvalue* value)
 {
 	xstrview text;
-	char buf[48];
-	size_t keep, rest, j;
-	if (!xrtValueGetString(src, &text)) return NULL;
-	keep = text.Size > 6 ? 6 : 0;
-	rest = text.Size - keep;
-	if (rest > 24) rest = 24;
+	if (!xrtValueGetString(value, &text)) return false;
+	/* 可见前缀不超过六个字节，不能切断 UTF-8 字符。 */
+	size_t keep = text.Size > 6 ? 6 : 0;
+	if (keep && memchr(text.Data, 0, keep)) keep = 0;
+	while (keep && ((unsigned char)text.Data[keep] & 0xc0) == 0x80) --keep;
+	size_t hidden = text.Size - keep;
+	if (hidden > 24) hidden = 24;
+	char buf[30];
 	if (keep) memcpy(buf, text.Data, keep);
-	for (j = 0; j < rest; j++) buf[keep + j] = '*';
-	buf[keep + rest] = '\0';
-	return xrtValueString(xrtStrView(buf));
+	memset(buf + keep, '*', hidden);
+	return xrtJsonWriterString(writer, xrtStrViewN(buf, keep + hidden));
 }
 
-static xvalue* Trace_SnapshotMasked(const xvalue* src)
+/* 在请求锁内只读遍历配置，直接写入带上限的响应，失败时丢弃整页。 */
+static bool Trace_WriteOption(xjsonwriter* writer, const xvalue* value)
 {
+	xvaluetype type = xrtValueType(value);
+	bool object = type == XVALUE_OBJECT;
+	if (!object && type != XVALUE_ARRAY) return xrtJsonWriterValue(writer, value);
+	if (!(object ? xrtJsonWriterObject(writer) : xrtJsonWriterArray(writer))) return false;
 	xvalueiter it = {0};
+	if (!xrtValueIterBegin(value, &it)) return false;
 	xvaluekey key;
 	xvalue* child;
-	xvaluetype type;
-
-	if (!src) return NULL;
-	type = xrtValueType(src);
-	if (type == XVALUE_OBJECT) {
-		xvalue* obj = xrtValueObject();
-		if (!obj) return NULL;
-		if (xrtValueIterBegin(src, &it)) {
-			while ((child = xrtValueIterNext(&it, &key)) != NULL) {
-				char name[40];
-				size_t n = key.String.Size < sizeof(name) - 1 ? key.String.Size : sizeof(name) - 1;
-				memcpy(name, key.String.Data, n);
-				name[n] = '\0';
-				if (Trace_ShouldMask(name) && xrtValueType(child) == XVALUE_STRING) {
-					xvalue* masked = Trace_MaskedString(child);
-					if (masked) xrtValueObjectSetNew(obj, key.String, masked);
-				} else {
-					xvalue* rebuilt = Trace_SnapshotMasked(child);
-					if (rebuilt) xrtValueObjectSetNew(obj, key.String, rebuilt);
-				}
-			}
-			xrtValueIterEnd(&it);
-		}
-		return obj;
+	size_t count = 0;
+	while ((child = xrtValueIterNext(&it, &key)) != NULL) {
+		if (object && !xrtJsonWriterName(writer, key.String)) break;
+		bool mask = object && xrtValueType(child) == XVALUE_STRING && Trace_ShouldMask(key.String);
+		if (!(mask ? Trace_WriteMask(writer, child) : Trace_WriteOption(writer, child))) break;
+		++count;
 	}
-	if (type == XVALUE_ARRAY) {
-		xvalue* arr = xrtValueArray();
-		size_t i, count = xrtValueCount(src);
-		if (!arr) return NULL;
-		for (i = 0; i < count; i++) {
-			xvalue* rebuilt = Trace_SnapshotMasked(xrtValueArrayGet(src, i));
-			if (rebuilt) xrtValueArrayAppendNew(arr, rebuilt);
-		}
-		return arr;
-	}
-	/* 标量：按类型重建（无变异、无共享） */
-	{
-		xstrview text;
-		bool b;
-		int64 i64;
-		double f;
-		switch (type) {
-		case XVALUE_STRING:
-			if (!xrtValueGetString(src, &text)) return NULL;
-			return xrtValueString(text);
-		case XVALUE_BOOL:
-			if (!xrtValueGetBool(src, &b)) return NULL;
-			return xrtValueBool(b);
-		case XVALUE_INT:
-			if (!xrtValueGetInt(src, &i64)) return NULL;
-			return xrtValueInt(i64);
-		case XVALUE_FLOAT:
-			if (!xrtValueGetFloat(src, &f)) return NULL;
-			return xrtValueFloat(f);
-		default:
-			return xrtValueNull();
-		}
-	}
+	xrtValueIterEnd(&it);
+	return count == ValueCount(value) && xrtJsonWriterEnd(writer);
 }
 
 // 获取全局缓存概览
@@ -206,20 +162,22 @@ void Request_Trace_Option(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		return;
 	}
 
-	xvalue* tblRet = ValueObject();
-
-	if ( G_Option == NULL ) {
-		ValueSetBool(tblRet, "result", false);
-		ValueSetText(tblRet, "message", "Option 缓存不存在");
-	} else {
-		ValueSetBool(tblRet, "result", true);
-		/* M4：口令类配置值打码的只读重建快照 */
-		{
-			xvalue* optionSnap = Trace_SnapshotMasked(G_Option);
-			ValueSetOwn(tblRet, "data", optionSnap ? optionSnap : ValueObject());
-		}
+	if (!G_Option) {
+		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Option 缓存不存在\"}", 0);
+		return;
 	}
-	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
+	xjsonwriteconfig config = Http_JsonConfig(objResp);
+	xjsonwriter* writer = xrtJsonWriterCreate(&config);
+	size_t size = 0;
+	bool ok = writer && xrtJsonWriterObject(writer) &&
+		xrtJsonWriterName(writer, XRT_STR_LITERAL("result")) && xrtJsonWriterBool(writer, true) &&
+		xrtJsonWriterName(writer, XRT_STR_LITERAL("data")) && Trace_WriteOption(writer, G_Option) &&
+		xrtJsonWriterEnd(writer) && xrtJsonWriterFinish(writer);
+	char* json = ok ? xrtJsonWriterTake(writer, &size) : NULL;
+	xrtJsonWriterFree(writer);
+	if (json) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, size);
+	else Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, NULL);
+	xrtFree(json);
 }
 
 // 获取权限相关缓存数据
