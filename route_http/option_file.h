@@ -4,19 +4,13 @@
  * 菜单写入复用菜单编辑器的绑定和校验。 */
 static void OptionFile_ReplyMessage(XS_ResponseObject objResp, bool bResult, str sMessage)
 {
-	xvalue* tblRet = ValueObject();
-	ValueSetBool(tblRet, "result", bResult);
-	ValueSetText(tblRet, "message", sMessage ? sMessage : (bResult ? (str)"操作成功" : (str)"操作失败"));
-	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
+	Form_Reply(objResp, bResult, sMessage ? sMessage : bResult ? "操作成功" : "操作失败", NULL);
 }
 
 static void OptionFile_ReplyData(XS_ResponseObject objResp, xvalue* objData, str sMessage)
 {
-	xvalue* tblRet = ValueObject();
-	ValueSetBool(tblRet, "result", true);
-	ValueSetText(tblRet, "message", sMessage ? sMessage : (str)"获取成功");
-	ValueSetOwn(tblRet, "data", objData);
-	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
+	if (objData) Form_ReplySuccess(objResp, sMessage ? sMessage : "获取成功", objData);
+	else Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, NULL);
 }
 
 /* 列表行附带菜单挂载信息（href = /admin/view/option?file=xxx）。 */

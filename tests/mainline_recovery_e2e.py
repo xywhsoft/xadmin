@@ -112,9 +112,22 @@ def check_option_order(port, db, cookie):
     print('PASS option links fit between fixed menu items, append on overflow and fall back to Settings')
 
 
-def check_menu_tree(port, db):
-    _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
-    cookie = headers['Set-Cookie'].split(';')[0]
+def check_form_limit(site, port, cookie):
+    # The form includes demoData in both schema and values. Escaping can double it again.
+    file = site / 'data/forms/limit.json'
+    for value in ('x' * 33000, '\t' * 16500, 'small'):
+        file.write_text(json.dumps({'demoData': {'cell': value}}), encoding='utf-8')
+        status, headers, raw = request(port, 'GET', '/admin/form?file=limit.json', cookie=cookie)
+        reply = json.loads(raw)
+        assert headers['Content-Type'].startswith('application/json')
+        if value == 'small':
+            assert status == 200 and reply['data']['values']['cell'] == value
+        else:
+            assert status == 500 and not reply['result'] and 'data' not in reply
+    print('PASS form response limit, escaped values and recovery')
+
+
+def check_menu_tree(port, db, cookie):
     check_option_order(port, db, cookie)
     root = 2**32 + 12345
     with db:
@@ -259,7 +272,11 @@ def route_recovery():
         with limited_json(site, 65536), server(site, port):
             assert db.execute("SELECT authID,isBackend,needAuth,needLog FROM uris WHERE uri='/attachment'").fetchone() == (12,0,0,1)
             assert member_routes() == current
-            check_menu_tree(port, db)
+            _, headers, _ = request(port, 'POST', '/admin/login',
+                                    {'username': USER, 'password': client_hash(USER, PASSWORD)})
+            cookie = headers['Set-Cookie'].split(';')[0]
+            check_form_limit(site, port, cookie)
+            check_menu_tree(port, db, cookie)
     print('PASS route synchronization rollback, legacy rows and restart')
 
 

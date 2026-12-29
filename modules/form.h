@@ -333,32 +333,25 @@ static bool Form_SaveDemoData(const char* sFileName, xvalue* tblData, str* psErr
 }
 
 /* v1 的 xsHttpJsonValueTake 语义：接管并释放传入值。 */
-static void Form_ReplyJSONValue(XS_ResponseObject objResp, xvalue* tblRet)
+/* 接管 data，字段构造或编码失败时不发布不完整的结果。 */
+static void Form_Reply(XS_ResponseObject resp, bool result, const char* message, xvalue* data)
 {
-	size_t iRetSize = 0;
-	char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-	xrtFree(sRet);
-	xrtValueRelease(tblRet);
+	xvalue* reply = ValueObject();
+	bool ok = reply && ValueSetBool(reply, "result", result) &&
+		ValueSetText(reply, "message", message ? message : result ? "操作成功" : "请求失败");
+	if (data) ok = ValueSetOwn(reply, "data", data) && ok;
+	if (!ok) { xrtValueRelease(reply); reply = NULL; }
+	Http_ReplyJsonOwn(resp, HTTP_CT_JSON, reply);
 }
 
 static void Form_ReplyError(XS_ResponseObject objResp, const char* sMessage)
 {
-	xvalue* tblRet = ValueObject();
-	ValueSetBool(tblRet, "result", false);
-	ValueSetText(tblRet, "message", (str)(sMessage ? sMessage : "请求失败"));
-	Form_ReplyJSONValue(objResp, tblRet);
+	Form_Reply(objResp, false, sMessage, NULL);
 }
 
 static void Form_ReplySuccess(XS_ResponseObject objResp, const char* sMessage, xvalue* tblData)
 {
-	xvalue* tblRet = ValueObject();
-	ValueSetBool(tblRet, "result", true);
-	ValueSetText(tblRet, "message", (str)(sMessage ? sMessage : "操作成功"));
-	if ( tblData != NULL ) {
-		ValueSetOwn(tblRet, "data", tblData);
-	}
-	Form_ReplyJSONValue(objResp, tblRet);
+	Form_Reply(objResp, true, sMessage, tblData);
 }
 
 void Form_Init()
