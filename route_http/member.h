@@ -365,58 +365,7 @@ void Request_View_Member_Group_Add(XS_ServerObject objServer, XS_HostObject objH
 
 void Request_View_Member_Group_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, true)) return;
-		int64 id = XA_QueryInteger(objReq, "id");
-		xvalue* tblInfo = ValueObject();
-		xvalue* listAuth = xrtValueIntMap();
-		int bRow = false;
-		sqlite3_bind_int64(stmt_mgroup_get, 1, id);
-		if ( sqlite3_step(stmt_mgroup_get) == SQLITE_ROW ) {
-			bRow = true;
-			ValueSetInt(tblInfo, "id", id);
-			ValueSetText(tblInfo, "name", (str)sqlite3_column_text(stmt_mgroup_get, 1));
-			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_mgroup_get, 2));
-			ValueSetInt(tblInfo, "authLevel", sqlite3_column_int64(stmt_mgroup_get, 4));
-			str sAuthList = (str)sqlite3_column_text(stmt_mgroup_get, 3);
-			if ( sAuthList && strlen(sAuthList) > 2 ) {
-				xvalue* arrAuth = JsonParseN(sAuthList, 0);
-				if ( arrAuth && xrtValueType(arrAuth) == XVALUE_ARRAY ) {
-					for ( int i = 0; i < xrtValueCount(arrAuth); i++ ) {
-						int64 authID = ValueArrayInt(arrAuth, i);
-						if ( authID > 0 ) ValueMapSetBool(listAuth, authID, true);
-					}
-				}
-				xrtValueRelease(arrAuth);
-			}
-		}
-		sqlite3_reset(stmt_mgroup_get);
-		if ( !bRow ) {
-			xrtValueRelease(tblInfo);
-			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-			return;
-		}
-		xvalue* arrAuthGroups = xrtValueDeepClone(G_MemberCatalog.groups);
-		for ( int g = 1; g <= xrtValueCount(arrAuthGroups); g++ ) {
-			xvalue* tblGroup = xrtValueArrayGet(arrAuthGroups, (g) - 1);
-			xvalue* arrAuths = ValueGet(tblGroup, "auths");
-			if ( arrAuths && xrtValueType(arrAuths) == XVALUE_ARRAY ) {
-				for ( int a = 1; a <= xrtValueCount(arrAuths); a++ ) {
-					xvalue* tblAuth = xrtValueArrayGet(arrAuths, (a) - 1);
-					int64 authID = ValueInt(tblAuth, "id");
-					bool bCheck = ValueMapBool(listAuth, authID);
-					ValueSetText(tblAuth, "checked", bCheck ? (str)" checked" : (str)"");
-				}
-			}
-		}
-		xrtValueRelease(listAuth);
-		ValueSetOwn(tblInfo, "authGroups", arrAuthGroups);
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("member/group_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
-	} else { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); }
+	Auth_EditSubject(objReq, objResp, stmt_mgroup_get, &G_MemberCatalog, "member/group_edit.html");
 }
 
 static void Member_FillNamedRow(xvalue* row, sqlite3_stmt* stmt)

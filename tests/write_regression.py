@@ -447,6 +447,22 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             status, _, body = request(port, 'GET', f'/admin/view/{editor}/edit?id=1', cookie=cookie)
             assert status == 200 and body.count(('write_child_' + parent).encode()) == 1
             assert ('write_parent_' + parent).encode() not in body
+            # A checked item belongs only to the current editor. Reopen the
+            # same subject after changing the selection without reloading the catalog.
+            subjects = 'role' if child == 'auth' else 'memberGroup'
+            sid = execute(f"INSERT INTO {subjects}(name,authList,isDelete) VALUES('editor_check',?,0)",
+                          (json.dumps([child_id, child_id]),))
+            url = f'/admin/view/{editor}/edit?id={sid}'
+            try:
+                for checked in (True, False):
+                    status, _, html = request(port, 'GET', url, cookie=cookie)
+                    item, = [line for line in html.splitlines() if ('write_child_' + parent).encode() in line]
+                    assert status == 200 and (b' checked>' in item) == checked
+                    if checked:
+                        execute(f"UPDATE {subjects} SET authList='[]' WHERE id=?", (sid,))
+            finally:
+                execute(f'DELETE FROM {subjects} WHERE id=?', (sid,))
+            assert request(port, 'GET', url, cookie=cookie)[0] == 404
     print('PASS permission reassignment/deletion rollback and retry')
 
     plan = query('EXPLAIN QUERY PLAN SELECT count(*) FROM memberAuth WHERE groupID=? AND isDelete=0', (1,))

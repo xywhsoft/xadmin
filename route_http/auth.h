@@ -397,81 +397,75 @@ void Request_View_Auth_Role_Add(XS_ServerObject objServer, XS_HostObject objHost
 	}
 }
 
-// 获取 role 编辑页面视图
-void Request_View_Auth_Role_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+/* 只复制勾选项所在的数组和对象。未选中的权限沿用只读缓存。 */
+static bool Auth_SetCheckedGroups(xvalue* data, xvalue* groups, xvalue* ids)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, true)) return;
-		
-		// 获取参数
-		int64 id = XA_QueryInteger(objReq, "id");
-		
-		// 读取数据库中的记录，构建模板数据
-		xvalue* tblInfo = ValueObject();
-		xvalue* listAuth = xrtValueIntMap();
-		int bRow = false;
-		sqlite3_bind_int64(stmt_role_get, 1, id);
-		while ( sqlite3_step(stmt_role_get) == SQLITE_ROW ) {
-			ValueSetInt(tblInfo, "id", id);
-			ValueSetText(tblInfo, "name", (str)sqlite3_column_text(stmt_role_get, 1));
-			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_role_get, 2));
-			ValueSetInt(tblInfo, "authLevel", sqlite3_column_int64(stmt_role_get, 4));
-			// 解析权限分组列表 - 转换为 list 方便按ID索引
-			str sAuthList = (str)sqlite3_column_text(stmt_role_get, 3);
-			if ( sAuthList && (strlen(sAuthList) > 2) ) {
-				xvalue* arrAuth = JsonParseN(sAuthList, 0);
-				if ( arrAuth && (xrtValueType(arrAuth) == XVALUE_ARRAY) && (xrtValueCount(arrAuth) > 0) ) {
-					for ( int i = 0; i < xrtValueCount(arrAuth); i++ ) {
-						int64 authID = ValueArrayInt(arrAuth, i);
-						if ( authID > 0 ) {
-							ValueMapSetBool(listAuth, authID, true);
-						}
-					}
-				}
-				xrtValueRelease(arrAuth);
-			}
-			bRow = true;
-		}
-		sqlite3_reset(stmt_role_get);
-		if ( !bRow ) {
-			xrtValueRelease(tblInfo);
-			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-			return;
-		}
-		
-		// 标记已选中的权限 - 这里创建深拷贝副本，避免多线程写入同步问题
-		xvalue* arrAuthGroups = xrtValueDeepClone(G_AdminCatalog.groups);
-		for ( int g = 1; g <= xrtValueCount(arrAuthGroups); g++ ) {
-			xvalue* tblGroup = xrtValueArrayGet(arrAuthGroups, (g) - 1);
-			xvalue* arrAuths = ValueGet(tblGroup, "auths");
-			if ( arrAuths && (xrtValueType(arrAuths) == XVALUE_ARRAY) && (xrtValueCount(arrAuths) > 0) ) {
-				for ( int a = 1; a <= xrtValueCount(arrAuths); a++ ) {
-					xvalue* tblAuth = xrtValueArrayGet(arrAuths, (a) - 1);
-					int64 authID = ValueInt(tblAuth, "id");
-					bool bCheck = ValueMapBool(listAuth, authID);
-					ValueSetText(tblAuth, "checked", bCheck ? (str)" checked" : (str)"");
-				}
-			}
-		}
-		xrtValueRelease(listAuth);
-		ValueSetOwn(tblInfo, "authGroups", arrAuthGroups);
-		
-		// 构建页面并返回
-		size_t iSize = 0;
-		str sPage = MakePageWithTemplate("auth/role_edit.html", tblInfo, &iSize);
-		xrtValueRelease(tblInfo);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize);
-		xrtFree(sPage);
-		
-	} else {
-		
-		// 其他请求方法返回 404 页面
-		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		
+	if (!ValueCount(ids)) return ValueSetRef(data, "authGroups", groups);
+	xvalue* selected = xrtValueIntMap();
+	xvalue* result = xrtValueClone(groups);
+	bool ok = selected && result;
+	for (size_t i = 0; ok && i < ValueCount(ids); i++) {
+		int64 id = ValueArrayInt(ids, i);
+		if (id > 0) ok = ValueMapSetBool(selected, id, true);
 	}
+	for (size_t i = 0; ok && i < ValueCount(groups); i++) {
+		xvalue* group = xrtValueArrayGet(groups, i);
+		xvalue* items = ValueGet(group, "auths");
+		xvalue* choices = NULL;
+		for (size_t j = 0; ok && j < ValueCount(items); j++) {
+			xvalue* item = xrtValueArrayGet(items, j);
+			if (!ValueMapBool(selected, ValueInt(item, "id"))) continue;
+			if (!choices) choices = xrtValueClone(items);
+			xvalue* checked = xrtValueClone(item);
+			ok = choices && checked && ValueSetText(checked, "checked", " checked") &&
+				xrtValueArraySet(choices, j, checked);
+			xrtValueRelease(checked);
+		}
+		if (ok && choices) {
+			xvalue* copy = xrtValueClone(group);
+			ok = copy && ValueSetRef(copy, "auths", choices) && xrtValueArraySet(result, i, copy);
+			xrtValueRelease(copy);
+		}
+		xrtValueRelease(choices);
+	}
+	xrtValueRelease(selected);
+	if (!ok) { xrtValueRelease(result); return false; }
+	return ValueSetOwn(data, "authGroups", result);
 }
 
+static void Auth_EditSubject(XS_RequestObject req, XS_ResponseObject resp, sqlite3_stmt* stmt,
+	AuthCatalog* catalog, const char* page)
+{
+	int64 id = XA_QueryInteger(req, "id");
+	int rc = SQLITE_DONE;
+	if (xsReqMethodID(req) == XHTTP_METHOD_GET)
+		rc = stmt && sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	if (rc == SQLITE_DONE) {
+		DB_ResetStatement(stmt);
+		LoadPage(resp, 404, HTTP_CT_HTML, "status/404.html");
+		return;
+	}
+	xvalue* data = ValueObject();
+	xvalue* ids = rc == SQLITE_ROW ? Auth_GrantList(stmt, 3) : NULL;
+	bool ok = rc == SQLITE_ROW && data && ValueSetInt(data, "id", id) &&
+		ValueSetText(data, "name", (const char*)sqlite3_column_text(stmt, 1)) &&
+		ValueSetText(data, "desc", (const char*)sqlite3_column_text(stmt, 2)) &&
+		ValueSetInt(data, "authLevel", sqlite3_column_int64(stmt, 4));
+	DB_ResetStatement(stmt);
+	size_t size = 0;
+	char* html = ok && Auth_LoadCatalog(catalog, true) && Auth_SetCheckedGroups(data, catalog->groups, ids) ?
+		MakePageWithTemplate(page, data, &size) : NULL;
+	xrtValueRelease(ids);
+	xrtValueRelease(data);
+	if (html) xsHttpReplyAuto(resp, 200, HTTP_CT_HTML, html, size);
+	else xsHttpReplyAuto(resp, 500, HTTP_CT_HTML, "读取权限设置失败，请稍后重试", 0);
+	xrtFree(html);
+}
 
+void Request_View_Auth_Role_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+{
+	Auth_EditSubject(objReq, objResp, stmt_role_get, &G_AdminCatalog, "auth/role_edit.html");
+}
 
 static void Auth_FillRole(xvalue* row, sqlite3_stmt* stmt)
 {
