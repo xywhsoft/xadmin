@@ -269,9 +269,9 @@ static bool Notify_Init(void)
 		"", NULL, SQL_PREPARE_DEFAULT);
 	return notifyInbox.total && sqlite3_prepare_v3(G_DB,
 		"SELECT r.id,r.messageId,r.isRead,r.readTime,m.title,m.content,m.type,m.actionUrl,m.createTime "
-		"FROM (SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=1 "
+		"FROM notify_recipient r JOIN notify_message m ON m.id=r.messageId "
+		"WHERE r.id IN (SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=1 "
 		"UNION ALL SELECT id FROM notify_recipient WHERE memberId=?1 AND isDelete=0 AND (isRead IS 0)=0 "
-		"ORDER BY id DESC LIMIT ? OFFSET ?) page "
-		"JOIN notify_recipient r ON r.id=page.id JOIN notify_message m ON m.id=r.messageId ORDER BY r.id DESC",
+		"ORDER BY id DESC LIMIT ? OFFSET ?) ORDER BY r.id DESC",
 		-1, SQL_PREPARE_DEFAULT, &notifyInbox.rows, NULL) == SQLITE_OK;
 }
