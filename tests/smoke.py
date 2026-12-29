@@ -526,6 +526,17 @@ def checks(port, target, protected=False, functional_only=False):
     assert files['global.json']['locked'] is True and files['global.json']['canDelete'] is False
     assert files['global.json']['inMenu'] is True and files['global.json']['menuTitle']
     assert files['example.json']['inMenu'] is False
+    folder = target / 'data/options'
+    held = folder.rename(folder.with_name('options-held'))
+    try:
+        code, _, raw = request(port, 'GET', '/admin/option/files', cookie=cookie)
+        assert code == 500 and not json.loads(raw)['result'] and 'data' not in json.loads(raw)
+        folder.mkdir()
+        assert json.loads(request(port, 'GET', '/admin/option/files', cookie=cookie)[2])['data'] == []
+    finally:
+        if folder.exists():
+            folder.rmdir()
+        held.rename(folder)
     status, _, body = request(port, 'GET', '/admin/option/file?file=global.json', cookie=cookie)
     result = json.loads(body)
     assert result['result'] and result['data']['namespace'] == 'global' and result['data']['classList']
@@ -587,6 +598,12 @@ def checks(port, target, protected=False, functional_only=False):
         try:
             payload = {'file': saved.name, 'data': dict(definition, title='replacement')}
             status, _, body = request(port, 'POST', api, payload, cookie)
+            # An unreadable sibling could already own the requested namespace.
+            other = dict(payload, file='other.json')
+            refused = json.loads(request(port, 'POST', api, other, cookie)[2])
+            assert not refused['result'] and not (saved.parent / other['file']).exists()
+            code, _, raw = request(port, 'GET', '/admin/option/files', cookie=cookie)
+            assert code == 500 and 'data' not in json.loads(raw)
             # A different file can be saved but the unreadable file must not vanish from memory.
             change = {'file': 'example.json', 'data': {'input_text': 'during-lock'}}
             failed = json.loads(request(port, 'POST', '/admin/option', change, cookie)[2])

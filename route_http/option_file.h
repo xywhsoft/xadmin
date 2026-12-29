@@ -7,12 +7,6 @@ static void OptionFile_ReplyMessage(XS_ResponseObject objResp, bool bResult, str
 	Form_Reply(objResp, bResult, sMessage ? sMessage : bResult ? "操作成功" : "操作失败", NULL);
 }
 
-static void OptionFile_ReplyData(XS_ResponseObject objResp, xvalue* objData, str sMessage)
-{
-	if (objData) Form_ReplySuccess(objResp, sMessage ? sMessage : "获取成功", objData);
-	else Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, NULL);
-}
-
 /* 一次查询只探测在目录中出现的文件，重复挂载取 sort、id 最小的有效记录。 */
 static bool OptionFile_AttachMenuInfo(xvalue* files, size_t remaining)
 {
@@ -169,9 +163,10 @@ void Request_Option_Files(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		xvalue* arrData = Option_ListFiles();
 		if (!OptionFile_AttachMenuInfo(arrData, Http_JsonConfig(objResp).MaxOutputBytes)) {
 			xrtValueRelease(arrData);
-			arrData = NULL;
+			xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"code\":1,\"message\":\"读取设置文件列表失败\"}", 0);
+			return;
 		}
-		OptionFile_ReplyData(objResp, arrData, "设置文件列表获取成功");
+		Form_ReplySuccess(objResp, "设置文件列表获取成功", arrData);
 	} else {
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 	}
@@ -190,7 +185,7 @@ void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		else if (!Option_IsValidFileName(file)) OptionFile_ReplyMessage(objResp, false, "非法的文件名");
 		else if (method == XHTTP_METHOD_GET) {
 			xvalue* config = Form_LoadOption(file, objSession, objResp);
-			if (config) OptionFile_ReplyData(objResp, config, "设置文件获取成功");
+			if (config) Form_ReplySuccess(objResp, "设置文件获取成功", config);
 		} else {
 			str error = NULL;
 			bool ok = Option_DeleteFile(file, objSession, &error);

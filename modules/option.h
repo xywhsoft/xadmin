@@ -2,12 +2,7 @@
 typedef struct OptionNamespaceCheckContext {
 	str sNamespace;
 	str sExcludeFileName;
-	bool bFound;
 } OptionNamespaceCheckContext;
-
-typedef struct OptionListContext {
-	xvalue* arrFiles;
-} OptionListContext;
 
 static str Option_StrOrEmpty(str sText)
 {
@@ -520,44 +515,39 @@ static bool Option_BuildCache(xvalue* cache, xvalue* sources)
 	return rc == XDIR_NEXT_END;
 }
 
+/* 格式损坏的旧定义仍可出现在列表里。文件不可读时不能断言命名空间可用。 */
+static bool Option_ReadDefinitionFile(const char* path, xvalue** config)
+{
+	size_t size = 0;
+	bytes text = xrtFileReadAll(path, &size);
+	if (!text) return false;
+	*config = xrtJsonParse(xrtStrViewN((char*)text, size));
+	bool ok = *config || xrtErrorKind(xrtGetError()) != XERR_MEMORY;
+	xrtFree(text);
+	return ok;
+}
+
 static int Option_CheckNamespaceProc(const char* path, size_t size, bool directory, void* context)
 {
 	(void)size;
 	OptionNamespaceCheckContext* check = context;
 	const char* file = directory ? NULL : Option_JsonName(path);
 	if (!file || (check->sExcludeFileName && !strcmp(file, check->sExcludeFileName))) return false;
-	xvalue* config = JsonParseFile(path);
+	xvalue* config;
+	if (!Option_ReadDefinitionFile(path, &config)) return -1;
 	const char* ns = config ? ValueText(config, "namespace") : NULL;
-	check->bFound = ns && !strcmp(ns, check->sNamespace);
+	bool found = ns && !strcmp(ns, check->sNamespace);
 	xrtValueRelease(config);
-	return check->bFound;
+	return found;
 }
-
-bool Option_HasDuplicateNamespace(str sNamespace, str sExcludeFileName)
-{
-	OptionNamespaceCheckContext tCtx;
-
-	if ( (sNamespace == NULL) || (sNamespace[0] == '\0') ) {
-		return false;
-	}
-
-	tCtx.sNamespace = sNamespace;
-	tCtx.sExcludeFileName = sExcludeFileName;
-	tCtx.bFound = false;
-	DirScan(OptionPath, false, Option_CheckNamespaceProc, &tCtx);
-
-	return tCtx.bFound;
-}
-
-
 
 static int Option_ListFilesProc(const char* path, size_t size, bool directory, void* context)
 {
 	(void)size;
 	const char* file = directory ? NULL : Option_JsonName(path);
 	if (!file) return false;
-	OptionListContext* list = context;
-	xvalue* config = JsonParseFile(path);
+	xvalue* config;
+	if (!Option_ReadDefinitionFile(path, &config)) return -1;
 	const char* title = config ? ValueText(config, "title") : NULL;
 	bool locked = Option_IsLockedConfig(config);
 	xvalue* row = ValueObject();
@@ -570,20 +560,17 @@ static int Option_ListFilesProc(const char* path, size_t size, bool directory, v
 		ValueSetInt(row, "groupCount", config ? Option_CountGroups(config) : 0) &&
 		ValueSetInt(row, "fieldCount", config ? Option_CountFields(config) : 0);
 	xrtValueRelease(config);
-	if (ok) ok = ValueArrayOwn(list->arrFiles, row);
+	if (ok) ok = ValueArrayOwn(context, row);
 	else xrtValueRelease(row);
-	if (!ok) {
-		xrtValueRelease(list->arrFiles);
-		list->arrFiles = NULL;
-	}
-	return !ok;
+	return ok ? 0 : -1;
 }
 
 xvalue* Option_ListFiles()
 {
-	OptionListContext list = {ValueArray()};
-	if (list.arrFiles) DirScan(OptionPath, false, Option_ListFilesProc, &list);
-	return list.arrFiles;
+	xvalue* files = ValueArray();
+	if (files && !DirScanChecked(OptionPath, false, Option_ListFilesProc, files)) return files;
+	xrtValueRelease(files);
+	return NULL;
 }
 
 bool Option_ValidateConfig(str sFileName, xvalue* tblConfig, str* psError)
@@ -602,8 +589,10 @@ bool Option_ValidateConfig(str sFileName, xvalue* tblConfig, str* psError)
 		if ( psError ) *psError = xrtStrDup("namespace 不能为空");
 		return false;
 	}
-	if ( Option_HasDuplicateNamespace(sNamespace, sFileName) ) {
-		if ( psError ) *psError = xrtStrDup("namespace 已被其他配置文件占用");
+	OptionNamespaceCheckContext check = {sNamespace, sFileName};
+	int rc = DirScanChecked(OptionPath, false, Option_CheckNamespaceProc, &check);
+	if (rc) {
+		if (psError) *psError = xrtStrDup(rc < 0 ? "读取配置文件失败，无法检查 namespace" : "namespace 已被其他配置文件占用");
 		return false;
 	}
 
