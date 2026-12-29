@@ -598,12 +598,14 @@ static xvalue* Mail_QueueStatus(void)
 	return NULL;
 }
 
+/* 只在后台请求锁内使用，邮件工作线程使用独立连接。 */
+static sqlite3_stmt* G_MailInsert;
+
 static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const char* groupIds,
 	const char* subject, const char* content, str* outMessage, int64* created, int64* skipped)
 {
 	const xvalue* cfg = Mail_GlobalOption();
 	sqlite3_stmt* recipients = NULL;
-	sqlite3_stmt* stmt = NULL;
 	/* maxRetryCount 历来保存总尝试次数。配置只计首次投递之后的重试，0 也有效。 */
 	int64 retries, maxAttempts = Mail_GetInt(cfg, "mail_max_retry", 3);
 	xvalue* setting = ValueGet(cfg, "mail_retry_count");
@@ -623,36 +625,49 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 		if (outMessage) *outMessage = xrtStrDup("邮件主题和内容不能为空");
 		return false;
 	}
+	/* 每次绑定至多 16 位收件人，末批未绑定的位置为 NULL。OFFSET 0 阻止 SQLite
+	 * 展平子查询，只排序地址和时间，避免把每封邮件的正文也复制进排序表。 */
+	if (!G_MailInsert) G_MailInsert = XA_SQL(
+		"WITH batch(seq,mid,email,stamp) AS (VALUES "
+		"(0,?,?,?),(1,?,?,?),(2,?,?,?),(3,?,?,?),(4,?,?,?),(5,?,?,?),(6,?,?,?),(7,?,?,?),"
+		"(8,?,?,?),(9,?,?,?),(10,?,?,?),(11,?,?,?),(12,?,?,?),(13,?,?,?),(14,?,?,?),(15,?,?,?)) "
+		"INSERT INTO mail_task (memberId, toEmail, templateCode, subject, htmlBody, textBody, payloadJson, sourcePlugin, bizType, bizId, status, retryCount, maxRetryCount, nextRetryAt, errorMessage, createTime, updateTime, sendTime) "
+		"SELECT mid,email,'',?,'',?,'','','',0,'pending',0,?,0,'',stamp,stamp,0 "
+		"FROM (SELECT mid,email,stamp FROM batch WHERE mid IS NOT NULL ORDER BY seq LIMIT -1 OFFSET 0)");
+	sqlite3_stmt* stmt = G_MailInsert;
 	recipients = Notify_OpenRecipients(sendType, memberIds, groupIds, NULL);
 	/* 读取收件人前等待其他写入提交，避免读快照升级写锁时立即 SQLITE_BUSY。 */
-	if (!recipients || sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
+	if (!stmt || !recipients || sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
 		sqlite3_finalize(recipients);
 		if (outMessage) *outMessage = xrtStrDup("收件人构建失败");
 		return false;
 	}
-	if (sqlite3_prepare_v3(G_DB,
-		"INSERT INTO mail_task (memberId, toEmail, templateCode, subject, htmlBody, textBody, payloadJson, sourcePlugin, bizType, bizId, status, retryCount, maxRetryCount, nextRetryAt, errorMessage, createTime, updateTime, sendTime) "
-		"VALUES (?, ?, '', ?, '', ?, '', '', '', 0, 'pending', 0, ?, 0, '', ?, ?, 0)",
-		-1, 0, &stmt, NULL) != SQLITE_OK) goto cleanup;
-	sqlite3_bind_text(stmt, 3, subject, -1, SQLITE_STATIC);
-	sqlite3_bind_text(stmt, 4, content, -1, SQLITE_STATIC);
-	sqlite3_bind_int64(stmt, 5, maxAttempts);
-	int rc;
-	while ((rc = sqlite3_step(recipients)) == SQLITE_ROW) {
-		const char* email = (const char*)sqlite3_column_text(recipients, 1);
-		if (!Mail_EmailValid(email)) { skip++; continue; }
-		int64 now = XAdmin_UnixNowUs();
-		sqlite3_bind_int64(stmt, 1, sqlite3_column_int64(recipients, 0));
-		if (sqlite3_bind_text(stmt, 2, email, -1, SQLITE_TRANSIENT) != SQLITE_OK) goto cleanup;
-		sqlite3_bind_int64(stmt, 6, now);
-		sqlite3_bind_int64(stmt, 7, now);
-		if (sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(G_DB) != 1) goto cleanup;
-		sqlite3_reset(stmt);
-		made++;
+	int slots = sqlite3_bind_parameter_count(stmt) - 3, used = 0;
+	for (;;) {
+		int rc = sqlite3_step(recipients);
+		if (rc == SQLITE_ROW) {
+			const char* email = (const char*)sqlite3_column_text(recipients, 1);
+			if (!email && sqlite3_column_type(recipients, 1) != SQLITE_NULL) goto cleanup;
+			if (!Mail_EmailValid(email)) { skip++; continue; }
+			if (sqlite3_bind_int64(stmt, used + 1, sqlite3_column_int64(recipients, 0)) != SQLITE_OK ||
+				sqlite3_bind_text(stmt, used + 2, email, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+				sqlite3_bind_int64(stmt, used + 3, XAdmin_UnixNowUs()) != SQLITE_OK) goto cleanup;
+			used += 3;
+			if (used < slots) continue;
+		} else if (rc != SQLITE_DONE) goto cleanup;
+		if (used) {
+			if (sqlite3_bind_text(stmt, slots + 1, subject, -1, SQLITE_STATIC) != SQLITE_OK ||
+				sqlite3_bind_text(stmt, slots + 2, content, -1, SQLITE_STATIC) != SQLITE_OK ||
+				sqlite3_bind_int64(stmt, slots + 3, maxAttempts) != SQLITE_OK ||
+				!DB_Write(stmt, false) || sqlite3_changes(G_DB) != used / 3) goto cleanup;
+			made += used / 3;
+			used = 0;
+		}
+		if (rc == SQLITE_DONE) break;
 	}
-	ok = rc == SQLITE_DONE;
+	ok = true;
 cleanup:
-	sqlite3_finalize(stmt);
+	DB_ResetStatement(stmt);
 	sqlite3_finalize(recipients);
 	if (!ok || sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
 		if (!sqlite3_get_autocommit(G_DB)) sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
@@ -776,6 +791,8 @@ static void Mail_Start(void)
 
 void Mail_Unit(void)
 {
+	sqlite3_finalize(G_MailInsert);
+	G_MailInsert = NULL;
 	if (!G_MailThread) return;
 	xrtAtomic32Store(&G_MailStop, 1, XMEMORY_RELEASE);
 	xrtThreadWait(G_MailThread);

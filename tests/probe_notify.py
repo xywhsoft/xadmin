@@ -576,6 +576,21 @@ def main(tls=False):
                     send('all', ok=False)
                 assert counts() == before
                 sql('DROP TRIGGER skip')
+        # A skipped insert in the second batch must also roll back the first.
+        members = list(range(10035, 10000, -1))
+        with closing(sqlite3.connect(database)) as db, db:
+            db.executemany('INSERT INTO member(id,username,email,status,isDelete) VALUES(?,?,?,1,0)',
+                           [(i, f'batch{i}', f'{i}@example.invalid') for i in members])
+        recipients = ','.join(map(str, members[:16] + [9104, members[0]] + members[16:]))
+        before = counts()
+        sql(f'CREATE TRIGGER skip BEFORE INSERT ON mail_task WHEN NEW.memberId={members[16]} '
+            'BEGIN SELECT RAISE(IGNORE); END')
+        send('users', recipients, mail=True, ok=False)
+        assert counts() == before
+        sql('DROP TRIGGER skip')
+        assert send('users', recipients, mail=True) == {'created': 35, 'skipped': 1}
+        assert sql('SELECT memberId,toEmail FROM mail_task WHERE memberId>10000 ORDER BY id') == [
+            (i, f'{i}@example.invalid') for i in members]
         sql('UPDATE member SET status=0')
         before = counts()
         send('groups', f'{group},2', ok=False)
