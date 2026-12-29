@@ -115,7 +115,10 @@ def main():
         sql(f"INSERT INTO sqlite_sequence(name,seq) VALUES('content_model',{model_id-1})")
         ignored_write('INSERT ON content_model', spec)
         saved = call('content/save', dict(spec=spec, expectedRevision=0))
-        assert saved['revision'] == 1 and saved['id'] == model_id
+        assert saved['revision'] == 1 and saved['id'] == model_id and saved['appliedRevision'] == 0
+        assert sql('SELECT update_time FROM content_model') == [(saved['updateTime'],)]
+        sql('UPDATE content_model SET update_time=1710000000000000')
+        assert call('content/save', spec) == dict(saved, unchanged=True, updateTime=1710000000000000)
         assert call('content/generations?xid=' + xid) == []
         listing = call('content/types?limit=1')
         assert listing['count'] == 1 and listing['items'] == [call('content/type?xid=' + xid)]
@@ -138,6 +141,14 @@ def main():
         for event in ('UPDATE ON content_model', 'INSERT ON content_model_revision', 'INSERT ON content_model_pack'):
             ignored_write(event, changed)
         ignored_write('DELETE ON content_model_pack', dict(changed, capabilities=[]))
+        sql("CREATE TRIGGER invalidate_save AFTER INSERT ON content_model_revision "
+            "BEGIN UPDATE content_model SET status='deleted' WHERE id=NEW.model_id; END")
+        try:
+            call('content/save', changed, False)
+            assert sql("SELECT status,current_revision FROM content_model") == [('active', 1)]
+            assert sql("SELECT revision FROM content_model_revision") == [(1,)]
+        finally:
+            sql('DROP TRIGGER invalidate_save')
         with closing(sqlite3.connect(database)) as reader:
             reader.execute('BEGIN')
             reader.execute('SELECT * FROM content_model').fetchall()
@@ -172,7 +183,8 @@ def main():
         restore = dict(spec=dict(xid=xid), expectedRevision=3, restoreRevision=2)
         call('content/save', restore, False)
         restore['expectedRevision'] = 4
-        assert call('content/save', restore)['revision'] == 5
+        saved = call('content/save', restore)
+        assert (saved['revision'], saved['appliedRevision']) == (5, 4)
         restored = call('content/type?xid=' + xid)
         assert restored['title'] == 'Library' and restored['appliedRevision'] == 4
         assert restored['id'] == model_id

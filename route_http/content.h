@@ -103,11 +103,6 @@ void Request_Content_Save(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 	}
 	data = Content_SaveModelSpec(input, ValueHas(spec, "expectedRevision") ? ValueInt(spec, "expectedRevision") : -1, &error);
 	xrtValueRelease(prior);
-	if (data) {
-		xvalue* model = Content_GetModelByXid(xid);
-		if (model) ValueSetInt(data, "appliedRevision", ValueInt(model, "appliedRevision"));
-		xrtValueRelease(model);
-	}
 	xrtValueRelease(spec);
 	if (!data) { PluginRoute_SendResult(objResp, false, error ? error : "保存失败"); xrtFree(error); return; }
 	xrtFree(error);

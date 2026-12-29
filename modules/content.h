@@ -1203,24 +1203,28 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, int64 expected, str* error)
 		if (error) *error = xrtStrDup("sync capabilities failed");
 		return NULL;
 	}
-	if (!ContentDB_Commit()) {
-		if (!sqlite3_get_autocommit(G_DB)) ContentDB_Rollback();
-		xrtFree(specHash); xrtFree(specJson);
-		if (error) *error = xrtStrDup("保存修订提交失败，请稍后重试");
-		return NULL;
-	}
 saved:
+	/* 从同一修订读取实际的修改时间和应用状态，避免提交后重读整份模型。 */
+	stmt = XA_SQL("SELECT update_time,applied_revision FROM content_model "
+		"WHERE id=? AND xid=? AND current_revision=? AND spec_hash=? AND status<>'deleted'");
 	data = ValueObject();
-	ValueSetInt(data, "id", modelId);
-	ValueSetText(data, "xid", xid);
-	ValueSetInt(data, "revision", newRevision);
-	ValueSetInt(data, "fieldCount", fieldCount);
-	ValueSetInt(data, "updateTime", now);
-	if (unchanged) ValueSetBool(data, "unchanged", true);
-	ValueSetText(data, "specHash", specHash);
+	bool ok = data && stmt && sqlite3_bind_int64(stmt, 1, modelId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, xid, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 3, newRevision) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 4, specHash, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW &&
+		ValueSetInt(data, "id", modelId) && ValueSetText(data, "xid", xid) &&
+		ValueSetInt(data, "revision", newRevision) && ValueSetInt(data, "fieldCount", fieldCount) &&
+		ValueSetInt(data, "updateTime", sqlite3_column_int64(stmt, 0)) &&
+		(!unchanged || ValueSetBool(data, "unchanged", true)) && ValueSetText(data, "specHash", specHash) &&
+		ValueSetInt(data, "appliedRevision", sqlite3_column_int64(stmt, 1));
+	sqlite3_finalize(stmt);
 	xrtFree(specHash);
 	xrtFree(specJson);
-	return data;
+	if (ok && (unchanged || ContentDB_Commit())) return data;
+	if (!unchanged && !sqlite3_get_autocommit(G_DB)) ContentDB_Rollback();
+	xrtValueRelease(data);
+	if (error) *error = xrtStrDup(ok ? "保存修订提交失败，请稍后重试" : "无法确认保存的模型修订");
+	return NULL;
 }
 
 static bool Content_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col)
