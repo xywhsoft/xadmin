@@ -846,13 +846,18 @@ static void Content_BindText(sqlite3_stmt* stmt, int index, const char* text)
 	sqlite3_bind_text(stmt, index, text ? text : "", -1, SQLITE_TRANSIENT);
 }
 
-static int Content_CountFields(xvalue* spec)
+static xstrview Content_ModelText(const xvalue* spec, const char* key)
 {
-	xvalue* fields;
-	if (!spec || xrtValueType(spec) != XVALUE_OBJECT) return 0;
-	fields = ValueGet(spec, "fields");
-	if (fields && xrtValueType(fields) == XVALUE_ARRAY) return (int)ValueCount(fields);
-	return 0;
+	xstrview text = {0};
+	xrtValueGetString(ValueGet(spec, key), &text);
+	return text;
+}
+
+/* The request and serialized spec outlive both statements. Preserve embedded NULs in metadata. */
+static bool Content_BindView(sqlite3_stmt* stmt, int index, xstrview text)
+{
+	return text.Size <= INT_MAX &&
+		sqlite3_bind_text(stmt, index, text.Data ? text.Data : "", (int)text.Size, SQLITE_STATIC) == SQLITE_OK;
 }
 
 /* 同一事务内确认旧关联已清空。触发器可以跳过删除而不返回 SQL 错误。 */
@@ -1085,7 +1090,7 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, int64 expected, str* error)
 {
 	char* specJson; str specHash;
 	size_t specSize = 0;
-	str xid, name, title, ns, description, icon, tableName, generatedPluginXid, note;
+	const char *xid, *generatedPluginXid;
 	int64 modelId = 0, currentRevision = 0;
 	int fieldCount;
 	int64 now = XAdmin_UnixNowUs();
@@ -1097,27 +1102,18 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, int64 expected, str* error)
 		return NULL;
 	}
 	xid = ValueText(spec, "xid");
-	name = ValueText(spec, "name");
-	title = ValueText(spec, "title");
-	ns = ValueText(spec, "namespace");
-	description = ValueText(spec, "description");
-	if (!description) description = ValueText(spec, "desc");
-	icon = ValueText(spec, "icon");
-	tableName = ValueText(spec, "tableName");
-	if (!tableName) tableName = ValueText(spec, "table_name");
 	generatedPluginXid = ValueText(spec, "generatedPluginXid");
-	note = ValueText(spec, "note");
+	xstrview title = Content_ModelText(spec, "title");
 	if (!Content_IsValidXid(xid)) {
 		if (error) *error = xrtStrDup("invalid xid");
 		return NULL;
 	}
-	if (!name || !name[0]) name = xid;
-	if (!title || !title[0]) {
+	if (!title.Size) {
 		if (error) *error = xrtStrDup("title is required");
 		return NULL;
 	}
 	if (!Content_SpecValidate(spec, error)) return NULL;
-	fieldCount = Content_CountFields(spec);
+	fieldCount = (int)ValueCount(ValueGet(spec, "fields"));
 	specJson = xrtJsonStringify(spec, false, &specSize);
 	if (!specJson) {
 		if (error) *error = xrtStrDup("stringify spec failed");
@@ -1164,66 +1160,57 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, int64 expected, str* error)
 		return NULL;
 	}
 	if (unchanged) goto saved;
-	if (modelId > 0) {
-		if (sqlite3_prepare_v2(G_DB, "UPDATE content_model SET name=?,namespace=?,title=?,description=?,icon=?,table_name=?,field_count=?,current_revision=?,applied_revision=CASE WHEN COALESCE(NULLIF(generated_plugin_xid,''),xid)=COALESCE(NULLIF(?9,''),xid) THEN applied_revision ELSE 0 END,generated_plugin_xid=?9,spec_json=?,spec_hash=?,update_time=? "
-			"WHERE id=? AND xid=? AND current_revision=? AND status<>'deleted'", -1, &stmt, NULL) != SQLITE_OK) {
-			ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
-			if (error) *error = xrtStrDup("prepare update failed");
-			return NULL;
-		}
-		Content_BindText(stmt, 1, name);
-		Content_BindText(stmt, 2, ns);
-		Content_BindText(stmt, 3, title);
-		Content_BindText(stmt, 4, description);
-		Content_BindText(stmt, 5, icon);
-		Content_BindText(stmt, 6, tableName);
-		sqlite3_bind_int(stmt, 7, fieldCount);
-		sqlite3_bind_int(stmt, 8, newRevision);
-		Content_BindText(stmt, 9, generatedPluginXid);
-		Content_BindText(stmt, 10, specJson);
-		Content_BindText(stmt, 11, specHash);
-		sqlite3_bind_int64(stmt, 12, now);
-		sqlite3_bind_int64(stmt, 13, modelId);
-		Content_BindText(stmt, 14, xid);
-		sqlite3_bind_int64(stmt, 15, currentRevision);
-	} else {
-		if (sqlite3_prepare_v2(G_DB, "INSERT INTO content_model (xid,name,namespace,title,description,icon,table_name,status,field_count,current_revision,applied_revision,generated_plugin_xid,spec_json,spec_hash,create_time,update_time) VALUES (?,?,?,?,?,?,?,'active',?,1,0,?,?,?,?,?)", -1, &stmt, NULL) != SQLITE_OK) {
-			ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
-			if (error) *error = xrtStrDup("prepare insert failed");
-			return NULL;
-		}
-		Content_BindText(stmt, 1, xid);
-		Content_BindText(stmt, 2, name);
-		Content_BindText(stmt, 3, ns);
-		Content_BindText(stmt, 4, title);
-		Content_BindText(stmt, 5, description);
-		Content_BindText(stmt, 6, icon);
-		Content_BindText(stmt, 7, tableName);
-		sqlite3_bind_int(stmt, 8, fieldCount);
-		Content_BindText(stmt, 9, generatedPluginXid);
-		Content_BindText(stmt, 10, specJson);
-		Content_BindText(stmt, 11, specHash);
-		sqlite3_bind_int64(stmt, 12, now);
-		sqlite3_bind_int64(stmt, 13, now);
+	/* Insert and update share the same bindings for all model columns. */
+	stmt = XA_SQL(modelId > 0 ?
+		"UPDATE content_model SET name=?2,namespace=?3,title=?4,description=?5,icon=?6,table_name=?7,field_count=?8,"
+		"applied_revision=CASE WHEN COALESCE(NULLIF(generated_plugin_xid,''),xid)=COALESCE(NULLIF(?9,''),xid) "
+		"THEN applied_revision ELSE 0 END,generated_plugin_xid=?9,spec_json=?10,spec_hash=?11,update_time=?12,current_revision=?13 "
+		"WHERE xid=?1 AND id=?14 AND current_revision=?15 AND status<>'deleted'" :
+		"INSERT INTO content_model (xid,name,namespace,title,description,icon,table_name,field_count,generated_plugin_xid,"
+		"spec_json,spec_hash,create_time,update_time,current_revision,status,applied_revision) "
+		"VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?12,?13,'active',0)");
+	if (!stmt) {
+		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
+		if (error) *error = xrtStrDup(modelId > 0 ? "prepare update failed" : "prepare insert failed");
+		return NULL;
 	}
-	if (!XA_Done(stmt, true)) {
+	xstrview name = Content_ModelText(spec, "name");
+	xstrview description = Content_ModelText(spec, "description");
+	xstrview tableName = Content_ModelText(spec, "tableName");
+	xstrview json = xrtStrViewN(specJson, specSize);
+	bool written = sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) == SQLITE_OK &&
+		Content_BindView(stmt, 2, name.Size ? name : xrtStrView(xid)) &&
+		Content_BindView(stmt, 3, Content_ModelText(spec, "namespace")) &&
+		Content_BindView(stmt, 4, title) &&
+		Content_BindView(stmt, 5, description.Data ? description : Content_ModelText(spec, "desc")) &&
+		Content_BindView(stmt, 6, Content_ModelText(spec, "icon")) &&
+		Content_BindView(stmt, 7, tableName.Data ? tableName : Content_ModelText(spec, "table_name")) &&
+		sqlite3_bind_int(stmt, 8, fieldCount) == SQLITE_OK &&
+		Content_BindView(stmt, 9, xrtStrView(generatedPluginXid ? generatedPluginXid : "")) &&
+		Content_BindView(stmt, 10, json) && sqlite3_bind_text(stmt, 11, specHash, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 12, now) == SQLITE_OK && sqlite3_bind_int(stmt, 13, newRevision) == SQLITE_OK &&
+		(modelId <= 0 || (sqlite3_bind_int64(stmt, 14, modelId) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 15, currentRevision) == SQLITE_OK)) && DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	if (!written) {
 		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 		if (error) *error = xrtStrDup("save model failed");
 		return NULL;
 	}
 	if (modelId <= 0) modelId = sqlite3_last_insert_rowid(G_DB);
-	if (sqlite3_prepare_v2(G_DB, "INSERT INTO content_model_revision (model_id,revision,spec_json,spec_hash,note,generator_version,create_time) VALUES (?,?,?,?,?,'builtin-0.1',?)", -1, &stmt, NULL) != SQLITE_OK) {
+	stmt = XA_SQL("INSERT INTO content_model_revision (model_id,revision,spec_json,spec_hash,note,generator_version,create_time) "
+		"VALUES (?,?,?,?,?,'builtin-0.1',?)");
+	if (!stmt) {
 		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 		if (error) *error = xrtStrDup("prepare revision failed");
 		return NULL;
 	}
-	sqlite3_bind_int64(stmt, 1, modelId);
-	sqlite3_bind_int(stmt, 2, newRevision);
-	Content_BindText(stmt, 3, specJson);
-	Content_BindText(stmt, 4, specHash);
-	Content_BindText(stmt, 5, note);
-	sqlite3_bind_int64(stmt, 6, now);
-	if (!XA_Done(stmt, true)) {
+	written = sqlite3_bind_int64(stmt, 1, modelId) == SQLITE_OK && sqlite3_bind_int(stmt, 2, newRevision) == SQLITE_OK &&
+		Content_BindView(stmt, 3, json) && sqlite3_bind_text(stmt, 4, specHash, -1, SQLITE_STATIC) == SQLITE_OK &&
+		Content_BindView(stmt, 5, Content_ModelText(spec, "note")) && sqlite3_bind_int64(stmt, 6, now) == SQLITE_OK &&
+		DB_Write(stmt, true);
+	sqlite3_finalize(stmt);
+	if (!written) {
 		ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 		if (error) *error = xrtStrDup("save revision failed");
 		return NULL;

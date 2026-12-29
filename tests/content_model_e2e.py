@@ -291,6 +291,20 @@ def main():
             call('content/save', conflict, False)
             assert call('content/advisor', conflict)['status'] == 'error'
         assert call('content/save', wide)['unchanged']
+        # Display columns and revision notes must match the length-delimited JSON strings.
+        for revision, text in enumerate(('甲\0乙', '新\0值'), 1):
+            item = dict(spec, xid='qa.text', title=text, name='N' + text, namespace='S' + text,
+                        note='R' + text, icon='I' + text, desc='D' + text, table_name='T' + text)
+            if revision == 2:
+                item.update(description='changed' + text, tableName='')
+            assert call('content/save', item)['revision'] == revision
+            assert call('content/save', item)['unchanged']
+            row = call('content/type?xid=qa.text')
+            assert json.loads(row['specJson']) == item
+            assert all(row[key] == item[key] for key in ('name', 'namespace', 'title', 'icon'))
+            assert row['description'] == item.get('description', item['desc'])
+            assert row['tableName'] == item.get('tableName', item['table_name'])
+            assert call('content/revisions?xid=qa.text')[0]['note'] == item['note']
         sql('UPDATE content_model SET update_time=123')
         visible = sql("SELECT id FROM content_model WHERE status<>'deleted' ORDER BY id DESC")
         for page, (expected_id,) in enumerate(visible, 1):
