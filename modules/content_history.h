@@ -42,22 +42,26 @@ static xvalue* Content_Undelete(const char* xid, int64 revision, str* error)
 	xvalue* spec = Content_RevisionSpec(xid, revision, true);
 	const char* plugin = ValueText(spec, "generatedPluginXid");
 	sqlite3_stmt* q = NULL;
+	int64 id = 0, now = XAdmin_UnixNowUs();
 	bool ok = spec && Content_SpecValidate(spec, error) && Content_TargetAvailable(xid, plugin && *plugin ? plugin : xid) &&
 		sqlite3_prepare_v2(G_DB, "UPDATE content_model SET status='active',update_time=? "
-			"WHERE xid=? AND status='deleted' AND current_revision=?", -1, &q, NULL) == SQLITE_OK;
+			"WHERE xid=? AND status='deleted' AND current_revision=? RETURNING id", -1, &q, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(q, 1, now) == SQLITE_OK && sqlite3_bind_text(q, 2, xid, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(q, 3, revision) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW;
 	if (ok) {
-		sqlite3_bind_int64(q, 1, XAdmin_UnixNowUs());
-		Content_BindText(q, 2, xid);
-		sqlite3_bind_int64(q, 3, revision);
-		ok = sqlite3_step(q) == SQLITE_DONE && sqlite3_changes(G_DB) == 1;
+		id = sqlite3_column_int64(q, 0);
+		ok = sqlite3_step(q) == SQLITE_DONE;
 	}
 	sqlite3_finalize(q);
-	int64 id = 0;
-	ok = ok && Content_FindModelIdAndRevision(xid, &id, NULL) &&
-		Content_SyncModelCapabilities(id, spec, XAdmin_UnixNowUs()) && ContentDB_Commit();
+	ok = ok && Content_SyncModelCapabilities(id, spec, now);
 	xrtValueRelease(spec);
-	if (!ok && !sqlite3_get_autocommit(G_DB)) ContentDB_Rollback();
-	return ok ? Content_GetModelByXid(xid) : NULL;
+	/* Read the restored row in this transaction so a failed read also rolls back its pack links. */
+	xvalue* model = ok ? Content_GetModelByXid(xid) : NULL;
+	if (model && ValueInt(model, "id") == id && ValueInt(model, "currentRevision") == revision &&
+		!strcmp(ValueText(model, "status"), "active") && ContentDB_Commit()) return model;
+	if (!sqlite3_get_autocommit(G_DB)) ContentDB_Rollback();
+	xrtValueRelease(model);
+	return NULL;
 }
 
 /* Preview reuses the generator's column planner, including fields supplied by packs.

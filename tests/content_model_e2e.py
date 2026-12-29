@@ -241,7 +241,18 @@ def main():
         assert not sql('SELECT * FROM content_model_pack')
         assert call('content/revisions?deleted=1') == [dict(xid=xid,revision=5)]
         call('content/save', dict(xid=xid,undeleteRevision=1),False)
-        assert call('content/save', dict(xid=xid,undeleteRevision=5))['currentRevision'] == 5
+        undelete = dict(xid=xid, undeleteRevision=5)
+        ignored_write('UPDATE ON content_model', undelete)
+        for change in ("status='deleted'", "current_revision=6"):
+            sql("CREATE TRIGGER invalidate_restore AFTER INSERT ON content_model_pack "
+                f"BEGIN UPDATE content_model SET {change} WHERE id=NEW.model_id; END")
+            try:
+                call('content/save', undelete, False)
+                assert sql(f"SELECT status,current_revision FROM content_model WHERE id={model_id}") == [('deleted', 5)]
+                assert not sql('SELECT * FROM content_model_pack')
+            finally:
+                sql('DROP TRIGGER invalidate_restore')
+        assert call('content/save', undelete) == call('content/type?xid=' + xid)
         assert sql('SELECT model_id,pack_id FROM content_model_pack') == [(model_id,'content.category')]
         print('PASS schema preview, historical restore, undelete and stale revision rejection')
         with without_audit(port, database, cookie, request, '/admin/content/save'), \
