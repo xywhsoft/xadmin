@@ -125,29 +125,23 @@ static const char* Menu_Edit(xvalue* body, bool update)
 		(int)ValueInt(body, "type"), ValueText(body, "openType"), ValueText(body, "href"),
 		(int)ValueInt(body, "sort"), (int)ValueInt(body, "visible"), ValueText(body, "remark")};
 	if (!item.title || !*item.title) return "菜单标题不能为空";
-	if (update && item.parent > 0) {
-		if (item.parent == id) return "不能将菜单设置为自己的子菜单";
-		bool allowed = sqlite3_bind_int64(stmt_menu_cycle, 1, item.parent) == SQLITE_OK &&
-			sqlite3_bind_int64(stmt_menu_cycle, 2, id) == SQLITE_OK && sqlite3_step(stmt_menu_cycle) == SQLITE_DONE;
-		sqlite3_reset(stmt_menu_cycle);
-		if (!allowed) return "不能将菜单挂到自己的子菜单下";
-	}
-	if (Menu_Save(id, &item)) return NULL;
+	if (update && item.parent == id) return "不能将菜单设置为自己的子菜单";
+	if (Menu_Save(id, &item, false)) return NULL;
+	if (item.parent) return "菜单保存失败，请检查父菜单是否存在或形成循环";
 	return update ? "菜单更新失败" : "菜单添加失败";
 }
 
 static const char* Menu_Delete(int64 id)
 {
 	if (!id) return "缺少菜单ID参数";
-	bool leaf = sqlite3_bind_int64(stmt_menu_chk, 1, id) == SQLITE_OK && sqlite3_step(stmt_menu_chk) == SQLITE_DONE;
-	sqlite3_reset(stmt_menu_chk);
-	if (!leaf) return "该菜单下存在子菜单，请先删除子菜单";
 	if (sqlite3_bind_int64(stmt_menu_del, 1, XAdmin_UnixNowUs()) != SQLITE_OK ||
 		sqlite3_bind_int64(stmt_menu_del, 2, id) != SQLITE_OK) {
 		DB_ResetStatement(stmt_menu_del);
 		return "菜单删除失败";
 	}
-	return DB_Write(stmt_menu_del, true) ? NULL : "菜单删除失败";
+	if (DB_Write(stmt_menu_del, true)) return NULL;
+	/* 失败后只为提示查询子节点，能否删除由 UPDATE 本身判断。 */
+	return DB_ProbeID(stmt_menu_chk, id) == SQLITE_ROW ? "该菜单下存在子菜单，请先删除子菜单" : "菜单删除失败";
 }
 
 void Request_Option_Menu(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

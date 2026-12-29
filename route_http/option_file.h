@@ -138,7 +138,7 @@ static bool OptionFile_AddMenu(str name, str* error)
 		const char* desc = ValueText(config, "desc");
 		MenuFields item = {0, title && *title ? title : name, "layui-icon layui-icon-set",
 			1, "_iframe", href, 0, 1, desc && *desc ? desc : "自定义配置页面"};
-		ok = OptionFile_MenuPosition(&item) && Menu_Save(0, &item) != 0;
+		ok = OptionFile_MenuPosition(&item) && Menu_Save(0, &item, true) != 0;
 	}
 	xrtFree(href);
 	xrtValueRelease(config);

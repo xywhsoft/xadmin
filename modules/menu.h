@@ -1,73 +1,36 @@
+static sqlite3_stmt *stmt_menu_all, *stmt_menu_get, *stmt_menu_add, *stmt_menu_put;
+static sqlite3_stmt *stmt_menu_del, *stmt_menu_chk, *stmt_menu_tree;
 
+/* 只接受沿未删除父节点能到达根的路径。移动时截断经过自身的路径，UNION 终止旧环。 */
+#define MENU_PARENT_OK(exclude) "(?1=0 OR ?12 OR EXISTS(WITH RECURSIVE chain(id) AS (VALUES(?1) UNION " \
+	"SELECT coalesce(m.parent,0) FROM menu m JOIN chain c ON m.id=c.id WHERE c.id>0 AND m.isDelete=0" exclude \
+	") SELECT 1 FROM chain WHERE id=0))"
 
-
-
-// 菜单管理预编译 SQL 语句句柄
-sqlite3_stmt* stmt_menu_all = NULL;
-sqlite3_stmt* stmt_menu_get = NULL;
-sqlite3_stmt* stmt_menu_add = NULL;
-sqlite3_stmt* stmt_menu_put = NULL;
-sqlite3_stmt* stmt_menu_del = NULL;
-sqlite3_stmt* stmt_menu_chk = NULL;
-static sqlite3_stmt* stmt_menu_cycle = NULL;
-sqlite3_stmt* stmt_menu_tree = NULL;
-
-
-
-// 预编译菜单管理 SQL 语句
 static bool Menu_CompileSQL(void)
 {
-	int iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime FROM menu WHERE isDelete = 0 ORDER BY sort ASC, id ASC", -1, SQL_PREPARE_DEFAULT, &stmt_menu_all, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_all] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime FROM menu WHERE id = ?", -1, SQL_PREPARE_DEFAULT, &stmt_menu_get, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO menu (parent, title, icon, type, openType, href, sort, visible, remark, createTime, updateTime, isDelete) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", -1, SQL_PREPARE_DEFAULT, &stmt_menu_add, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE menu SET parent = ?, title = ?, icon = ?, type = ?, openType = ?, href = ?, sort = ?, visible = ?, remark = ?, updateTime = ? WHERE id = ?", -1, SQL_PREPARE_DEFAULT, &stmt_menu_put, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_put] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE menu SET isDelete = 1, updateTime = ? WHERE id = ?", -1, SQL_PREPARE_DEFAULT, &stmt_menu_del, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_del] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT 1 FROM menu WHERE parent=? AND isDelete=0 LIMIT 1", -1, SQL_PREPARE_DEFAULT, &stmt_menu_chk, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_chk] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
-	}
-
-	/* UNION 对访问过的 ID 去重，旧数据中存在环时也能终止。 */
-	if (sqlite3_prepare_v3(G_DB, "WITH RECURSIVE chain(id) AS (VALUES(?1) UNION "
-		"SELECT m.parent FROM menu m JOIN chain c ON m.id=c.id WHERE m.parent>0) "
-		"SELECT 1 FROM chain WHERE id=?2 LIMIT 1", -1, SQL_PREPARE_DEFAULT, &stmt_menu_cycle, NULL) != SQLITE_OK)
-		return false;
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, title, icon, type, openType, href FROM menu WHERE isDelete = 0 AND visible = 1 ORDER BY sort ASC, id ASC", -1, SQL_PREPARE_DEFAULT, &stmt_menu_tree, NULL);
-	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Menu_CompileSQL [stmt_menu_tree] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
-		return false;
+#define MENU_ROW "SELECT id,parent,title,icon,type,openType,href,sort,visible,remark,createTime,updateTime FROM menu WHERE isDelete=0"
+	static const struct { sqlite3_stmt** stmt; const char* sql; } queries[] = {
+		{&stmt_menu_all, MENU_ROW " ORDER BY sort,id"},
+		{&stmt_menu_get, MENU_ROW " AND id=?"},
+		{&stmt_menu_add, "INSERT INTO menu(parent,title,icon,type,openType,href,sort,visible,remark,createTime,updateTime,isDelete) "
+			"SELECT ?,?,?,?,?,?,?,?,?,?,?,0 WHERE " MENU_PARENT_OK("")},
+		{&stmt_menu_put, "UPDATE menu SET parent=?,title=?,icon=?,type=?,openType=?,href=?,sort=?,visible=?,remark=?,updateTime=? "
+			"WHERE id=? AND isDelete=0 AND " MENU_PARENT_OK(" AND c.id<>?11")},
+		{&stmt_menu_del, "UPDATE menu SET isDelete=1,updateTime=? WHERE id=? AND isDelete=0 "
+			"AND NOT EXISTS(SELECT 1 FROM menu WHERE parent=?2 AND isDelete=0)"},
+		{&stmt_menu_chk, "SELECT 1 FROM menu WHERE parent=? AND isDelete=0 LIMIT 1"},
+		{&stmt_menu_tree, "SELECT id,parent,title,icon,type,openType,href FROM menu WHERE isDelete=0 AND visible=1 ORDER BY sort,id"}
+	};
+#undef MENU_ROW
+#undef MENU_PARENT_OK
+	for (size_t i = 0; i < sizeof(queries)/sizeof(*queries); ++i) {
+		if (sqlite3_prepare_v3(G_DB, queries[i].sql, -1, SQL_PREPARE_DEFAULT, queries[i].stmt, NULL) != SQLITE_OK) {
+			printf("[menu] %s: %s\n", queries[i].sql, sqlite3_errmsg(G_DB));
+			return false;
+		}
 	}
 	return true;
 }
-
-
 
 /* Each parent owns one ordered array. Only attach groups reachable from the
  * root, so hidden parents and disconnected cycles never enter the result. */
@@ -157,12 +120,14 @@ static bool Menu_BindFields(sqlite3_stmt* stmt, const MenuFields* item)
 		sqlite3_bind_text(stmt, 9, item->remark ? item->remark : "", -1, SQLITE_STATIC) == SQLITE_OK;
 }
 
-static int64 Menu_Save(int64 id, const MenuFields* item)
+/* 配置链接和内置菜单沿用已有分组，允许分批恢复时父项尚未到位。手工选择的父项必须有效。 */
+static int64 Menu_Save(int64 id, const MenuFields* item, bool inheritedParent)
 {
 	sqlite3_stmt* stmt = id ? stmt_menu_put : stmt_menu_add;
 	int64 now = XAdmin_UnixNowUs();
 	if (!Menu_BindFields(stmt, item) || sqlite3_bind_int64(stmt, 10, now) != SQLITE_OK ||
-		sqlite3_bind_int64(stmt, 11, id ? id : now) != SQLITE_OK) {
+		sqlite3_bind_int64(stmt, 11, id ? id : now) != SQLITE_OK ||
+		sqlite3_bind_int(stmt, 12, inheritedParent) != SQLITE_OK) {
 		DB_ResetStatement(stmt);
 		return 0;
 	}
@@ -188,7 +153,7 @@ static int64 Menu_EnsureBuiltin(int64 parent, const char* title, const char* hre
 	bool current = rc == SQLITE_ROW && sqlite3_column_int(stmt, 1);
 	sqlite3_finalize(stmt);
 	if (rc != SQLITE_ROW && rc != SQLITE_DONE) return 0;
-	return current ? id : Menu_Save(id, &item);
+	return current ? id : Menu_Save(id, &item, true);
 }
 
 static bool Menu_EnsureBuiltins(void)
@@ -209,7 +174,7 @@ static bool Menu_EnsureBuiltins(void)
 	if (rc == SQLITE_DONE) {
 		const MenuFields mail = {0, "邮件任务", "layui-icon layui-icon-email", 1, "_iframe",
 			"/admin/view/member/mail", 401700, 1, "前台用户邮件任务与发送记录"};
-		if (!Menu_Save(0, &mail)) return false;
+		if (!Menu_Save(0, &mail, true)) return false;
 	} else if (rc != SQLITE_ROW) return false;
 #endif
 	if (parent > 0 && !Menu_EnsureBuiltin(parent, "站内信管理", "/admin/view/member/notify",
@@ -254,6 +219,5 @@ void Menu_Unit()
 	sqlite3_finalize(stmt_menu_put);
 	sqlite3_finalize(stmt_menu_del);
 	sqlite3_finalize(stmt_menu_chk);
-	sqlite3_finalize(stmt_menu_cycle);
 	sqlite3_finalize(stmt_menu_tree);
 }

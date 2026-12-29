@@ -153,6 +153,16 @@ def check_menu_tree(port, db):
     edit('DELETE', query=f'?id={root}', expected=False)
     edit('DELETE', query=f'?id={root+1}x', expected=False)
     edit('DELETE', query=f'?id={root+1}')
+    assert request(port, 'GET', f'/admin/view/option/menu/edit?id={root+1}', cookie=cookie)[0] == 404
+    before = db.execute('SELECT * FROM menu ORDER BY id').fetchall()
+    edit('PUT', dict(rows[root+1], title='deleted'), expected=False)
+    edit('DELETE', query=f'?id={root+1}', expected=False)
+    for parent in (-1, root+1, root+6, root+999):
+        edit('POST', dict(parent=parent, title='orphan'), expected=False)
+        edit('PUT', dict(rows[root+2], parent=parent), expected=False)
+    assert db.execute('SELECT * FROM menu ORDER BY id').fetchall() == before
+    edit('POST', dict(parent=12345, title='child of legacy NULL root'))
+    edit('PUT', dict(rows[root+5], parent=root+4))  # hidden parent remains valid
     current = {row['id']: row for row in edit('GET')}
     assert current[12345] == rows[12345] and current[12346] == rows[12346]
     assert current[root]['title'] == 'updated' and root+1 not in current
@@ -162,7 +172,7 @@ def check_menu_tree(port, db):
                        [(root+i, root+i-1 if i > 20 else root, 'level') for i in range(20, 90)])
     edit('PUT', dict(rows[root], parent=root+89), expected=False)
     assert db.execute('SELECT parent FROM menu WHERE id=?', (root,)).fetchone() == (0,)
-    print('PASS 64-bit menu edits, leaf deletion and deep cycle rejection')
+    print('PASS 64-bit menu edits, leaf deletion, missing parents and deep cycle rejection')
 
 
 def route_recovery():
