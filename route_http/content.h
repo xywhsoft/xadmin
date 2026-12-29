@@ -9,6 +9,13 @@ static void Content_SendData(XS_ResponseObject objResp, bool result, const char*
 	xrtValueRelease(ret);
 }
 
+/* An exhausted output budget is an encoding failure, separate from a failed query. */
+static void Content_SendList(XS_ResponseObject resp, xvalue* data, size_t remaining, const char* error)
+{
+	if (!data && !remaining) PluginRoute_SendJson(resp, NULL);
+	else Content_SendData(resp, data != NULL, data ? NULL : error, data);
+}
+
 static xvalue* Content_ReadBodyJson(XS_RequestObject objReq)
 {
 	return JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
@@ -46,9 +53,10 @@ void Request_Content_Types(XS_ServerObject objServer, XS_HostObject objHost, XS_
 {
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
+	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
 	xvalue* data = Content_ListModels(XA_QueryInteger(objReq, "page"), XA_QueryInteger(objReq, "limit"),
-		XA_QueryInteger(objReq, "overview") == 1);
-	Content_SendData(objResp, data != NULL, data ? NULL : "读取模型列表失败", data);
+		XA_QueryInteger(objReq, "overview") == 1, &remaining);
+	Content_SendList(objResp, data, remaining, "读取模型列表失败");
 }
 
 void Request_Content_Type(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -142,8 +150,9 @@ void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost,
 	}
 	int64 requested;
 	bool single = XA_ReadQueryInteger(objReq, "revision", &requested);
-	xvalue* result = single ? Content_RevisionSpec(xid, requested, false) : Content_ListHistory(modelId, false);
-	Content_SendData(objResp, result != NULL, result ? NULL : single ? "找不到指定修订" : "读取修订历史失败", result);
+	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
+	xvalue* result = single ? Content_RevisionSpec(xid, requested, false) : Content_ListHistory(modelId, false, &remaining);
+	Content_SendList(objResp, result, remaining, single ? "找不到指定修订" : "读取修订历史失败");
 }
 
 void Request_Content_Generations(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -157,8 +166,9 @@ void Request_Content_Generations(XS_ServerObject objServer, XS_HostObject objHos
 		PluginRoute_SendResult(objResp, false, "模型不存在");
 		return;
 	}
-	xvalue* rows = Content_ListHistory(modelId, true);
-	Content_SendData(objResp, rows != NULL, rows ? NULL : "读取生成记录失败", rows);
+	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
+	xvalue* rows = Content_ListHistory(modelId, true, &remaining);
+	Content_SendList(objResp, rows, remaining, "读取生成记录失败");
 }
 
 void Request_Content_Advisor(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

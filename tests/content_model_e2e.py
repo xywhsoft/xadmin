@@ -5,7 +5,7 @@ import json
 import sqlite3
 import time
 from mainline_recovery_e2e import server, spare_port
-from smoke import USER, PASSWORD, client_hash, fixture, request
+from smoke import USER, PASSWORD, client_hash, fixture, limited_json, request
 from write_regression import without_audit
 
 
@@ -17,9 +17,13 @@ def main():
     spec = dict(xid=xid, title='Book', fields=[dict(name='title', type='text')],
                 capabilities=[dict(key='content.category')])
 
-    def sql(stmt):
+    def sql(stmt, params=()):
         with closing(sqlite3.connect(database)) as db, db:
-            return db.execute(stmt).fetchall()
+            return db.execute(stmt, params).fetchall()
+
+    def login():
+        _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
+        return headers['Set-Cookie'].split(';')[0]
 
     def call(path, data=None, ok=True):
         status, _, body = request(port, 'GET' if data is None else 'POST', '/admin/' + path, data, cookie, timeout=30)
@@ -103,8 +107,7 @@ def main():
         assert 'idx_content_model_active_time' in str(plan) and 'TEMP B-TREE' not in str(plan), plan
         assert sql(f"SELECT count(*) FROM menu WHERE parent={group} AND href LIKE '/admin/view/content%'") == [(4,)]
         sql("DROP TRIGGER unchanged")
-        _, headers, _ = request(port, 'POST', '/admin/login', {'username': USER, 'password': client_hash(USER, PASSWORD)})
-        cookie = headers['Set-Cookie'].split(';')[0]
+        cookie = login()
         # Inspect a restored private database before a candidate is discovered or enabled.
         restored_db = site / 'data/db/plugin/qa.restored/plugin.db'
         restored_db.parent.mkdir(parents=True)
@@ -322,6 +325,21 @@ def main():
             sql("DROP VIEW IF EXISTS content_model")
             sql("ALTER TABLE models RENAME TO content_model")
         assert len(call('content/types?limit=100')['items']) == len(visible)
+    with limited_json(site, 65536), server(site, port):
+        cookie = login()
+        for path, table, field in (
+            ('types?limit=100', 'content_model', 'description'),
+            ('revisions?xid=' + xid, 'content_model_revision', 'note'),
+            ('generations?xid=' + xid, 'content_generation', 'output_json'),
+        ):
+            update = f'UPDATE {table} SET {field}=? WHERE id=(SELECT min(id) FROM {table})'
+            for text in ('x' * 65536, '\t' * 33000):
+                sql(update, (text,))
+                status, _, raw = request(port, 'GET', '/admin/content/' + path, cookie=cookie)
+                error = json.loads(raw)
+                assert status == 500 and error['result'] is False and 'data' not in error, path
+            sql(update, ('{}',))
+            assert call('content/' + path)
     print('PASS model preflight, revision conflicts, busy commit rollback, deletion atomicity and retry')
 
 

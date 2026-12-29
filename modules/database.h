@@ -145,7 +145,8 @@ static bool DB_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, i
 {
 	const char* text = (const char*)sqlite3_column_text(stmt, col);
 	size_t size = sqlite3_column_bytes(stmt, col);
-	if (!text || size >= *remaining) return false;
+	if (!text) return false;
+	if (size >= *remaining) { *remaining = 0; return false; }
 	*remaining -= size;
 	return ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text, size)));
 }

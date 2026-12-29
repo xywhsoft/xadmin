@@ -21,7 +21,7 @@ import tempfile
 import time
 import importlib.util
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from write_regression import checks as write_checks, db_transaction, without_audit
 
@@ -84,6 +84,20 @@ def temporary_site(prefix):
                     gc.collect()  # sqlite3 context managers can leave unreachable handles in cycles.
                 time.sleep(.2)  # Windows can briefly retain a log or database handle.
     return target
+
+
+@contextmanager
+def limited_json(site, size):
+    """Exercise the transport limit on small responses in a disposable host."""
+    http = site / 'modules/http.h'
+    original = http.read_bytes()
+    check = b'if (config.MaxOutputBytes > limit)'
+    assert original.count(check) == 1
+    try:
+        http.write_bytes(original.replace(check, f'limit = {size}; '.encode() + check))
+        yield
+    finally:
+        http.write_bytes(original)
 
 
 def fixture(port, protected=False, register_interval=0, source_db=None, *, legacy_static_pack=False):

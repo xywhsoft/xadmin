@@ -43,18 +43,13 @@ def check_recovery(site, port):
         original = source.read_bytes()
         copy = b'return s ? xrtStrDup(s) : NULL;'
         assert original.count(copy) == 1
-        http = site / 'modules/http.h'
-        handler = http.read_bytes()
-        config = b'if (config.MaxOutputBytes > limit)'
-        assert handler.count(config) == 1
         try:
             # Shorten the worker lock wait only in this fixture.
             timeout = b'sqlite3_busy_timeout(db, 5000);'
             assert original.count(timeout) == 1
             fixture = original.replace(timeout, b'sqlite3_busy_timeout(db, 60);')
             source.write_bytes(fixture.replace(copy, b'if (s && !strcmp(s, "echo lost")) return NULL; ' + copy))
-            http.write_bytes(handler.replace(config, b'limit = 2048; ' + config))
-            with server(site, port):
+            with smoke.limited_json(site, 2048), server(site, port):
                 assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
                 print('PASS scheduler schema and interrupted run recovery roll back together')
                 task = db.execute("UPDATE sched_task SET codeText='echo lost' WHERE name='restart' RETURNING id").fetchone()[0]
@@ -117,7 +112,6 @@ def check_recovery(site, port):
                     check_worker(site, port, cookie, lock)
         finally:
             source.write_bytes(original)
-            http.write_bytes(handler)
         print('PASS scheduler refuses to run a partial task snapshot')
 
 

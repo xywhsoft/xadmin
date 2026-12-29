@@ -919,13 +919,6 @@ static bool Content_SyncModelCapabilities(int64 modelId, xvalue* spec, int64 now
 	return true;
 }
 
-static size_t Content_TextBudget(void)
-{
-	xjsonwriteconfig config;
-	xrtJsonWriteConfigInit(&config);
-	return config.MaxOutputBytes;
-}
-
 static xvalue* Content_RowToModel(sqlite3_stmt* stmt, bool overview, size_t* remaining)
 {
 	xvalue* row = ValueObject();
@@ -971,7 +964,7 @@ static bool Content_FindModelIdAndRevision(const char* xid, int64* pModelId, int
 	"current_revision,applied_revision,generated_plugin_xid," spec ",spec_hash,create_time,update_time FROM content_model "
 #define CONTENT_MODEL_LIST(spec) CONTENT_MODEL_SELECT(spec) "WHERE status <> 'deleted' ORDER BY update_time DESC,id DESC LIMIT ? OFFSET ?"
 
-static xvalue* Content_ListModels(int64 page, int64 limit, bool overview)
+static xvalue* Content_ListModels(int64 page, int64 limit, bool overview, size_t* remaining)
 {
 	sqlite3_stmt* count = NULL;
 	xvalue* data = ValueObject();
@@ -988,10 +981,9 @@ static xvalue* Content_ListModels(int64 page, int64 limit, bool overview)
 			: CONTENT_MODEL_LIST("spec_json");
 		ok = sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, limit) == SQLITE_OK &&
 			sqlite3_bind_int64(stmt, 2, (page - 1) * limit) == SQLITE_OK;
-		size_t remaining = Content_TextBudget();
 		int rc = SQLITE_ERROR;
 		while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW)
-			ok = ValueArrayOwn(rows, Content_RowToModel(stmt, overview, &remaining));
+			ok = ValueArrayOwn(rows, Content_RowToModel(stmt, overview, remaining));
 		sqlite3_finalize(stmt);
 		ok = ok && rc == SQLITE_DONE;
 	}
@@ -1009,8 +1001,9 @@ static bool Content_ReadModel(const char* xid, xvalue** model)
 	sqlite3_stmt* stmt = XA_SQL(CONTENT_MODEL_SELECT("spec_json") "WHERE xid=? AND status<>'deleted' LIMIT 1");
 	int rc = stmt && sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
 	if (rc == SQLITE_ROW) {
-		size_t remaining = Content_TextBudget();
-		*model = Content_RowToModel(stmt, false, &remaining);
+		xjsonwriteconfig config;
+		xrtJsonWriteConfigInit(&config);
+		*model = Content_RowToModel(stmt, false, &config.MaxOutputBytes);
 	}
 	sqlite3_finalize(stmt);
 	return rc == SQLITE_DONE || *model != NULL;
@@ -1234,7 +1227,7 @@ saved:
 	return NULL;
 }
 
-static xvalue* Content_ListHistory(int64 modelId, bool generations)
+static xvalue* Content_ListHistory(int64 modelId, bool generations, size_t* remaining)
 {
 	sqlite3_stmt* stmt = XA_SQL(generations ?
 		"SELECT target_revision,plugin_xid,status,output_json,error_message,create_time,finish_time "
@@ -1242,22 +1235,21 @@ static xvalue* Content_ListHistory(int64 modelId, bool generations)
 		"SELECT revision,note,generator_version,create_time FROM content_model_revision WHERE model_id=? ORDER BY revision DESC");
 	xvalue* rows = ValueArray();
 	bool ok = rows && stmt && sqlite3_bind_int64(stmt, 1, modelId) == SQLITE_OK;
-	size_t remaining = Content_TextBudget();
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = ValueObject();
 		if (generations) {
 			ok = row && ValueSetInt(row, "targetRevision", sqlite3_column_int(stmt, 0)) &&
-				DB_SetColumnText(row, "pluginXid", stmt, 1, &remaining) &&
-				DB_SetColumnText(row, "status", stmt, 2, &remaining) &&
-				DB_SetColumnText(row, "outputJson", stmt, 3, &remaining) &&
-				DB_SetColumnText(row, "errorMessage", stmt, 4, &remaining) &&
+				DB_SetColumnText(row, "pluginXid", stmt, 1, remaining) &&
+				DB_SetColumnText(row, "status", stmt, 2, remaining) &&
+				DB_SetColumnText(row, "outputJson", stmt, 3, remaining) &&
+				DB_SetColumnText(row, "errorMessage", stmt, 4, remaining) &&
 				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5)) &&
 				DB_SetTimeText(row, "finishTime", sqlite3_column_int64(stmt, 6));
 		} else {
 			ok = row && ValueSetInt(row, "revision", sqlite3_column_int(stmt, 0)) &&
-				DB_SetColumnText(row, "note", stmt, 1, &remaining) &&
-				DB_SetColumnText(row, "generatorVersion", stmt, 2, &remaining) &&
+				DB_SetColumnText(row, "note", stmt, 1, remaining) &&
+				DB_SetColumnText(row, "generatorVersion", stmt, 2, remaining) &&
 				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 3));
 		}
 		if (ok) ok = ValueArrayOwn(rows, row);

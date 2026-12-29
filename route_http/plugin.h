@@ -2,7 +2,7 @@
 static void PluginRoute_SendJson(XS_ResponseObject objResp, xvalue* tblRet)
 {
 	size_t iSize = 0;
-	char* sJson = tblRet ? xrtJsonStringify(tblRet, false, &iSize) : NULL;
+	char* sJson = Http_JsonBody(objResp, tblRet, &iSize);
 	if (sJson) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sJson, iSize);
 	else xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"code\":1,\"message\":\"响应编码失败\"}", 0);
 	xrtFree(sJson);
