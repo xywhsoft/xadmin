@@ -13,57 +13,57 @@ static void OptionFile_ReplyData(XS_ResponseObject objResp, xvalue* objData, str
 	else Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, NULL);
 }
 
-/* 列表行附带菜单挂载信息（href = /admin/view/option?file=xxx）。 */
-static void OptionFile_AttachMenuInfo(xvalue* arrData)
+/* 一次查询只探测在目录中出现的文件，重复挂载取 sort、id 最小的有效记录。 */
+static bool OptionFile_AttachMenuInfo(xvalue* files, size_t remaining)
 {
+	if (!files) return false;
+	size_t count = ValueCount(files);
+	if (!count) return true;
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	config.MaxOutputBytes = remaining;
+	xjsonwriter* writer = xrtJsonWriterCreate(&config);
+	bool ok = writer && xrtJsonWriterArray(writer);
+	for (size_t i = 0; ok && i < count; ++i) {
+		xstrview name;
+		ok = xrtValueGetString(ValueGet(xrtValueArrayGet(files, i), "file"), &name) &&
+			xrtJsonWriterString(writer, name);
+	}
+	size_t size = 0;
+	char* names = ok && xrtJsonWriterEnd(writer) && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, &size) : NULL;
+	xrtJsonWriterFree(writer);
+
 	sqlite3_stmt* stmt = NULL;
-	int iRet;
-
-	if ( (arrData == NULL) || (xrtValueType(arrData) != XVALUE_ARRAY) ) {
-		return;
+	ok = names && sqlite3_prepare_v2(G_DB,
+		"SELECT f.key,m.id,m.parent,m.sort,m.visible,m.title FROM json_each(?) f "
+		"LEFT JOIN menu m ON m.id=(SELECT id FROM menu WHERE " MENU_OPTION_LINKS
+		" AND href='" MENU_OPTION_HREF "'||f.value ORDER BY sort,id LIMIT 1)", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 1, names, (int)size, SQLITE_STATIC) == SQLITE_OK;
+	int rc = SQLITE_ERROR;
+	size_t seen = 0;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		xvalue* row = xrtValueArrayGet(files, sqlite3_column_int64(stmt, 0));
+		bool linked = sqlite3_column_type(stmt, 1) != SQLITE_NULL;
+		xstrview title;
+		ok = row && ValueSetBool(row, "inMenu", linked);
+		if (ok && linked) ok = Table_ReadText(stmt, 5, &remaining, &title, NULL) &&
+			ValueSetInt(row, "menuId", sqlite3_column_int64(stmt, 1)) &&
+			ValueSetInt(row, "menuParent", sqlite3_column_int64(stmt, 2)) &&
+			ValueSetInt(row, "menuSort", sqlite3_column_int(stmt, 3)) &&
+			ValueSetInt(row, "menuVisible", sqlite3_column_int(stmt, 4)) &&
+			ValueSetOwn(row, "menuTitle", xrtValueString(title));
+		++seen;
 	}
-
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, parent, sort, visible, title FROM menu WHERE href = ? AND isDelete = 0 ORDER BY sort ASC, id ASC LIMIT 1;", -1, SQL_PREPARE_DEFAULT, &stmt, NULL);
-	if ( iRet != SQLITE_OK ) {
-		return;
-	}
-
-	for ( uint32 i = 0; i < ValueCount(arrData); i++ ) {
-		xvalue* tblItem = xrtValueArrayGet(arrData, i);
-		str sFileName;
-		str sHref;
-
-		if ( (tblItem == NULL) || (xrtValueType(tblItem) != XVALUE_OBJECT) ) {
-			continue;
-		}
-
-		sFileName = ValueText(tblItem, "file");
-		sHref = Option_BuildViewHref(sFileName);
-		if (!sHref) continue;
-		sqlite3_bind_text(stmt, 1, sHref, -1, SQLITE_STATIC);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			ValueSetBool(tblItem, "inMenu", true);
-			ValueSetInt(tblItem, "menuId", sqlite3_column_int64(stmt, 0));
-			ValueSetInt(tblItem, "menuParent", sqlite3_column_int64(stmt, 1));
-			ValueSetInt(tblItem, "menuSort", sqlite3_column_int(stmt, 2));
-			ValueSetInt(tblItem, "menuVisible", sqlite3_column_int(stmt, 3));
-			ValueSetText(tblItem, "menuTitle", (str)sqlite3_column_text(stmt, 4));
-		} else {
-			ValueSetBool(tblItem, "inMenu", false);
-		}
-		sqlite3_reset(stmt);
-		sqlite3_clear_bindings(stmt);
-		xrtFree(sHref);
-	}
-
 	sqlite3_finalize(stmt);
+	xrtFree(names);
+	return ok && rc == SQLITE_DONE && seen == count;
 }
 
 /* 新配置页接在同组的配置链接后面。与下一个固定菜单不足一个步长时追加到末尾。 */
 static bool OptionFile_MenuPosition(MenuFields* item)
 {
 	sqlite3_stmt* stmt = NULL;
-	if (sqlite3_prepare_v2(G_DB, "SELECT parent,sort FROM menu WHERE href='/admin/view/option?file=global.json' "
+	if (sqlite3_prepare_v2(G_DB, "SELECT parent,sort FROM menu WHERE href='" MENU_OPTION_HREF "global.json' "
 		"AND isDelete=0 ORDER BY id LIMIT 1", -1, &stmt, NULL) != SQLITE_OK) return false;
 	int rc = sqlite3_step(stmt);
 	item->parent = rc == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0;
@@ -78,7 +78,7 @@ static bool OptionFile_MenuPosition(MenuFields* item)
 		sqlite3_finalize(stmt);
 		if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
 	}
-	const char* bounds = "SELECT min(sort),max(sort),min(sort) FILTER (WHERE href IS NULL OR href NOT LIKE '/admin/view/option?file=%.json') "
+	const char* bounds = "SELECT min(sort),max(sort),min(sort) FILTER (WHERE href IS NULL OR href NOT LIKE '" MENU_OPTION_HREF "%.json') "
 		"FROM menu WHERE parent=? AND isDelete=0 AND sort>?";
 	if (sqlite3_prepare_v2(G_DB, bounds, -1, &stmt, NULL) != SQLITE_OK) return false;
 	bool ok = sqlite3_bind_int64(stmt, 1, item->parent) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, after) == SQLITE_OK &&
@@ -167,7 +167,10 @@ void Request_Option_Files(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		xvalue* arrData = Option_ListFiles();
-		OptionFile_AttachMenuInfo(arrData);
+		if (!OptionFile_AttachMenuInfo(arrData, Http_JsonConfig(objResp).MaxOutputBytes)) {
+			xrtValueRelease(arrData);
+			arrData = NULL;
+		}
 		OptionFile_ReplyData(objResp, arrData, "设置文件列表获取成功");
 	} else {
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");

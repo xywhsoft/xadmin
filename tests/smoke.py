@@ -612,6 +612,15 @@ def checks(port, target, protected=False, functional_only=False):
     option = target / 'data/options/smoke_opt.json'
     original = option.read_bytes()
     database = target / 'data/db/main.db'
+    # A hidden link still counts. Ignore deleted links, then break sort ties by id.
+    with db_transaction(database) as db:
+        href = '/admin/view/option?file=smoke_opt.json'
+        rank = smoke_row['menuSort'] - 1
+        db.executemany('INSERT INTO menu(href,title,sort,visible,isDelete) VALUES (?,?,?,?,?)', [
+            (href, 'removed', rank - 1, 1, 1), (href, 'first\0link', rank, 0, 0), (href, 'tie', rank, 1, 0)])
+    status, _, body = request(port, 'GET', '/admin/option/files', cookie=cookie)
+    linked = next(row for row in json.loads(body)['data'] if row['file'] == 'smoke_opt.json')
+    assert status == 200 and (linked['menuTitle'], linked['menuSort'], linked['menuVisible']) == ('first\0link', rank, 0)
     with without_audit(port, database, cookie, request, '/admin/option/file'), db_transaction(database) as db:
         db.execute(f'CREATE TRIGGER skip_menu BEFORE UPDATE ON menu WHEN OLD.id={upper} BEGIN SELECT RAISE(IGNORE); END')
         db.commit()

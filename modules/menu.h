@@ -1,3 +1,8 @@
+/* GLOB 中的问号须按字面量匹配。只索引配置挂载，等值查找后按 sort、rowid 取首项。 */
+#define MENU_OPTION_PATH "/admin/view/option"
+#define MENU_OPTION_HREF MENU_OPTION_PATH "?file="
+#define MENU_OPTION_LINKS "isDelete=0 AND href GLOB '" MENU_OPTION_PATH "[?]file=*'"
+
 static sqlite3_stmt *stmt_menu_all, *stmt_menu_get, *stmt_menu_add, *stmt_menu_put;
 static sqlite3_stmt *stmt_menu_del, *stmt_menu_chk, *stmt_menu_tree;
 
@@ -204,6 +209,8 @@ static bool Menu_EnsureBuiltins(void)
 static bool Menu_Init(void)
 {
 	printf("        Menu_Init \n");
+	if (sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_menu_option ON menu(href,sort) WHERE " MENU_OPTION_LINKS,
+		NULL, NULL, NULL) != SQLITE_OK) printf("[menu] option index: %s\n", sqlite3_errmsg(G_DB));
 	return Menu_CompileSQL();
 }
 

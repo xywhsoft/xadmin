@@ -457,7 +457,7 @@ str Option_BuildFilePath(str sFileName)
 
 str Option_BuildViewHref(str sFileName)
 {
-	return xrtFormat("/admin/view/option?file=%s", Option_StrOrEmpty(sFileName));
+	return xrtFormat(MENU_OPTION_HREF "%s", Option_StrOrEmpty(sFileName));
 }
 
 
@@ -886,7 +886,7 @@ static int Option_MenuLinked(const char* href)
 {
 	sqlite3_stmt* stmt = NULL;
 	int rc = SQLITE_ERROR;
-	if (href && sqlite3_prepare_v2(G_DB, "SELECT 1 FROM menu WHERE href=? AND isDelete=0 LIMIT 1", -1, &stmt, NULL) == SQLITE_OK &&
+	if (href && sqlite3_prepare_v2(G_DB, "SELECT 1 FROM menu WHERE href=? AND " MENU_OPTION_LINKS " LIMIT 1", -1, &stmt, NULL) == SQLITE_OK &&
 		sqlite3_bind_text(stmt, 1, href, -1, SQLITE_STATIC) == SQLITE_OK) rc = sqlite3_step(stmt);
 	sqlite3_finalize(stmt);
 	return rc == SQLITE_ROW ? 1 : rc == SQLITE_DONE ? 0 : -1;
@@ -924,7 +924,7 @@ bool Option_DeleteFile(str sFileName, str* psError)
 	bool ok = false;
 	if (href && staged && DB_BeginWrite()) {
 		sqlite3_stmt* stmt = NULL;
-		bool unlinked = sqlite3_prepare_v2(G_DB, "UPDATE menu SET isDelete=1,updateTime=? WHERE href=? AND isDelete=0",
+		bool unlinked = sqlite3_prepare_v2(G_DB, "UPDATE menu SET isDelete=1,updateTime=? WHERE href=? AND " MENU_OPTION_LINKS,
 			-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs()) == SQLITE_OK &&
 			sqlite3_bind_text(stmt, 2, href, -1, SQLITE_STATIC) == SQLITE_OK && DB_Write(stmt, false);
 		sqlite3_finalize(stmt);
