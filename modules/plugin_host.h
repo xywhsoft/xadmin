@@ -421,7 +421,9 @@ static bool Plugin_TryServeStatic(const char* sPath, XAdminRequest* req)
 		Plugin_ReplyStatic404(req);
 		return true;
 	}
+	bool retry = false;
 	inst = Plugin_Find(sXid);
+resolve:
 	if (!inst || !inst->started) { Plugin_ReplyStatic404(req); return true; }
 	if (inst->staticResponder) {
 		/* A second spelling that resolves to the same disk file must not
@@ -446,11 +448,26 @@ static bool Plugin_TryServeStatic(const char* sPath, XAdminRequest* req)
 		return true;
 	}
 	const xfileoptions options = {.Flags = XFILE_READ, .Share = XFILE_SHARE_READ | XFILE_SHARE_DELETE};
+	/* 仅普通静态文件可并行打开。自定义响应器不能重放，私有内容镜像需要防止换代清理。 */
+	bool parallel = !retry && !inst->staticResponder && !inst->contentImage;
+	sqlite3_int64 generation = inst->genRowId;
+	if (parallel) xrtMutexUnlock(G_RequestLock);
 	xfile file = xrtFileOpen(sFilePath, &options);
 	xrtFree(sFilePath);
 	xfileinfo info;
 	char* header = file && xrtFileStat(file, &info) && info.Type == XFILE_TYPE_FILE &&
 		info.Size <= PLUGIN_STATIC_MAX_FILE_SIZE ? Plugin_StaticBuildHeader(sMime, &info, sRelPath) : NULL;
+	if (parallel) {
+		xrtMutexLock(G_RequestLock);
+		/* 换代后丢弃旧文件，在锁内按当前目录和清单重新解析一次。 */
+		inst = Plugin_Find(sXid);
+		if (!inst || !inst->started || inst->genRowId != generation) {
+			if (file) xrtClose(file);
+			xrtFree(header);
+			retry = true;
+			goto resolve;
+		}
+	}
 	bool queued = header && XAdmin_ReplyStaticFile(req, file, (size_t)info.Size, header) == 0;
 	xrtFree(header);
 	if (!queued) {

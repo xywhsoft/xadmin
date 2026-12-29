@@ -1,4 +1,5 @@
 """Persisted plugin ownership across XS host generations and settings saves."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
@@ -59,6 +60,19 @@ def main():
                                    '    if (XAdmin_RegisterIsolatedPeriodicTask(handle, 1, HelloSdk_Poll)) return -1;'),
                       encoding='utf-8')
 
+    # Pause a file lookup before it can publish the opened handle, only in this host.
+    block, opened = site / 'static-hold', site / 'static-opened'
+    host = site / 'modules/plugin_host.h'
+    code = host.read_text(encoding='utf-8')
+    lock = code.index('xrtMutexLock(G_RequestLock);', code.index('static bool Plugin_TryServeStatic('))
+    pause = f"""
+        if (xrtFileExists("{block.as_posix()}")) {{
+            xrtFileWriteAtomic("{opened.as_posix()}", (xbytesview){{(cbytes)"1", 1}});
+            for (int i=0; i<1000 && xrtFileExists("{block.as_posix()}"); ++i) xrtSleep(10);
+        }}
+"""
+    host.write_text(code[:lock] + pause + code[lock:], encoding='utf-8')
+
     def wait_for(check, message):
         deadline = time.monotonic() + 5
         while not check():
@@ -111,6 +125,23 @@ def main():
         def submit(uri, data, success=True):
             status, _, raw = request(port, 'POST', uri, data, cookie)
             assert status == 200 and json.loads(raw)['result'] is success, (status, raw)
+
+        def during_lookup(action):
+            asset = site / 'plugin' / xid / 'static' / 'switch.css'
+            url = f'/plugin-static/{xid}/{asset.name}'
+            opened.unlink(missing_ok=True)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                block.touch()
+                try:
+                    response = pool.submit(request, port, 'GET', url, timeout=15)
+                    wait_for(opened.exists, 'static handler did not reach lookup barrier')
+                    if action == 'reload':
+                        asset.write_bytes(b'new generation')
+                    submit('/admin/plugin/' + action, {'name': xid})
+                    assert not response.done()
+                finally:
+                    block.unlink()
+                return response.result()
 
         def listing():
             result = json.loads(request(port, 'GET', '/admin/plugin/list', cookie=cookie)[2])
@@ -186,6 +217,8 @@ def main():
         assert sql(menu, (xid,)) == [(2**32 + 1,)]
         assert sql("SELECT resource_ref FROM plugin_resource WHERE xid=? AND resource_type='menu' AND status='active'",
                    (xid,)) == [(str(2**32 + 1),)]
+        # Drop the old miss after reload, and later drop an open file after disable.
+        assert during_lookup('reload')[::2] == (200, b'new generation')
         assert request(port, 'GET', fallback, cookie=cookie)[0] == 200
         assert sql('SELECT authID FROM uris WHERE uri=?', (fallback,)) == [(1,)]
         sql('UPDATE uris SET authID=76543, isPersistent=1 WHERE uri=?', (fallback,))
@@ -301,7 +334,7 @@ def main():
             ('/api/plugin/hello-sdk/admin-echo',), (fallback,)}
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND resource_type IN "
                        "('admin_auth','admin_auth_group','menu','member_uri_auth') AND status='active'", (xid,))
-        submit('/admin/plugin/disable', {'name': xid})
+        assert during_lookup('disable')[0] == 404
         assert ownership() == (0, 'disabled', 0)
         assert not sql("SELECT 1 FROM plugin_resource WHERE xid=? AND status='active'", (xid,))
         assert request(port, 'GET', '/api/plugin/hello-sdk/ping')[0] == 404
