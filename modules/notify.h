@@ -106,8 +106,8 @@ static sqlite3_stmt* Notify_OpenRecipients(const char* sendType, const char* mem
 	return stmt;
 }
 
-bool Notify_Send(const char* sendType, const char* memberIds, const char* groupIds,
-	const char* title, const char* content, const char* actionUrl,
+static bool Notify_Send(const char* sendType, const char* memberIds, const char* groupIds,
+	xstrview title, xstrview content, const char* actionUrl,
 	int64 senderAdminId, str* outMessage, int64* outMessageId, int64* outRecipientCount)
 {
 	sqlite3_stmt* stmtMessage = NULL;
@@ -120,7 +120,7 @@ bool Notify_Send(const char* sendType, const char* memberIds, const char* groupI
 	if (outMessageId) *outMessageId = 0;
 	if (outRecipientCount) *outRecipientCount = 0;
 
-	if (!title || !title[0] || !content || !content[0]) {
+	if (!title.Size || !title.Data[0] || !content.Size || !content.Data[0]) {
 		if (outMessage) *outMessage = xrtStrDup("标题和内容不能为空");
 		return false;
 	}
@@ -134,8 +134,9 @@ bool Notify_Send(const char* sendType, const char* memberIds, const char* groupI
 	if (sqlite3_prepare_v2(G_DB,
 		"INSERT INTO notify_message(title,content,type,sourcePlugin,bizType,bizId,actionUrl,payloadJson,senderAdminId,sendType,createTime) "
 		"VALUES(?,?,'manual','','',0,?,'',?,?,?)", -1, &stmtMessage, NULL) != SQLITE_OK) goto cleanup;
-	if (sqlite3_bind_text(stmtMessage, 1, title, -1, SQLITE_STATIC) != SQLITE_OK ||
-		sqlite3_bind_text(stmtMessage, 2, content, -1, SQLITE_STATIC) != SQLITE_OK ||
+	if (title.Size > INT_MAX || content.Size > INT_MAX ||
+		sqlite3_bind_text(stmtMessage, 1, title.Data, (int)title.Size, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmtMessage, 2, content.Data, (int)content.Size, SQLITE_STATIC) != SQLITE_OK ||
 		sqlite3_bind_text(stmtMessage, 3, Notify_SafeActionUrl(actionUrl), -1, SQLITE_STATIC) != SQLITE_OK ||
 		sqlite3_bind_int64(stmtMessage, 4, senderAdminId) != SQLITE_OK ||
 		sqlite3_bind_text(stmtMessage, 5, sendType, -1, SQLITE_STATIC) != SQLITE_OK ||

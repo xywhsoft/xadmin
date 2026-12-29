@@ -397,8 +397,13 @@ def main(tls=False):
         # 全部已读 + 删除
         s, _, b = r(port, 'POST', '/admin/member/notify', {
             'sendType': 'users', 'memberIds': str(mid),
-            'title': '第二条&', 'content': '内容2'}, cookie=ck)
+            'title': '第二条\0&', 'content': '内容2\0<尾>'}, cookie=ck)
         assert json.loads(b)['result'], b
+        assert sql('SELECT title,content FROM notify_message WHERE id=?', (json.loads(b)['data']['id'],)) == [
+            ('第二条\0&', '内容2\0<尾>')]
+        second = json.loads(r(port, 'GET', '/api/v1/notify/list?limit=1', extra_headers=bearer)[2])['data'][0]
+        assert second['content'] == '内容2\0&lt;尾&gt;'
+        assert json.loads(r(port, 'GET', f"/api/v1/notify/detail?id={second['id']}", extra_headers=bearer)[2])['data'] == second
         # Mixed read/unread rows page by receipt id, regardless of read state.
         def page(url, args):
             auth = {'cookie': ck} if url.startswith('/admin/') else {'extra_headers': bearer}
@@ -408,12 +413,12 @@ def main(tls=False):
             return result['count'], [row['title'] for row in result['data']]
 
         for url in ('/api/v1/notify/list', '/admin/member/notify'):
-            assert page(url, 'limit=1') == (2, ['第二条&amp;'])
+            assert page(url, 'limit=1') == (2, ['第二条\0&amp;'])
             assert page(url, 'limit=1&page=2') == (2, ['探针标题'])
             assert page(url, 'limit=100&page=9223372036854775807') == (2, [])
-        assert page('/admin/member/notify', 'search=%252%25') == (1, ['第二条&amp;'])
+        assert page('/admin/member/notify', 'search=%252%25') == (1, ['第二条\0&amp;'])
         sql('UPDATE notify_recipient SET isRead=NULL WHERE id=?', (rid,))
-        assert page('/api/v1/notify/list', 'limit=2') == (2, ['第二条&amp;', '探针标题'])
+        assert page('/api/v1/notify/list', 'limit=2') == (2, ['第二条\0&amp;', '探针标题'])
         assert json.loads(r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)[2])['data']['unread'] == 1
         s, _, b = r(port, 'POST', '/api/v1/notify/read_all', {}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b

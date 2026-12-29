@@ -48,7 +48,8 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_POST) {
 		xvalue* form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-		str title, content, actionUrl, sendType, memberIds, groupIds, message = NULL;
+		xstrview title = {0}, content = {0};
+		str actionUrl, sendType, memberIds, groupIds, message = NULL;
 		int64 messageId = 0, recipientCount = 0;
 		bool ok;
 
@@ -57,8 +58,8 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据\"}", 0);
 			return;
 		}
-		title = ValueText(form, "title");
-		content = ValueText(form, "content");
+		xrtValueGetString(ValueGet(form, "title"), &title);
+		xrtValueGetString(ValueGet(form, "content"), &content);
 		actionUrl = ValueText(form, "actionUrl");
 		sendType = ValueText(form, "sendType");
 		memberIds = ValueText(form, "memberIds");
