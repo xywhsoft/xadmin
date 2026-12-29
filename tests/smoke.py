@@ -7,6 +7,8 @@ XADMIN_TEST_RUNTIME_ROOT can place the fixture on a different volume.
 """
 from pathlib import Path
 import argparse
+import atexit
+import gc
 import hashlib
 import http.client
 import json
@@ -53,10 +55,39 @@ def verify_assets():
     print('PASS', len(entries), 'unchanged v1 UI/plugin assets')
 
 
-def fixture(port, protected=False, register_interval=0, source_db=None, *, legacy_static_pack=False):
+_preview = None
+
+
+def temporary_site(prefix):
+    """Own only this run's site, including partial copies if setup fails."""
     base = Path(os.environ.get('XADMIN_TEST_RUNTIME_ROOT') or ROOT / 'tests/.runtime').resolve()
     base.mkdir(parents=True, exist_ok=True)
-    target = Path(tempfile.mkdtemp(prefix='smoke-', dir=base))
+    target = Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+    created = target.stat()
+
+    @atexit.register
+    def cleanup():
+        if target == _preview:
+            return
+        for attempt in range(5):
+            try:
+                if target.resolve() != target or not os.path.samestat(created, target.stat()):
+                    raise RuntimeError(f'Fixture directory replaced: {target}')
+                shutil.rmtree(target)
+                return
+            except OSError:
+                if not target.exists():
+                    return
+                if attempt == 4:
+                    raise
+                if attempt == 0:
+                    gc.collect()  # sqlite3 context managers can leave unreachable handles in cycles.
+                time.sleep(.2)  # Windows can briefly retain a log or database handle.
+    return target
+
+
+def fixture(port, protected=False, register_interval=0, source_db=None, *, legacy_static_pack=False):
+    target = temporary_site('smoke-')
     for name in ('wwwroot', 'page', 'template', 'plugin_sdk', 'data/install', 'content', 'site',
                  'includes', 'librarys'):
         shutil.copytree(ROOT / name, target / name)
@@ -902,9 +933,11 @@ def register_rate_check(port, executable=None):
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             process.kill()
+            process.wait(timeout=10)
         log.close()
 
 def main():
+    global _preview
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=19081)
     parser.add_argument('--keep-running', action='store_true')
@@ -956,9 +989,15 @@ def main():
             print('PASS explicit source database unchanged by tests')
         passed = True
     finally:
-        if not (passed and args.keep_running):
+        if passed and args.keep_running and process.poll() is None:
+            _preview = target
+        else:
             process.terminate()
-            process.wait(timeout=10)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
         print('Fixture:', target)
         print('Server PID:', process.pid, '(running)' if process.poll() is None else '(stopped)')
         if not passed:

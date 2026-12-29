@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
+from smoke import temporary_site
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,9 +15,7 @@ def main():
     p.add_argument('--exe', type=Path, default=ROOT / ('xs.exe' if os.name == 'nt' else 'xs'))
     p.add_argument('--port', type=int, default=19181)
     args = p.parse_args()
-    base = ROOT / 'tests/.runtime'
-    base.mkdir(exist_ok=True)
-    target = Path(tempfile.mkdtemp(prefix='identity-unit-', dir=base))
+    target = temporary_site('identity-unit-')
     (target / 'wwwroot').mkdir()
     config = json.loads((ROOT / 'xs.json').read_text())
     config['services'][0]['port'] = args.port

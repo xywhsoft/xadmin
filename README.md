@@ -128,7 +128,7 @@ python tests/mainline_recovery_e2e.py
 
 `tests/global_config_e2e.py` 默认使用端口 19189，覆盖登录数量与锁定、验证码的存储/送达/接口期限和限流，以及系统任务唯一性、自动执行、故障重试、重启补跑、禁用、手动清理联动和同步失败报告；全部使用隔离数据库和测试送达适配器。
 
-`--port` 可换端口；`--keep-running` 可保留隔离预览实例，并输出 PID 和路径。预览账号仅属于测试库：`migration_smoke` / `Temporary-test-only-9081`；不要把测试入口或测试目录用于部署。默认测试结束会停止自己启动的 xs，保留日志便于排错。
+`--port` 可换端口。测试结束后会停止自己启动的 xs，退出时删除本次临时站点，失败时先输出日志末尾。可用 `XADMIN_TEST_RUNTIME_ROOT` 指定临时目录的父目录。显式指定 `--keep-running` 时，测试成功后会保留正在运行的预览实例，并输出 PID 和路径。预览结束后请停止该进程并立即清理对应目录。预览账号 `migration_smoke` / `Temporary-test-only-9081` 仅属于测试库，不要把测试入口或测试目录用于部署。
 
 详细的范围、兼容约定和后续接入顺序见 [迁移记录](docs/migration.md)。
 

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
-import tempfile
+from smoke import temporary_site
 import time
 from urllib.parse import parse_qs, urlsplit, quote
 
@@ -177,9 +177,7 @@ def main():
     parser.add_argument('--port', type=int, default=19293)
     parser.add_argument('--skip-native', action='store_true', help='only provider contracts; native fixture needs cryptography')
     args = parser.parse_args()
-    base = ROOT / 'tests/.runtime'
-    base.mkdir(exist_ok=True)
-    target = Path(tempfile.mkdtemp(prefix='sms-unit-', dir=base))
+    target = temporary_site('sms-unit-')
     (target / 'wwwroot').mkdir()
     config = json.loads((ROOT / 'xs.json').read_text())
     config['services'][0]['port'] = args.port
