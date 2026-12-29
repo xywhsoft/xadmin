@@ -690,14 +690,18 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
 
     # Clearing an empty log set is legitimately successful (zero affected rows).
     text = '中文\x00tail\n"ok"'
-    execute("INSERT INTO logs(user,ip,uri,method,param,body,createTime) VALUES('smoke','','/__write/log','POST','',?,1)", (text,))
+    execute("INSERT INTO logs(user,ip,uri,method,param,body,createTime) VALUES(?,NULL,'/__write/log','POST',?,?,1)",
+            ('smoke\0user', text, text))
     log_url = '/admin/logs?search=%25write/log&limit=100'
     _, page = call('GET', log_url)
     assert page['count'] == 1 and page['data'][0]['uri'] == '/__write/log'
     assert page['data'][0]['createTime'] == datetime.fromtimestamp(0).strftime('%Y-%m-%d %H:%M:%S')
     assert page['data'][0]['body'] == text and 'bodyEncoding' not in page['data'][0]
-    execute("UPDATE logs SET body=CAST(x'FF0061' AS TEXT) WHERE uri='/__write/log'")
+    assert page['data'][0]['user'] == 'smoke\0user' and page['data'][0]['ip'] == ''
+    assert page['data'][0]['param'] == text and 'paramEncoding' not in page['data'][0]
+    execute("UPDATE logs SET param=CAST(x'8081' AS TEXT),body=CAST(x'FF0061' AS TEXT) WHERE uri='/__write/log'")
     binary, = call('GET', log_url)[1]['data']
+    assert (binary['paramEncoding'], binary['param']) == ('base64', 'gIE=')
     assert (binary['bodyEncoding'], binary['body']) == ('base64', '/wBh')
     _, empty = call('GET', log_url + '&page=9223372036854775807')
     assert empty['count'] == 1 and not empty['data'] and empty['retentionDays'] == page['retentionDays']

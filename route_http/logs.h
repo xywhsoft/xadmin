@@ -21,14 +21,11 @@ void Request_View_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 static bool Logs_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
 {
-	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		ValueSetText(row, "user", (str)sqlite3_column_text(stmt, 1)) &&
-		ValueSetText(row, "ip", (str)sqlite3_column_text(stmt, 2)) &&
-		ValueSetText(row, "uri", (str)sqlite3_column_text(stmt, 3)) &&
-		ValueSetText(row, "method", (str)sqlite3_column_text(stmt, 4)) &&
-		ValueSetText(row, "param", (str)sqlite3_column_text(stmt, 5)) &&
-		Table_LogText(row, "body", stmt, 6, remaining) &&
-		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7));
+	static const char* const fields[] = {"user", "ip", "uri", "method", "param", "body"};
+	if (!ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0))) return false;
+	for (int i = 0; i < TABLE_COLUMN_COUNT(fields); ++i)
+		if (!Table_LogText(row, fields[i], stmt, i + 1, remaining)) return false;
+	return DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7));
 }
 
 static bool Logs_ListInfo(xvalue* result)

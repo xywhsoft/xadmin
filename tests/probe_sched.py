@@ -135,6 +135,16 @@ def check_recovery(site, port):
                 for url in (logs + '2', export, '/admin/sched/logs', '/admin/sched/dashboard'):
                     code, headers, body = smoke.request(port, 'GET', url, cookie=cookie)
                     assert code == 500 and 'Content-Disposition' not in headers and not json.loads(body)['result']
+                # Parameter and body share the same encoded size budget even on a single row.
+                for param in (b'\x80' * 800, b'\x80'):
+                    with db:
+                        db.execute("UPDATE logs SET param=? WHERE uri='/large-log'", (param,))
+                    code, _, body = smoke.request(port, 'GET', logs + '1', cookie=cookie)
+                    if len(param) > 1:
+                        assert code == 500 and 'data' not in json.loads(body)
+                    else:
+                        audit, = json.loads(body)['data']
+                        assert code == 200 and audit['param'] == 'gA==' and len(audit['body']) == 1068
                 code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)
                 binary, = json.loads(body)
                 assert code == 200 and binary['messageEncoding'] == 'base64' and len(binary['message']) == 1068
