@@ -267,11 +267,10 @@ static bool Plugin_ResourceIsSafeRelativePath(const char* sRelPath)
 }
 
 /* manifest resources.<dir> 装载校验：不合法配置回退约定目录名。 */
-static const char* Plugin_ResourceDirName(const char* sConfigured, const char* sFallback)
+static const char* Plugin_ResourceDirName(const xvalue* resources, const char* name)
 {
-	if (sConfigured && sConfigured[0] && strlen(sConfigured) < 32 && Plugin_ResourceIsSafeRelativePath(sConfigured))
-		return sConfigured;
-	return sFallback;
+	const char* dir = XA_Text(resources, name, 31);
+	return Plugin_ResourceIsSafeRelativePath(dir) ? dir : name;
 }
 
 static int Plugin_AsciiLower(int ch)
@@ -2043,14 +2042,6 @@ static PluginInstance* Plugin_AddInstance(const char* sRootPath, const char* sXi
 	snprintf(inst->rootPath, sizeof(inst->rootPath), "%s", sRootPath);
 	if (!Plugin_InitDataPaths(inst, sXid)) return NULL;
 	inst->manifest = manifest;
-	{
-		xvalue* res = ValueGet(manifest, "resources");
-		snprintf(inst->pageDir, sizeof(inst->pageDir), "%s", Plugin_ResourceDirName(res ? ValueText(res, "page") : NULL, "page"));
-		snprintf(inst->templateDir, sizeof(inst->templateDir), "%s", Plugin_ResourceDirName(res ? ValueText(res, "template") : NULL, "template"));
-		snprintf(inst->optionDir, sizeof(inst->optionDir), "%s", Plugin_ResourceDirName(res ? ValueText(res, "option") : NULL, "option"));
-		snprintf(inst->staticDir, sizeof(inst->staticDir), "%s", Plugin_ResourceDirName(res ? ValueText(res, "static") : NULL, "static"));
-		inst->allowSourceMap = res && (ValueBool(res, "allowSourceMap") || ValueBool(res, "staticAllowSourceMap"));
-	}
 	++G_PluginCount;
 	return inst;
 }
@@ -2604,6 +2595,14 @@ static bool Plugin_StartCompiled(PluginInstance* inst, xvalue* config, char* sEr
 	void* handle = inst;
 	sqlite3_stmt* stmt = NULL;
 	int gen = 0;
+
+	/* 首次启动、重载和回滚都从本代清单读取资源目录，不能沿用上一次扫描的配置。 */
+	const xvalue* resources = ValueGet(inst->manifest, "resources");
+	snprintf(inst->pageDir, sizeof(inst->pageDir), "%s", Plugin_ResourceDirName(resources, "page"));
+	snprintf(inst->templateDir, sizeof(inst->templateDir), "%s", Plugin_ResourceDirName(resources, "template"));
+	snprintf(inst->optionDir, sizeof(inst->optionDir), "%s", Plugin_ResourceDirName(resources, "option"));
+	snprintf(inst->staticDir, sizeof(inst->staticDir), "%s", Plugin_ResourceDirName(resources, "static"));
+	inst->allowSourceMap = ValueBool(resources, "allowSourceMap") || ValueBool(resources, "staticAllowSourceMap");
 
 	xrtDirCreateAll(inst->dataPath);
 	char* sDbDir = xrtPathParent(inst->dbPath);

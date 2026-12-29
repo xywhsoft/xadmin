@@ -104,6 +104,52 @@ with server(target, PORT) as log_path:
     check('OptionLoad default value', r.get('value') == 'hello-option-default', body[:150])
     check('inc/src convention dirs compiled', r.get('conv') == 49, body[:150])
 
+    # Every activated generation, including a restored image, owns its resource layout.
+    root = target / 'plugin/hello-sdk'
+    manifest = root / 'plugin.json'
+    original = json.loads(manifest.read_bytes())
+    layout = {key: key + '-v2' for key in ('page', 'static', 'option', 'template')}
+    for folder in layout.values():
+        (root / folder).mkdir()
+    for folder, name in [('page', 'admin.html'), ('static', 'hello.css'), ('template', 'hello.tpl')]:
+        (root / layout[folder] / name).write_bytes(b'generation-two')
+    (root / layout['option'] / 'runtime.json').write_bytes(
+        (root / 'option/runtime.json').read_bytes().replace(b'hello-option-default', b'generation-two'))
+
+    def reload_with(data):
+        manifest.write_text(json.dumps(data), encoding='utf-8')
+        status, _, raw = smoke.request(PORT, 'POST', '/admin/plugin/reload', {'name': 'hello-sdk'}, cookie)
+        assert status == 200, raw
+        return json.loads(raw)['result']
+
+    def read_layout():
+        values = []
+        for url in ('/api/plugin/hello-sdk/page', '/plugin-static/hello-sdk/hello.css',
+                    '/api/plugin/hello-sdk/template', '/api/plugin/hello-sdk/option'):
+            status, _, raw = smoke.request(PORT, 'GET', url)
+            assert status == 200, (url, status)
+            values.append(raw)
+        return values
+
+    baseline = read_layout()
+    source_map = '/plugin-static/hello-sdk/hello.css.map'
+    (root / layout['static'] / 'hello.css.map').write_bytes(b'{}')
+    assert reload_with(dict(original, resources=dict(layout, allowSourceMap=True)))
+    assert smoke.request(PORT, 'GET', source_map)[::2] == (200, b'{}')
+    updated = read_layout()
+    check('reload uses new resource directories', all(b'generation-two' in value for value in updated))
+    with closing(sqlite3.connect(target / 'data/db/main.db')) as db:
+        db.execute("CREATE TRIGGER skip_layout BEFORE INSERT ON plugin_generation "
+                   "WHEN NEW.package_version='rejected-layout' BEGIN SELECT RAISE(IGNORE); END")
+        assert not reload_with(dict(original, version='rejected-layout'))
+        db.execute('DROP TRIGGER skip_layout')
+    check('failed start restores the previous layout', read_layout() == updated)
+    assert smoke.request(PORT, 'GET', source_map)[::2] == (200, b'{}')
+    assert reload_with(dict(original, resources={k: v + '\\0tail' for k, v in layout.items()}))
+    check('invalid resource directories use defaults', read_layout() == baseline)
+    assert smoke.request(PORT, 'GET', source_map)[0] == 404
+    assert reload_with(original)
+
     # ---- option save：写入数据目录覆盖 ----
     st, _, body = smoke.request(PORT, 'POST', '/api/plugin/hello-sdk/option-save',
                                 {'welcome_message': 'saved-by-e2e'})
