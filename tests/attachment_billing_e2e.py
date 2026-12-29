@@ -157,10 +157,19 @@ def main():
             result, _ = call('POST', '/admin/attachment/upload', upload, admin, {'Content-Type': mime})
             assert not result['result'] and not (target / 'data/uploads/quota').exists()
         assert sql(main_db, 'SELECT COUNT(*) FROM attachment') == [(3,)]
-        sql(main_db, "DELETE FROM attachment WHERE xid IN ('a','b','c')")
         settings = dict(allowHotlink='0', accessType='2', price='90', recordId='1'.zfill(23) + '9')
         mime, upload = multipart(settings, 'file', r'report\"draft.ZIP', b'report')
-        posted = call('POST', '/admin/attachment/upload', upload, admin, {'Content-Type': mime})[0]['data']
+        upload_path = '/admin/attachment/upload'
+        def post_file():
+            return call('POST', upload_path, upload, admin, {'Content-Type': mime})[0]
+
+        # Let the competing writer free exactly enough space, then consume it again.
+        with without_audit(args.port, main_db, admin, request, upload_path):
+            posted = while_writing("UPDATE attachment SET size=100*1048576-6 WHERE xid='b'", post_file)['data']
+            sql(main_db, "UPDATE attachment SET size=0 WHERE xid='b'")
+            denied = while_writing("UPDATE attachment SET size=100*1048576 WHERE xid='b'", post_file)
+            assert not denied['result'] and denied['message'] == 'Storage quota exceeded'
+        sql(main_db, "DELETE FROM attachment WHERE xid IN ('a','b','c')")
         assert posted['filename'] == 'report"draft.ZIP' and posted['ext'] == 'zip'
         detail = call('GET', '/admin/attachment/get?xid=' + posted['xid'], cookie=admin)[0]['data']
         assert not detail['allowHotlink'] and (detail['accessType'], detail['price'], detail['recordId']) == (2, 90, 19)

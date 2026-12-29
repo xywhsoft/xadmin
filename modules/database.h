@@ -206,6 +206,17 @@ static bool DB_Write(sqlite3_stmt* stmt, bool require_row)
 	DB_ResetStatement(stmt);
 	return written;
 }
+/* 先读后写且必须自行提交的操作，在读取前等待写锁，不借用外层事务。 */
+static bool DB_BeginImmediate(void)
+{
+	return sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
+}
+static bool DB_EndImmediate(bool written)
+{
+	if (written && sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) return true;
+	if (!sqlite3_get_autocommit(G_DB)) sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	return false;
+}
 /* G_DB 由请求锁串行化。只计入借用外部事务的保存点，包括插件自行 BEGIN 的情况。 */
 static unsigned DB_NestedWrites;
 static bool DB_BeginWrite(void)

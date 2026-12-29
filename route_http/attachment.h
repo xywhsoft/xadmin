@@ -82,8 +82,8 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 	mime = Attachment_GetMime(ext);
 	bool stored = false, committed = false;
 	const char* failure = "{\"result\":false,\"message\":\"Failed to save record\"}";
-	if (DB_BeginWrite()) {
-		/* Validate the uploader's usage in the same snapshot as the insert. */
+	if (DB_BeginImmediate()) {
+		/* Wait for pending uploads and deletions before checking the quota. */
 		int64 quota = Attachment_ByteLimit("userQuota");
 		int64 used = quota > 0 ? Attachment_GetUserUsage(uploaderId, uploaderType) : 0;
 		if (used < 0)
@@ -98,7 +98,7 @@ static void Attachment_HandleUpload(XS_RequestObject objReq, XS_ResponseObject o
 			stored = xrtFileWriteAtomic(fullPath, (xbytesview){(cbytes)file.data, fileSize});
 			if (!stored) failure = "{\"result\":false,\"message\":\"Failed to save file\"}";
 		}
-		committed = DB_EndWrite(stored);
+		committed = DB_EndImmediate(stored);
 	}
 	if (committed) {
 		xvalue* data = ValueObject();

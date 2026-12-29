@@ -61,7 +61,7 @@ static int Attachment_Charge(const char* xid,int64 buyer,int64 seller,int64 pric
  * original seller and amount, including after a subsequent price change. */
 static int Attachment_Settle(const char* xid,int64 buyer,int64 seller,int64 price,int64 income,bool paid)
 {
-    if(sqlite3_exec(G_DB,"BEGIN IMMEDIATE",NULL,NULL,NULL)!=SQLITE_OK)return XBILL_UNAVAILABLE;
+    if(!DB_BeginImmediate())return XBILL_UNAVAILABLE;
     int rc=Attachment_ProbeOrder(xid,buyer);
     int status=rc==SQLITE_ROW?XBILL_OK:XBILL_UNAVAILABLE;
     if(rc==SQLITE_DONE){
@@ -69,8 +69,7 @@ static int Attachment_Settle(const char* xid,int64 buyer,int64 seller,int64 pric
         if(!status && (!Attachment_AddOrder(xid,buyer,price,0,seller,income) || !Attachment_UpdateSales(xid)))
             status=XBILL_UNAVAILABLE;
     }
-    if(!status && sqlite3_exec(G_DB,"COMMIT",NULL,NULL,NULL)==SQLITE_OK)return XBILL_OK;
-    if(!sqlite3_get_autocommit(G_DB))sqlite3_exec(G_DB,"ROLLBACK",NULL,NULL,NULL);
+    if(DB_EndImmediate(status==XBILL_OK))return XBILL_OK;
     return status?status:XBILL_UNAVAILABLE;
 }
 
