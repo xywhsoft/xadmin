@@ -214,7 +214,8 @@ static bool DB_BeginImmediate(void)
 static bool DB_EndImmediate(bool written)
 {
 	if (written && sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) return true;
-	if (!sqlite3_get_autocommit(G_DB)) sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	if (!sqlite3_get_autocommit(G_DB) && sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL) != SQLITE_OK)
+		printf("[db][error] could not roll back write: %s\n", sqlite3_errmsg(G_DB));
 	return false;
 }
 /* G_DB 由请求锁串行化。只计入借用外部事务的保存点，包括插件自行 BEGIN 的情况。 */

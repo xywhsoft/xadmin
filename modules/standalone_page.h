@@ -136,22 +136,14 @@ static void Standalone_PublishIndex(StandaloneIndex* staged)
 	Standalone_FreeIndex(&old);
 }
 
-static bool Standalone_BeginWrite(void)
-{
-	/* Own the outer transaction: only a durable commit can publish the index. */
-	return sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
-}
-
 static bool Standalone_FinishWrite(bool written)
 {
 	StandaloneIndex staged = {0};
-	if (written && Standalone_BuildIndex(&staged) &&
-		sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
+	/* 只在外层事务提交成功后发布。 */
+	if (DB_EndImmediate(written && Standalone_BuildIndex(&staged))) {
 		Standalone_PublishIndex(&staged);
 		return true;
 	}
-	if (!sqlite3_get_autocommit(G_DB) && sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL) != SQLITE_OK)
-		printf("[xadmin][error] could not roll back standalone page write\n");
 	Standalone_FreeIndex(&staged);
 	return false;
 }

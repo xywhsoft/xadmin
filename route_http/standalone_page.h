@@ -161,7 +161,7 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 		error = "header normalize failed";
 		goto done;
 	}
-	begun = Standalone_BeginWrite();
+	begun = DB_BeginImmediate();
 	if (!begun) goto done;
 	const char* sql = id > 0 ?
 		"UPDATE standalone_page SET title=?,status=?,uris=?,header=?,"
@@ -223,7 +223,7 @@ void Request_Content_Page_Delete(XS_ServerObject s, XS_HostObject h, XS_RequestO
 		Standalone_ReplyError(w, "invalid page id");
 		return;
 	}
-	if (!Standalone_BeginWrite()) {
+	if (!DB_BeginImmediate()) {
 		Standalone_ReplyError(w, "delete page failed");
 		return;
 	}

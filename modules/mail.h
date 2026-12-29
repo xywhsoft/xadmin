@@ -658,7 +658,7 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 	sqlite3_stmt* stmt = G_MailInsert;
 	recipients = Notify_OpenRecipients(sendType, memberIds, groupIds, NULL);
 	/* 读取收件人前等待其他写入提交，避免读快照升级写锁时立即 SQLITE_BUSY。 */
-	if (!stmt || !recipients || sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
+	if (!stmt || !recipients || !DB_BeginImmediate()) {
 		sqlite3_finalize(recipients);
 		if (outMessage) *outMessage = xrtStrDup("收件人构建失败");
 		return false;
@@ -690,8 +690,7 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 cleanup:
 	DB_ResetStatement(stmt);
 	sqlite3_finalize(recipients);
-	if (!ok || sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
-		if (!sqlite3_get_autocommit(G_DB)) sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
+	if (!DB_EndImmediate(ok)) {
 		if (outMessage) *outMessage = xrtStrDup("创建邮件任务失败，请稍后重试");
 		return false;
 	}

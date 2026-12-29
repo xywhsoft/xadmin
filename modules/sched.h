@@ -1330,10 +1330,7 @@ static bool Sched_SaveTaskRequest(xvalue* body, bool update, str* message, int64
 
 static bool Sched_CommitChanges(bool ok, bool changed)
 {
-	if (!ok || sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
-		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
-		return false;
-	}
+	if (!DB_EndImmediate(ok)) return false;
 	if (changed) Sched_NotifyChanged();
 	return true;
 }
@@ -1347,7 +1344,7 @@ static bool Sched_ImportTasks(xvalue* tasks, const char* policy, int64* imported
 	size_t count = array ? ValueCount(tasks) : 1;
 	bool rename = Sched_TextEquals(policy, "rename");
 	bool overwrite = Sched_TextEquals(policy, "overwrite");
-	if (sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) return false;
+	if (!DB_BeginImmediate()) return false;
 	bool ok = sqlite3_prepare_v2(G_DB, "SELECT id FROM sched_task WHERE isDelete=0 AND name=? ORDER BY id DESC LIMIT 1",
 		-1, &find, NULL) == SQLITE_OK;
 	for (size_t i = 0; ok && i < count; ++i) {
@@ -1416,7 +1413,7 @@ static bool Sched_ChangeTasks(int64 single, xvalue* ids, bool remove, bool enabl
 		*message = xrtStrDup("缺少任务 ID");
 		return false;
 	}
-	if (sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
+	if (!DB_BeginImmediate()) {
 		*message = xrtStrDup("无法启动任务更新事务");
 		return false;
 	}
