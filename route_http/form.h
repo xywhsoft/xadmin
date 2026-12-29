@@ -52,7 +52,7 @@ static void Form_HandleRequest(XS_RequestObject req, XS_ResponseObject resp, xva
 			schema = Form_LoadFile(file);
 			if (schema) {
 				xvalue* demo = ValueGet(schema, "demoData");
-				values = demo ? xrtValueDeepClone(demo) : ValueObject();
+				values = demo ? xrtValueRetain(demo) : ValueObject();
 			}
 		}
 		if (!schema || !values) {

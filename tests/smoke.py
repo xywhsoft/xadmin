@@ -437,7 +437,8 @@ def checks(port, target, protected=False, functional_only=False):
         'file': 'demo_form.json', 'source': 'form', 'data': demo_values}, cookie=cookie)
     assert json.loads(body)['result'], body
     status, _, body = request(port, 'GET', '/admin/form', cookie=cookie)
-    assert json.loads(body)['data']['values'][required[0]] == 'smoke-demo-value'
+    demo = json.loads(body)['data']
+    assert demo['values'] == demo['schema']['demoData'] == demo_values
     status, headers, _ = request(port, 'GET', '/admin/view/option?file=global.json', cookie=cookie)
     assert status == 302 and headers.get('Location') == '/admin/view/form?source=option&file=global.json'
     status, _, body = request(port, 'GET', '/admin/option?file=global.json', cookie=cookie)
@@ -469,6 +470,10 @@ def checks(port, target, protected=False, functional_only=False):
     example = json.loads(body)
     assert example['result'], example
     example_values = dict(example['data']['values'])
+    fields = {f['name']: f for group in example['data']['schema']['groups'] for f in group['fields']}
+    assert [item['value'] for item in fields['input_checklist']['list']] == ['值1', 123, 3.14, True]
+    assert example_values['input_checklist'] == ['值1', True]
+    assert fields['input_int']['props'] == {'min': 0, 'max': 100, 'step': 10}
     example_values['input_text'] = 'smoke-form-option'
     status, _, body = request(port, 'POST', '/admin/form', {
         'file': 'example.json', 'source': 'option', 'data': example_values}, cookie=cookie)

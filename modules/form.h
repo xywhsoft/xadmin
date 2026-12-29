@@ -119,131 +119,74 @@ static xvalue* Form_LoadFieldTypes()
 	return tblTypes;
 }
 
-static xvalue* Form_CreatePropsFromOption(xvalue* tblOption)
+/* 表单仅供序列化或模板读取。保留配置子值的引用，配置释放后仍由本次表单持有。 */
+static bool Form_AddOption(xvalue* fields, xvalue* values, const xvalue* option)
 {
-	xvalue* tblProps = ValueObject();
-	xvalue* objVal;
+	static const char* const keys[] = {
+		"height", "placeholder", "min", "max", "step", "mode", "theme", "readonly", "disabled"
+	};
+	const char* name = ValueText(option, "name");
+	if (!Form_HasNonSpaceText(name)) return true;
 
-	if ( (tblOption == NULL) || (xrtValueType(tblOption) != XVALUE_OBJECT) ) {
-		return tblProps;
+	xvalue* field = ValueObject();
+	if (!field || !ValueArrayOwn(fields, field)) return false;
+	if (!ValueSetText(field, "name", name) ||
+		!ValueSetText(field, "type", ValueText(option, "type")) ||
+		!ValueSetText(field, "label", ValueText(option, "title")) ||
+		!ValueSetText(field, "desc", ValueText(option, "desc")) ||
+		!ValueSetBool(field, "required", ValueBool(option, "required")) ||
+		!ValueSetBool(field, "readonly", ValueBool(option, "readonly")) ||
+		!ValueSetBool(field, "disabled", ValueBool(option, "disabled"))) return false;
+	xvalue* props = ValueObject();
+	if (!props || !ValueSetOwn(field, "props", props)) return false;
+	for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++) {
+		xvalue* prop = ValueGet(option, keys[i]);
+		if (prop && !ValueSetRef(props, keys[i], prop)) return false;
 	}
-
-	objVal = ValueGet(tblOption, "height");
-	if ( objVal ) ValueSetOwn(tblProps, "height", xrtValueDeepClone(objVal));
-	objVal = ValueGet(tblOption, "placeholder");
-	if ( objVal ) ValueSetOwn(tblProps, "placeholder", xrtValueDeepClone(objVal));
-	objVal = ValueGet(tblOption, "min");
-	if ( objVal ) ValueSetOwn(tblProps, "min", xrtValueDeepClone(objVal));
-	objVal = ValueGet(tblOption, "max");
-	if ( objVal ) ValueSetOwn(tblProps, "max", xrtValueDeepClone(objVal));
-	objVal = ValueGet(tblOption, "step");
-	if ( objVal ) ValueSetOwn(tblProps, "step", xrtValueDeepClone(objVal));
-	objVal = ValueGet(tblOption, "mode");
-	if ( objVal ) ValueSetOwn(tblProps, "mode", xrtValueDeepClone(objVal));
-	objVal = ValueGet(tblOption, "theme");
-	if ( objVal ) ValueSetOwn(tblProps, "theme", xrtValueDeepClone(objVal));
-	objVal = ValueGet(tblOption, "readonly");
-	if ( objVal ) ValueSetOwn(tblProps, "readonly", xrtValueDeepClone(objVal));
-	objVal = ValueGet(tblOption, "disabled");
-	if ( objVal ) ValueSetOwn(tblProps, "disabled", xrtValueDeepClone(objVal));
-
-	return tblProps;
+	xvalue* list = ValueGet(option, "list");
+	xvalue* actions = ValueGet(option, "actions");
+	xvalue* value = ValueGet(option, "value");
+	return (!list || ValueSetRef(field, "list", list)) &&
+		(!actions || ValueSetRef(field, "actions", actions)) &&
+		(!value || ValueSetRef(values, name, value));
 }
 
-static xvalue* Form_CreateSchemaFromOptionConfig(xvalue* tblConfig, xvalue** ppValues)
+static xvalue* Form_CreateSchemaFromOptionConfig(const xvalue* config, xvalue** outValues)
 {
-	xvalue* tblSchema;
-	xvalue* arrGroups;
-	xvalue* tblValues;
-	xvalue* arrClassList;
+	*outValues = NULL;
+	if (xrtValueType(config) != XVALUE_OBJECT) return NULL;
+	xvalue* schema = ValueObject();
+	xvalue* values = ValueObject();
+	if (!schema || !values || !ValueSetText(schema, "title", ValueText(config, "title")) ||
+		!ValueSetText(schema, "desc", ValueText(config, "desc"))) goto fail;
+	xvalue* groups = ValueArray();
+	if (!groups || !ValueSetOwn(schema, "groups", groups)) goto fail;
 
-	if ( (tblConfig == NULL) || (xrtValueType(tblConfig) != XVALUE_OBJECT) ) {
-		return NULL;
+	xvalue* classes = ValueGet(config, "classList");
+	size_t count = xrtValueType(classes) == XVALUE_ARRAY ? ValueCount(classes) : 0;
+	for (size_t i = 0; i < count; i++) {
+		xvalue* source = xrtValueArrayGet(classes, i);
+		if (xrtValueType(source) != XVALUE_OBJECT) continue;
+		xvalue* group = ValueObject();
+		if (!group || !ValueArrayOwn(groups, group)) goto fail;
+		char key[32];
+		snprintf(key, sizeof(key), "group_%u", (unsigned)i);
+		if (!ValueSetText(group, "key", key) ||
+			!ValueSetText(group, "title", ValueText(source, "title")) ||
+			!ValueSetText(group, "desc", ValueText(source, "desc"))) goto fail;
+		xvalue* fields = ValueArray();
+		if (!fields || !ValueSetOwn(group, "fields", fields)) goto fail;
+		xvalue* options = ValueGet(source, "options");
+		if (xrtValueType(options) != XVALUE_ARRAY) continue;
+		for (size_t j = 0; j < ValueCount(options); j++)
+			if (!Form_AddOption(fields, values, xrtValueArrayGet(options, j))) goto fail;
 	}
-
-	tblSchema = ValueObject();
-	arrGroups = ValueArray();
-	tblValues = ValueObject();
-	ValueSetText(tblSchema, "title", ValueText(tblConfig, "title"));
-	ValueSetText(tblSchema, "desc", ValueText(tblConfig, "desc"));
-	ValueSetOwn(tblSchema, "groups", arrGroups);
-
-	arrClassList = ValueGet(tblConfig, "classList");
-	if ( (arrClassList != NULL) && (xrtValueType(arrClassList) == XVALUE_ARRAY) ) {
-		for ( uint32 i = 0; i < ValueCount(arrClassList); i++ ) {
-			xvalue* tblClass = xrtValueArrayGet(arrClassList, i);
-			xvalue* tblGroup;
-			xvalue* arrFields;
-			xvalue* arrOptions;
-
-			if ( (tblClass == NULL) || (xrtValueType(tblClass) != XVALUE_OBJECT) ) {
-				continue;
-			}
-
-			tblGroup = ValueObject();
-			arrFields = ValueArray();
-			ValueSetOwnedText(tblGroup, "key", xrtFormat("group_%u", (unsigned int)i));
-			ValueSetText(tblGroup, "title", ValueText(tblClass, "title"));
-			ValueSetText(tblGroup, "desc", ValueText(tblClass, "desc"));
-			ValueSetOwn(tblGroup, "fields", arrFields);
-
-			arrOptions = ValueGet(tblClass, "options");
-			if ( (arrOptions != NULL) && (xrtValueType(arrOptions) == XVALUE_ARRAY) ) {
-				for ( uint32 j = 0; j < ValueCount(arrOptions); j++ ) {
-					xvalue* tblOption = xrtValueArrayGet(arrOptions, j);
-					xvalue* tblField;
-					xvalue* objValue;
-					xvalue* objList;
-					str sName;
-
-					if ( (tblOption == NULL) || (xrtValueType(tblOption) != XVALUE_OBJECT) ) {
-						continue;
-					}
-
-					sName = ValueText(tblOption, "name");
-					if ( !Form_HasNonSpaceText(sName) ) {
-						continue;
-					}
-
-					tblField = ValueObject();
-					ValueSetText(tblField, "name", sName);
-					ValueSetText(tblField, "type", ValueText(tblOption, "type"));
-					ValueSetText(tblField, "label", ValueText(tblOption, "title"));
-					ValueSetText(tblField, "desc", ValueText(tblOption, "desc"));
-					ValueSetBool(tblField, "required", ValueBool(tblOption, "required"));
-					ValueSetBool(tblField, "readonly", ValueBool(tblOption, "readonly"));
-					ValueSetBool(tblField, "disabled", ValueBool(tblOption, "disabled"));
-					ValueSetOwn(tblField, "props", Form_CreatePropsFromOption(tblOption));
-
-					objList = ValueGet(tblOption, "list");
-					if ( objList != NULL ) {
-						ValueSetOwn(tblField, "list", xrtValueDeepClone(objList));
-					}
-					objList = ValueGet(tblOption, "actions");
-					if ( objList != NULL ) {
-						ValueSetOwn(tblField, "actions", xrtValueDeepClone(objList));
-					}
-
-					objValue = ValueGet(tblOption, "value");
-					if ( objValue != NULL ) {
-						ValueSetOwn(tblValues, sName, xrtValueDeepClone(objValue));
-					}
-
-					ValueArrayOwn(arrFields, tblField);
-				}
-			}
-
-			ValueArrayOwn(arrGroups, tblGroup);
-		}
-	}
-
-	if ( ppValues != NULL ) {
-		*ppValues = tblValues;
-	} else {
-		xrtValueRelease(tblValues);
-	}
-
-	return tblSchema;
+	*outValues = values;
+	return schema;
+fail:
+	xrtValueRelease(schema);
+	xrtValueRelease(values);
+	return NULL;
 }
 
 static bool Form_ValueIsEmpty(xvalue* objValue)
@@ -401,8 +344,7 @@ static bool Form_SaveDemoData(const char* sFileName, xvalue* tblData, str* psErr
 		return true;
 	}
 
-	ValueSetOwn(tblForm, "demoData", xrtValueDeepClone(tblData));
-	sFilePath = Form_BuildFilePath(sFileName);
+	sFilePath = ValueSetRef(tblForm, "demoData", tblData) ? Form_BuildFilePath(sFileName) : NULL;
 	if ( sFilePath != NULL ) {
 		bRet = JsonWriteFile(sFilePath, tblForm, true);
 		xrtFree(sFilePath);
@@ -848,7 +790,7 @@ static bool Form_ResolveTemplateRenderSpec(const xvalue* spec, FormTemplateHtmlR
 				if (error) *error = xrtFormat("option file not found: %s", file);
 				return false;
 			}
-			schema = Form_CreateSchemaFromOptionConfig((xvalue*)loaded, &values);
+			schema = Form_CreateSchemaFromOptionConfig(loaded, &values);
 			xrtValueRelease((xvalue*)loaded);
 			if (!schema) {
 				if (error) *error = xrtFormat("option schema build failed: %s", file);
