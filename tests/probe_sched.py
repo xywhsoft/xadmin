@@ -115,6 +115,14 @@ def check_recovery(site, port):
                 code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)
                 assert code == 200 and [row['taskId'] for row in json.loads(body)] == [0]
                 print('PASS oversized exports release the cursor and return no partial attachment')
+                # Display seconds use floor division, including the microsecond before the Unix epoch.
+                with db:
+                    db.executemany("INSERT INTO logs(uri,createTime) VALUES('/time-edge',?)",
+                                   [(us,) for us in (-1000001, -1000000, -1, 0, 999999, 1000000)])
+                code, _, raw = smoke.request(port, 'GET', '/admin/logs?search=/time-edge', cookie=cookie)
+                times = [row['createTime'] for row in json.loads(raw)['data']]
+                assert code == 200 and len(times) == 6 and times[1] == times[2] and times[3] == times[4]
+                assert len(set(times)) == 4
                 # Each audit body fits by itself. The second would exceed the page budget.
                 with db:
                     db.executemany("INSERT INTO logs(uri,body) VALUES('/large-log',?)", [('x' * 1100,), ('y' * 1100,)])
