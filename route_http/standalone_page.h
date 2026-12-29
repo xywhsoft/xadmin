@@ -115,8 +115,8 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 {
 	xvalue* body = NULL;
 	int64 id;
-	str title, status, uris, header;
-	xstrview content = {0};
+	const char *status, *uris, *header;
+	xstrview title = {0}, content = {0};
 	str normalizedHeader = NULL;
 	int64 useTemplate, cacheSeconds;
 	sqlite3_stmt* stmt = NULL;
@@ -136,18 +136,24 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 		return;
 	}
 	id = ValueInt(body, "id");
-	title = ValueText(body, "title");
-	status = ValueText(body, "status");
-	uris = ValueText(body, "uris");
-	header = ValueText(body, "header");
+	xrtValueGetString(ValueGet(body, "title"), &title);
+	status = XA_Text(body, "status", INT_MAX);
+	uris = XA_Text(body, "uris", INT_MAX);
+	header = XA_Text(body, "header", INT_MAX);
 	if (!xrtValueGetString(ValueGet(body, "content"), &content)) content = xrtStrView("");
 	useTemplate = ValueInt(body, "useTemplate");
 	cacheSeconds = ValueInt(body, "cacheSeconds");
 
-	if (!title || !title[0]) {
+	if (!title.Size || !title.Data[0]) {
 		xrtValueRelease(body);
 		Standalone_Reply(w, "title required", NULL);
 		return;
+	}
+	/* Absent fields have defaults. A truncated binding must never go live. */
+	if ((!status && ValueText(body, "status")) || (!uris && ValueText(body, "uris")) ||
+		(!header && ValueText(body, "header"))) {
+		error = "invalid page metadata";
+		goto done;
 	}
 	if (!status || (strcmp(status, "enabled") != 0 && strcmp(status, "draft") != 0))
 		status = "draft";
@@ -165,12 +171,12 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 		"WHERE id=? AND status<>'deleted'" :
 		"INSERT INTO standalone_page (title,status,uris,header,useTemplate,content,cacheSeconds,createTime,updateTime) "
 		"VALUES (?,?,?,?,COALESCE(?,0),?,COALESCE(?,0),?,?)";
-	/* Editor omits the unsupported fields; old clients can still read/write them. */
+	/* Keep form strings and normalizedHeader alive through finalize. */
 	if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) != SQLITE_OK ||
-		sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-		sqlite3_bind_text(stmt, 2, status, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-		sqlite3_bind_text(stmt, 3, uris ? uris : "", -1, SQLITE_TRANSIENT) != SQLITE_OK ||
-		sqlite3_bind_text(stmt, 4, normalizedHeader, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+		title.Size > INT_MAX || sqlite3_bind_text(stmt, 1, title.Data, (int)title.Size, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 2, status, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 3, uris ? uris : "", -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 4, normalizedHeader, -1, SQLITE_STATIC) != SQLITE_OK ||
 		(ValueHas(body, "useTemplate") && sqlite3_bind_int(stmt, 5, useTemplate ? 1 : 0) != SQLITE_OK) ||
 		/* body 持有正文直到 finalize，显式长度保留内嵌的 NUL。 */
 		content.Size > INT_MAX || sqlite3_bind_text(stmt, 6, content.Data ? content.Data : "", (int)content.Size, SQLITE_STATIC) != SQLITE_OK ||

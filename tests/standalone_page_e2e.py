@@ -88,6 +88,20 @@ def checks(site, port):
         assert api('GET', f'{PAGES}?summary=1&pageId={draft_id}') == summary[:1]
         api('GET', PAGES + '?pageId=9223372036854775808', ok=False)
 
+        # Metadata used for publication must not turn into a different C string.
+        edit = dict(base, id=draft_id, uris='/standalone-test/preview')
+        for key in ('status', 'uris', 'header'):
+            api('POST', SAVE, dict(edit, **{key: edit[key] + '\0extra'}), ok=False)
+            assert api('GET', f'{PAGE}?id={draft_id}') == pages[0]
+            assert request(port, 'GET', edit['uris'])[0] == 404
+        title = 'Name\0tail'
+        api('POST', SAVE, dict(edit, title=title, status='draft'))
+        assert api('GET', f'{PAGE}?id={draft_id}')['title'] == title
+        assert api('GET', PAGES + '?summary=1')[0]['title'] == title
+        api('POST', SAVE, pages[0])
+        pages = api('GET', PAGES)
+        summary = api('GET', PAGES + '?summary=1')
+
         # Never publish a prefix when all pages together or a single encoded row exceeds the budget.
         for content in ('a' * 65536, '\t' * 33000):
             sql("UPDATE standalone_page SET content=? WHERE id=?", (content, draft_id))
