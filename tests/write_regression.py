@@ -195,7 +195,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 assert access(session, table == 'member') == 200, 'failed deletion revoked a session'
         call('DELETE', path + '?id=' + str(row_id))
         assert query(f'SELECT isDelete FROM "{table}" WHERE id=?', (row_id,)) == [(1,)]
-        if table in ('role', 'memberGroup', 'user', 'member'):
+        if table != 'menu':
             deleted = snapshot(table)
             view = path.replace('/admin/', '/admin/view/') + f'/edit?id={row_id}'
             assert request(port, 'GET', view, cookie=cookie)[0] == 404
@@ -372,6 +372,12 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             child_id = created['data']['id']
             _, listing = call('GET', path + '?search=write_parent_' + parent)
             assert listing['count'] == 1 and listing['data'][0]['authCount'] == 1, listing
+            execute(f'UPDATE "{parent}" SET isDelete=1 WHERE id=1')
+            try:
+                call('DELETE', path + '?id=' + str(parent_id), success=False)
+                assert query(f'SELECT groupID FROM "{child}" WHERE id=?', (child_id,)) == [(parent_id,)]
+            finally:
+                execute(f'UPDATE "{parent}" SET isDelete=0 WHERE id=1')
         else:
             backend = int(parent == 'auth')
             uri = '/admin/view/tool/reload' if backend else '/api/v1/notify/list'
@@ -386,12 +392,9 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 return next(row['authId'] for row in routes['data'] if row['uri'] == uri)
 
             assert live_grant() == parent_id
-            with fail('uris', ignore=True):
-                call('DELETE', path + '?id=' + str(parent_id), success=False)
-            assert live_grant() == parent_id
-        for failing_table in (child, parent):
+        for failing_table, ignore in ((child, True), (child, False), (parent, False)):
             before_parent, before_child = snapshot(parent), snapshot(child)
-            with fail(failing_table):
+            with fail(failing_table, ignore=ignore):
                 call('DELETE', path + '?id=' + str(parent_id), success=False)
             assert snapshot(parent) == before_parent and snapshot(child) == before_child, (parent, 'partial write')
             if not child_path:
@@ -402,6 +405,12 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             assert query('SELECT authID FROM uris WHERE id=?', (other,)) == [(parent_id,)]
         assert query(f'SELECT "{field}" FROM "{child}" WHERE id=?', (child_id,)) == [(1,)]
         if child_path:
+            before = snapshot(child)
+            for invalid in (parent_id, 2147483647):
+                stale = dict(name='stale', desc='', sort=0, groupID=invalid)
+                call('POST', child_path, stale, success=False)
+                call('PUT', child_path, dict(stale, id=child_id), success=False)
+            assert snapshot(child) == before
             editor = 'auth/role' if child == 'auth' else 'member/group'
             status, _, body = request(port, 'GET', f'/admin/view/{editor}/edit?id=1', cookie=cookie)
             assert status == 200 and body.count(('write_child_' + parent).encode()) == 1

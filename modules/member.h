@@ -111,17 +111,19 @@ void Member_Init()
 	
 	// memberAuthGroup 表 - 修改前台权限分类记录
 	sqlite3_prepare_v3(db,
-		"UPDATE memberAuthGroup SET name = ?, desc = ?, sort = ?, updateTime = ? WHERE id = ?",
+		"UPDATE memberAuthGroup SET name = ?, desc = ?, sort = ?, updateTime = ? WHERE id = ? AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_put, NULL);
 	
 	// memberAuthGroup 表 - 删除前台权限分类记录（软删除）
 	sqlite3_prepare_v3(db,
-		"UPDATE memberAuthGroup SET isDelete = 1, updateTime = ? WHERE id = ?",
+		"UPDATE memberAuthGroup SET isDelete=1,updateTime=? WHERE id=?2 AND isDelete=0 "
+		"AND NOT EXISTS(SELECT 1 FROM memberAuth WHERE groupID=?2 AND isDelete=0)",
 		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_del, NULL);
 	
 	// memberAuthGroup 表 - 移动权限分类下的权限分组到默认分组
 	sqlite3_prepare_v3(db,
-		"UPDATE memberAuth SET groupID = 1, updateTime = ? WHERE groupID = ?",
+		"UPDATE memberAuth SET groupID=1,updateTime=? WHERE groupID=? AND isDelete=0 "
+		"AND EXISTS(SELECT 1 FROM memberAuthGroup WHERE id=1 AND isDelete=0)",
 		-1, SQL_PREPARE_DEFAULT, &stmt_magroup_mov, NULL);
 	
 	// memberAuth 表 - 根据 ID 获取前台权限分组记录
@@ -131,17 +133,19 @@ void Member_Init()
 	
 	// memberAuth 表 - 添加前台权限分组记录
 	sqlite3_prepare_v3(db,
-		"INSERT INTO memberAuth (groupID, name, desc, sort, createTime, updateTime, isDelete) VALUES (?, ?, ?, ?, ?, ?, 0)",
+		"INSERT INTO memberAuth (groupID,name,desc,sort,createTime,updateTime,isDelete) "
+		"SELECT ?1,?,?,?,?,?,0 FROM memberAuthGroup WHERE id=?1 AND isDelete=0",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_add, NULL);
 	
 	// memberAuth 表 - 修改前台权限分组记录
 	sqlite3_prepare_v3(db,
-		"UPDATE memberAuth SET groupID = ?, name = ?, desc = ?, sort = ?, updateTime = ? WHERE id = ?",
+		"UPDATE memberAuth SET groupID=?,name=?,desc=?,sort=?,updateTime=? WHERE id=? AND isDelete=0 "
+		"AND EXISTS(SELECT 1 FROM memberAuthGroup WHERE id=?1 AND isDelete=0)",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_put, NULL);
 	
 	// memberAuth 表 - 删除前台权限分组记录（软删除）
 	sqlite3_prepare_v3(db,
-		"UPDATE memberAuth SET isDelete = 1, updateTime = ? WHERE id = ?2 "
+		"UPDATE memberAuth SET isDelete = 1, updateTime = ? WHERE id = ?2 AND isDelete=0 "
 		"AND NOT EXISTS (SELECT 1 FROM uris WHERE authID = ?2 AND isBackend = 0)",
 		-1, SQL_PREPARE_DEFAULT, &stmt_mauth_del, NULL);
 	
