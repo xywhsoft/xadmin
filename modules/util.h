@@ -70,22 +70,31 @@ static char* Util_ExtNoDot(const char* path)
 	return ext;
 }
 
-/* 目录遍历：proc 返回非 0 停止；递归发生在目录条目之后。 */
+/* 完整遍历返回 0，打开、枚举或拼接路径失败返回 -1。回调的非零返回值逐层传递。 */
 typedef int (*DirVisitProc)(const char* path, size_t size, bool directory, void* context);
-static void DirScan(const char* path, bool recursive, DirVisitProc proc, void* context)
+static int DirScanChecked(const char* path, bool recursive, DirVisitProc proc, void* context)
 {
 	xdir dir = xrtDirOpen(path, XDIR_STAT);
+	if (!dir) return -1;
 	xdirentry entry;
-	if (!dir) return;
-	while (xrtDirNext(dir, &entry) == XDIR_NEXT_ITEM) {
+	xdirnext step;
+	int rc = 0;
+	while ((step = xrtDirNext(dir, &entry)) == XDIR_NEXT_ITEM) {
 		char* full = xrtDirEntryPath(dir, &entry);
+		if (!full) { rc = -1; break; }
 		bool directory = entry.Info.Type == XFILE_TYPE_DIRECTORY;
-		int stop = full ? proc(full, (size_t)entry.Info.Size, directory, context) : 0;
-		if (!stop && recursive && directory) DirScan(full, true, proc, context);
+		rc = proc(full, (size_t)entry.Info.Size, directory, context);
+		if (!rc && recursive && directory) rc = DirScanChecked(full, true, proc, context);
 		xrtFree(full);
-		if (stop) break;
+		if (rc) break;
 	}
 	xrtDirClose(dir);
+	return rc ? rc : (step == XDIR_NEXT_END ? 0 : -1);
+}
+
+static void DirScan(const char* path, bool recursive, DirVisitProc proc, void* context)
+{
+	(void)DirScanChecked(path, recursive, proc, context);
 }
 
 /* L9：LIKE 模式通配符转义（\ % _ → \\ \% \_），

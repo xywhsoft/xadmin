@@ -767,7 +767,23 @@ def checks(port, target, protected=False, functional_only=False):
         result = json.loads(body)
         assert status == 200 and result['result'] and result['data']['total'] == expected_templates, (method, result)
         assert result['data']['loaded'] + result['data']['failed'] == result['data']['total']
-    print('PASS tool reload view page and template cache rebuild')
+    # An unavailable template directory must not publish an empty cache.
+    view = '/admin/view/auth/role/add'
+    cached = request(port, 'GET', view, cookie=cookie)[2]
+    templates = target / 'template'
+    source = templates / 'auth/role_add.html'
+    original = source.read_bytes()
+    source.write_bytes(b'new template')
+    held = templates.rename(target / 'template-held')
+    try:
+        result = json.loads(request(port, 'POST', '/admin/tool/reload/template', cookie=cookie)[2])
+        assert not result['result'] and result['data']['failed'] > 0
+        assert request(port, 'GET', view, cookie=cookie)[2] == cached
+    finally:
+        held.rename(templates)
+        source.write_bytes(original)
+    assert json.loads(request(port, 'POST', '/admin/tool/reload/template', cookie=cookie)[2])['result']
+    print('PASS tool reload view page, template rebuild and cache retention on scan failure')
     for action in ('host', 'server', 'xs'):
         status, _, body = request(port, 'POST', '/admin/tool/reload/' + action, cookie=cookie)
         result = json.loads(body)

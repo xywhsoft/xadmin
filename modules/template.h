@@ -99,7 +99,7 @@ static int Template_RebuildFileProc(const char* path, size_t size, bool dir, voi
 	(void)size;
 	if (dir || !ctx || !ctx->cache) return 0;
 	key = Template_RelativeKey(path, ctx->root_len);
-	if (!key) return 0;
+	if (!key) return -1;
 	source = RootFileReadAll(G_TemplateRoot, key, &length);
 	if (!source) { ctx->failed++; xrtFree(key); return 0; }
 	compiled = Template_CompileSource(xrtStrViewN((const char*)source, length));
@@ -109,7 +109,7 @@ static int Template_RebuildFileProc(const char* path, size_t size, bool dir, voi
 		ctx->failed++; xrtFree(key); return 0;
 	}
 	if (!xrtMapSetPtr(ctx->cache, (xbytesview){(cbytes)key, strlen(key)}, compiled)) {
-		xrtTemplateRelease(compiled); ctx->failed++; xrtFree(key); return 0;
+		xrtTemplateRelease(compiled); xrtFree(key); return -1;
 	}
 	ctx->loaded++;
 	xrtFree(key);
@@ -129,17 +129,17 @@ static bool Template_RebuildCache(uint32* loaded, uint32* failed)
 		return false;
 	}
 	ctx.root_len = strlen(dir);
-	DirScan(dir, true, Template_RebuildFileProc, &ctx);
+	int rc = DirScanChecked(dir, true, Template_RebuildFileProc, &ctx);
 	xrtFree(dir);
-	if (ctx.loaded == 0 && ctx.failed > 0) {
-		/* 与 v1 相同：一个都没编译成功视为配置性故障，不动旧缓存。 */
+	if (rc || (ctx.loaded == 0 && ctx.failed > 0)) {
+		/* 遍历中断或没有一个模板编译成功时保留旧缓存。 */
 		Template_ReleaseCache(ctx.cache);
-		*failed = ctx.failed;
+		if (failed) *failed = ctx.failed + (rc != 0);
 		return false;
 	}
 	Template_ReleaseCache(G_Templates);
 	G_Templates = ctx.cache;
-	*loaded = ctx.loaded;
-	*failed = ctx.failed;
+	if (loaded) *loaded = ctx.loaded;
+	if (failed) *failed = ctx.failed;
 	return true;
 }
