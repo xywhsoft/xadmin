@@ -50,6 +50,12 @@ static bool Table_ReadText(sqlite3_stmt* stmt, int col, size_t* remaining, xstrv
 	return true;
 }
 
+static bool Table_SetText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
+{
+	xstrview value;
+	return Table_ReadText(stmt, col, remaining, &value, NULL) && ValueSetOwn(row, key, xrtValueString(value));
+}
+
 static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
 {
 	xstrview raw;
@@ -81,11 +87,9 @@ static xvalue* Table_ReadColumns(sqlite3_stmt* stmt, const TableColumn* columns,
 	xvalue* row = ValueObject();
 	for (int i = 0; row && i < count; ++i) {
 		const TableColumn* col = columns + i;
-		xstrview value;
 		bool ok;
 		if (col->type == TABLE_LOG) ok = Table_LogText(row, col->key, stmt, i, remaining);
-		else if (col->type == TABLE_TEXT) ok = Table_ReadText(stmt, i, remaining, &value, NULL) &&
-			ValueSetOwn(row, col->key, xrtValueString(value));
+		else if (col->type == TABLE_TEXT) ok = Table_SetText(row, col->key, stmt, i, remaining);
 		else if (Table_IsTime(col)) {
 			int64 us = sqlite3_column_int64(stmt, i);
 			if (col->type == TABLE_OPTIONAL_TIME && us <= 0) {

@@ -305,6 +305,22 @@ def route_recovery():
                     assert status == 200 and reply['data'][-1]['desc'] == text
                 else:
                     assert status == 500 and not reply['result'] and 'data' not in reply
+            # Legacy contact text can contain NUL. A missing balance must keep both null amounts.
+            with db:
+                db.execute("INSERT INTO member(username,balance) VALUES('page_old',-1),('page_new',0)")
+            path = '/admin/member/user?search=page%25'
+            for text in ('x' * 33000, '\t' * 17000, '中\0文'):
+                with db:
+                    db.execute("UPDATE member SET nickname=?,phone=?,email=? WHERE username='page_old'", (text,) * 3)
+                status, _, raw = request(port, 'GET', path, cookie=cookie)
+                if text != '中\0文':
+                    assert status == 500 and 'data' not in json.loads(raw)
+                    continue
+                latest, old = json.loads(raw)['data']
+                assert status == 200 and latest['balance_available'] and latest['balance'] == 0
+                assert latest['nickname'] == latest['phone'] == latest['email'] == ''
+                assert old['nickname'] == old['phone'] == old['email'] == text
+                assert not old['balance_available'] and old['balance'] is None and old['balance_micros'] is None
             check_form_limit(site, port, cookie)
             check_menu_tree(port, db, cookie)
     print('PASS route synchronization rollback, legacy rows and restart')

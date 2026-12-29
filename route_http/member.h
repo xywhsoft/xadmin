@@ -106,32 +106,31 @@ static void Member_UserPage(XS_RequestObject req, XS_ResponseObject resp)
 	if (*search && sqlite3_bind_text(total, 1, search, -1, SQLITE_STATIC) != SQLITE_OK) goto done;
 	if (sqlite3_step(total) != SQLITE_ROW) goto done;
 	count = sqlite3_column_int64(total, 0);
-	int64 limit, offset = Table_Offset(req, count, 10, 100, &limit);
+	int64 limit, offset = Table_Offset(req, count, 10, 0, &limit);
 	if (offset >= 0) {
 		int pos = 1, rc;
+		size_t remaining = Http_JsonConfig(resp).MaxOutputBytes;
 		if (*search && sqlite3_bind_text(stmt, pos++, search, -1, SQLITE_STATIC) != SQLITE_OK) goto done;
 		if (sqlite3_bind_int64(stmt, pos++, limit) != SQLITE_OK || sqlite3_bind_int64(stmt, pos, offset) != SQLITE_OK) goto done;
 		Member_OpenBalances(&reader);
 		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 			xvalue* row = ValueObject();
-			if (!row) goto done;
 			int64 id = sqlite3_column_int64(stmt, 0);
-			ValueSetInt(row, "id", id);
-			ValueSetText(row, "username", (str)sqlite3_column_text(stmt, 1));
-			ValueSetInt(row, "groupId", sqlite3_column_int64(stmt, 2));
-			ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 3));
-			Member_ReadBalance(&reader, row, id, sqlite3_column_int64(stmt, 4));
-			ValueSetText(row, "nickname", (str)sqlite3_column_text(stmt, 5));
-			ValueSetInt(row, "status", sqlite3_column_int64(stmt, 8));
-			ValueSetText(row, "phone", (str)sqlite3_column_text(stmt, 7));
-			ValueSetText(row, "email", (str)sqlite3_column_text(stmt, 6));
-			ValueSetBool(row, "phone_verified", sqlite3_column_int64(stmt, 10) > 0);
-			ValueSetBool(row, "email_verified", sqlite3_column_int64(stmt, 11) > 0);
-			ValueSetInt(row, "phone_verified_at", sqlite3_column_int64(stmt, 10));
-			ValueSetInt(row, "email_verified_at", sqlite3_column_int64(stmt, 11));
-			ValueSetBool(row, "security_questions_configured", sqlite3_column_int(stmt, 12) > 0);
-			ValueSetBool(row, "security_recovery_pending", sqlite3_column_int(stmt, 13) > 0);
-			DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 9));
+			int64 phoneAt = sqlite3_column_int64(stmt, 10), emailAt = sqlite3_column_int64(stmt, 11);
+			bool filled = row && ValueSetInt(row, "id", id) &&
+				Table_SetText(row, "username", stmt, 1, &remaining) &&
+				ValueSetInt(row, "groupId", sqlite3_column_int64(stmt, 2)) &&
+				ValueSetInt(row, "authLevel", sqlite3_column_int64(stmt, 3)) &&
+				Member_FillBalance(&reader, row, id, sqlite3_column_int64(stmt, 4)) &&
+				Table_SetText(row, "nickname", stmt, 5, &remaining) &&
+				ValueSetInt(row, "status", sqlite3_column_int64(stmt, 8)) &&
+				Table_SetText(row, "phone", stmt, 7, &remaining) && Table_SetText(row, "email", stmt, 6, &remaining) &&
+				ValueSetBool(row, "phone_verified", phoneAt > 0) && ValueSetBool(row, "email_verified", emailAt > 0) &&
+				ValueSetInt(row, "phone_verified_at", phoneAt) && ValueSetInt(row, "email_verified_at", emailAt) &&
+				ValueSetBool(row, "security_questions_configured", sqlite3_column_int(stmt, 12) > 0) &&
+				ValueSetBool(row, "security_recovery_pending", sqlite3_column_int(stmt, 13) > 0) &&
+				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 9));
+			if (!filled) { xrtValueRelease(row); goto done; }
 			if (!ValueArrayOwn(data, row)) goto done;
 		}
 		if (rc != SQLITE_DONE) goto done;
@@ -145,7 +144,7 @@ done:
 	if (ok) Table_Reply(resp, data, count);
 	else {
 		xrtValueRelease(data);
-		xsHttpReplyAuto(resp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"分页查询失败\"}", 0);
+		Table_Error(resp);
 	}
 }
 

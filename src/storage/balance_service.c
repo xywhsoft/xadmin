@@ -32,7 +32,8 @@ static void Member_OpenBalances(MemberBalanceReader* reader)
     reader->lease=NULL;
     reader->service=reader->managed==1?Member_BalanceService(name,&reader->lease):NULL;
 }
-static bool Member_ReadBalance(const MemberBalanceReader* reader,xvalue* data,int64 owner,int64 legacy_cents)
+/* Report field write success separately from wallet availability. */
+static bool Member_FillBalance(const MemberBalanceReader* reader,xvalue* data,int64 owner,int64 legacy_cents)
 {
     int64 micros=0,cents=legacy_cents;
     bool ok=false;
@@ -44,16 +45,15 @@ static bool Member_ReadBalance(const MemberBalanceReader* reader,xvalue* data,in
         micros=cents*10000;
         ok=true;
     }
-    ValueSetBool(data,"balance_available",ok);ValueSetBool(data,"balance_managed",reader->managed!=0);
-    if(ok){ValueSetInt(data,"balance",cents);ValueSetInt(data,"balance_micros",micros);}
-    else{ValueSetOwn(data,"balance",xrtValueNull());ValueSetOwn(data,"balance_micros",xrtValueNull());}
-    return ok;
+    return ValueSetBool(data,"balance_available",ok) && ValueSetBool(data,"balance_managed",reader->managed!=0) &&
+        ValueSetOwn(data,"balance",ok ? xrtValueInt(cents) : xrtValueNull()) &&
+        ValueSetOwn(data,"balance_micros",ok ? xrtValueInt(micros) : xrtValueNull());
 }
 static bool Member_SetBalance(xvalue* data,int64 owner,int64 legacy_cents)
 {
     MemberBalanceReader reader;
     Member_OpenBalances(&reader);
-    bool ok=Member_ReadBalance(&reader,data,owner,legacy_cents);
+    bool ok=Member_FillBalance(&reader,data,owner,legacy_cents) && ValueBool(data,"balance_available");
     if(reader.lease)XAdmin_ReleaseService(reader.lease);
     return ok;
 }
