@@ -926,34 +926,24 @@ static size_t Content_TextBudget(void)
 	return config.MaxOutputBytes;
 }
 
-/* Use SQLite byte lengths to stop oversized pages early. The JSON writer checks escapes and framing. */
-static bool Content_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
-{
-	const char* text = (const char*)sqlite3_column_text(stmt, col);
-	size_t size = sqlite3_column_bytes(stmt, col);
-	if (!text || size >= *remaining) return false;
-	*remaining -= size;
-	return ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text, size)));
-}
-
 static xvalue* Content_RowToModel(sqlite3_stmt* stmt, bool overview, size_t* remaining)
 {
 	xvalue* row = ValueObject();
 	bool ok = row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		Content_SetColumnText(row, "xid", stmt, 1, remaining) &&
-		Content_SetColumnText(row, "name", stmt, 2, remaining) &&
-		Content_SetColumnText(row, "namespace", stmt, 3, remaining) &&
-		Content_SetColumnText(row, "title", stmt, 4, remaining) &&
-		Content_SetColumnText(row, "description", stmt, 5, remaining) &&
-		Content_SetColumnText(row, "icon", stmt, 6, remaining) &&
-		Content_SetColumnText(row, "tableName", stmt, 7, remaining) &&
-		Content_SetColumnText(row, "status", stmt, 8, remaining) &&
+		DB_SetColumnText(row, "xid", stmt, 1, remaining) &&
+		DB_SetColumnText(row, "name", stmt, 2, remaining) &&
+		DB_SetColumnText(row, "namespace", stmt, 3, remaining) &&
+		DB_SetColumnText(row, "title", stmt, 4, remaining) &&
+		DB_SetColumnText(row, "description", stmt, 5, remaining) &&
+		DB_SetColumnText(row, "icon", stmt, 6, remaining) &&
+		DB_SetColumnText(row, "tableName", stmt, 7, remaining) &&
+		DB_SetColumnText(row, "status", stmt, 8, remaining) &&
 		ValueSetInt(row, "fieldCount", sqlite3_column_int(stmt, 9)) &&
 		ValueSetInt(row, "currentRevision", sqlite3_column_int(stmt, 10)) &&
 		ValueSetInt(row, "appliedRevision", sqlite3_column_int(stmt, 11)) &&
-		Content_SetColumnText(row, "generatedPluginXid", stmt, 12, remaining) &&
-		Content_SetColumnText(row, overview ? "pagesJson" : "specJson", stmt, 13, remaining) &&
-		Content_SetColumnText(row, "specHash", stmt, 14, remaining) &&
+		DB_SetColumnText(row, "generatedPluginXid", stmt, 12, remaining) &&
+		DB_SetColumnText(row, overview ? "pagesJson" : "specJson", stmt, 13, remaining) &&
+		DB_SetColumnText(row, "specHash", stmt, 14, remaining) &&
 		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 15)) &&
 		DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 16));
 	if (!ok) { xrtValueRelease(row); return NULL; }
@@ -1258,16 +1248,16 @@ static xvalue* Content_ListHistory(int64 modelId, bool generations)
 		xvalue* row = ValueObject();
 		if (generations) {
 			ok = row && ValueSetInt(row, "targetRevision", sqlite3_column_int(stmt, 0)) &&
-				Content_SetColumnText(row, "pluginXid", stmt, 1, &remaining) &&
-				Content_SetColumnText(row, "status", stmt, 2, &remaining) &&
-				Content_SetColumnText(row, "outputJson", stmt, 3, &remaining) &&
-				Content_SetColumnText(row, "errorMessage", stmt, 4, &remaining) &&
+				DB_SetColumnText(row, "pluginXid", stmt, 1, &remaining) &&
+				DB_SetColumnText(row, "status", stmt, 2, &remaining) &&
+				DB_SetColumnText(row, "outputJson", stmt, 3, &remaining) &&
+				DB_SetColumnText(row, "errorMessage", stmt, 4, &remaining) &&
 				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5)) &&
 				DB_SetTimeText(row, "finishTime", sqlite3_column_int64(stmt, 6));
 		} else {
 			ok = row && ValueSetInt(row, "revision", sqlite3_column_int(stmt, 0)) &&
-				Content_SetColumnText(row, "note", stmt, 1, &remaining) &&
-				Content_SetColumnText(row, "generatorVersion", stmt, 2, &remaining) &&
+				DB_SetColumnText(row, "note", stmt, 1, &remaining) &&
+				DB_SetColumnText(row, "generatorVersion", stmt, 2, &remaining) &&
 				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 3));
 		}
 		if (ok) ok = ValueArrayOwn(rows, row);

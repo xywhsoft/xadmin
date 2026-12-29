@@ -3,20 +3,19 @@
 
 #if XADMIN_WITH_SMTP
 
-static void Mail_FillTask(xvalue* row, sqlite3_stmt* stmt)
+static bool Mail_FillTask(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
 {
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetInt(row, "memberId", sqlite3_column_int64(stmt, 1));
-	ValueSetText(row, "toEmail", (str)sqlite3_column_text(stmt, 2));
-	ValueSetText(row, "subject", (str)sqlite3_column_text(stmt, 3));
-	ValueSetText(row, "status", (str)sqlite3_column_text(stmt, 4));
-	ValueSetInt(row, "retryCount", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(row, "maxRetryCount", sqlite3_column_int64(stmt, 6));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7));
 	int64 sent = sqlite3_column_int64(stmt, 8);
-	if (sent > 0) DB_SetTimeText(row, "sendTime", sent);
-	else ValueSetText(row, "sendTime", "-");
-	ValueSetText(row, "errorMessage", (str)sqlite3_column_text(stmt, 9));
+	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
+		ValueSetInt(row, "memberId", sqlite3_column_int64(stmt, 1)) &&
+		DB_SetColumnText(row, "toEmail", stmt, 2, remaining) &&
+		DB_SetColumnText(row, "subject", stmt, 3, remaining) &&
+		DB_SetColumnText(row, "status", stmt, 4, remaining) &&
+		ValueSetInt(row, "retryCount", sqlite3_column_int64(stmt, 5)) &&
+		ValueSetInt(row, "maxRetryCount", sqlite3_column_int64(stmt, 6)) &&
+		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7)) &&
+		(sent > 0 ? DB_SetTimeText(row, "sendTime", sent) : ValueSetText(row, "sendTime", "-")) &&
+		DB_SetColumnText(row, "errorMessage", stmt, 9, remaining);
 }
 
 // 邮件任务管理接口（GET 列表 / POST 创建发送任务）
@@ -27,8 +26,9 @@ void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
 		int64 taskId = XA_QueryInteger(objReq, "taskId");
 		TableQuery query = {
-			"id,memberId,toEmail,subject,status,retryCount,maxRetryCount,createTime,sendTime,errorMessage",
-			taskId > 0 ? "mail_task WHERE id=?1" : "mail_task", "id DESC", Mail_FillTask, taskId
+			"id,memberId,ifnull(toEmail,''),ifnull(subject,''),ifnull(status,''),retryCount,maxRetryCount,"
+			"createTime,sendTime,ifnull(errorMessage,'')",
+			taskId > 0 ? "mail_task WHERE id=?1" : "mail_task", "id DESC", .id=taskId, .readLargeRow=Mail_FillTask
 		};
 		query.maxLimit = INT32_MAX;
 		if (taskId > 0) Table_Page(objReq, objResp, &query);

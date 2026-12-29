@@ -540,6 +540,12 @@ def main(tls=False):
         assert mail_action('delete') and not mail_action('delete')
         assert tasks(f'taskId={first}') == (0, [])
         assert sql('SELECT taskId FROM mail_log') == [(999999,)]
+        sql("UPDATE mail_task SET subject=?,errorMessage=?,status=NULL,toEmail=NULL WHERE memberId=9101",
+            ('排\0队', '错\0误'))
+        status, _, raw = r(port, 'GET', '/admin/member/mail', cookie=ck)
+        row, = json.loads(raw)['data']
+        assert status == 200 and row['subject'] == '排\0队' and row['errorMessage'] == '错\0误'
+        assert row['toEmail'] == row['status'] == '' and row['sendTime'] == '-'
 
         def update(name, payload, expected=(200, 0)):
             status, _, raw = r(port, 'POST', '/api/v1/notify/' + name, payload, extra_headers=bearer)

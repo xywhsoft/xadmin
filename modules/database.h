@@ -140,6 +140,16 @@ static bool DB_EnsurePluginResourceIndex(void)
 	return sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_plugin_resource_lookup ON plugin_resource(xid, generation, status);", NULL, NULL, NULL) == SQLITE_OK;
 }
 
+/* Use SQLite byte lengths to stop oversized pages early. The JSON writer checks escapes and framing. */
+static bool DB_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
+{
+	const char* text = (const char*)sqlite3_column_text(stmt, col);
+	size_t size = sqlite3_column_bytes(stmt, col);
+	if (!text || size >= *remaining) return false;
+	*remaining -= size;
+	return ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text, size)));
+}
+
 /* 显示数据库中的 Unix 微秒。按该时刻的本地偏移格式化，系统不支持的日期沿用空文本。 */
 static bool DB_SetTimeText(xvalue* row, const char* key, int64 us)
 {
