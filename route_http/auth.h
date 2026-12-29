@@ -366,14 +366,21 @@ void Request_View_Auth_Role(XS_ServerObject objServer, XS_HostObject objHost, XS
 	}
 }
 
-// 获取 role 添加页面视图
+static bool Auth_RequireCatalog(XS_ResponseObject resp, AuthCatalog* catalog, bool withItems)
+{
+	if (Auth_LoadCatalog(catalog, withItems)) return true;
+	xsHttpReplyAuto(resp, 500, HTTP_CT_HTML, "读取权限列表失败，请稍后重试", 0);
+	return false;
+}
+
 void Request_View_Auth_Role_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
+		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, true)) return;
 		
 		// 构建模板数据 - 使用分组缓存
 		xvalue* tblInfo = ValueObject();
-		ValueSetRef(tblInfo, "authGroups", G_CACHE_Group);
+		ValueSetRef(tblInfo, "authGroups", G_AdminCatalog.groups);
 		
 		// 构建页面并返回
 		size_t iSize = 0;
@@ -394,6 +401,7 @@ void Request_View_Auth_Role_Add(XS_ServerObject objServer, XS_HostObject objHost
 void Request_View_Auth_Role_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
+		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, true)) return;
 		
 		// 获取参数
 		int64 id = XA_QueryInteger(objReq, "id");
@@ -432,7 +440,7 @@ void Request_View_Auth_Role_Edit(XS_ServerObject objServer, XS_HostObject objHos
 		}
 		
 		// 标记已选中的权限 - 这里创建深拷贝副本，避免多线程写入同步问题
-		xvalue* arrAuthGroups = xrtValueDeepClone(G_CACHE_Group);
+		xvalue* arrAuthGroups = xrtValueDeepClone(G_AdminCatalog.groups);
 		for ( int g = 1; g <= xrtValueCount(arrAuthGroups); g++ ) {
 			xvalue* tblGroup = xrtValueArrayGet(arrAuthGroups, (g) - 1);
 			xvalue* arrAuths = ValueGet(tblGroup, "auths");
@@ -759,7 +767,7 @@ void Request_Auth_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		Table_List(objReq, objResp, &authGroups, (TableQuery){.fill=Auth_FillGroup, .message="权限分类数据获取成功！"});
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		if (!Auth_SavePermission(objReq, objResp, stmt_group_add, stmt_group_put, "权限分类", false, NULL)) return;
-		ReloadCache_Auth_Group();
+		Auth_ClearCatalog(&G_AdminCatalog);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		
 		// 删除权限分类（软删除）
@@ -773,9 +781,7 @@ void Request_Auth_Group(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 			if (ReplyIfWriteFailed(objResp, written)) return;
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分类删除成功！\"}", 0);
 			
-			// 子权限已移到默认分类，先刷新它们的 groupID。
-			ReloadCache_Auth_Auth();
-			ReloadCache_Auth_Group();
+			Auth_ClearCatalog(&G_AdminCatalog);
 			
 		} else if ( id == 1 ) {
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"不能删除默认权限分类！\"}", 0);
@@ -815,10 +821,11 @@ void Request_View_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS
 void Request_View_Auth_Auth_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
+		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, false)) return;
 		
 		// 构建模板数据
 		xvalue* tblInfo = ValueObject();
-		ValueSetRef(tblInfo, "groupList", G_CACHE_Group);
+		ValueSetRef(tblInfo, "groupList", G_AdminCatalog.groups);
 		
 		// 构建页面并返回
 		size_t iSize = 0;
@@ -839,6 +846,7 @@ void Request_View_Auth_Auth_Add(XS_ServerObject objServer, XS_HostObject objHost
 void Request_View_Auth_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
+		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, false)) return;
 		
 		// 获取参数
 		int64 id = XA_QueryInteger(objReq, "id");
@@ -853,7 +861,7 @@ void Request_View_Auth_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHos
 			ValueSetText(tblInfo, "name", (str)sqlite3_column_text(stmt_auth_get, 2));
 			ValueSetText(tblInfo, "desc", (str)sqlite3_column_text(stmt_auth_get, 3));
 			ValueSetInt(tblInfo, "sort", sqlite3_column_int64(stmt_auth_get, 4));
-			ValueSetRef(tblInfo, "groupList", G_CACHE_Group);
+			ValueSetRef(tblInfo, "groupList", G_AdminCatalog.groups);
 			bRow = true;
 		}
 		sqlite3_reset(stmt_auth_get);
@@ -899,8 +907,7 @@ void Request_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		Table_List(objReq, objResp, &authPermissions, (TableQuery){.fill=Auth_FillAuth, .message="权限分组数据获取成功！"});
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		if (!Auth_SavePermission(objReq, objResp, stmt_auth_add, stmt_auth_put, "权限组", true, NULL)) return;
-		ReloadCache_Auth_Auth();
-		ReloadCache_Auth_Group();
+		Auth_ClearCatalog(&G_AdminCatalog);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		
 		// 删除权限组（软删除）
@@ -914,9 +921,7 @@ void Request_Auth_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 			if (ReplyIfWriteFailed(objResp, written)) return;
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限组删除成功！\"}", 0);
 			
-			// 刷新权限分组 + 权限分类缓存
-			ReloadCache_Auth_Auth();
-			ReloadCache_Auth_Group();
+			Auth_ClearCatalog(&G_AdminCatalog);
 			
 		} else if ( id == 1 ) {
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"不能删除默认权限组！\"}", 0);
@@ -956,6 +961,8 @@ void Request_View_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS
 void Request_View_Auth_URIs_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
+		if (!Auth_RequireCatalog(objResp, &G_AdminCatalog, true)) return;
+		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, true)) return;
 		
 		// 获取参数
 		int64 id = XA_QueryInteger(objReq, "id");
@@ -983,8 +990,8 @@ void Request_View_Auth_URIs_Edit(XS_ServerObject objServer, XS_HostObject objHos
 				ValueSetInt(tblInfo, "pluginGeneration", sqlite3_column_int64(stmt_uris_get, 20));
 				ValueSetBool(tblInfo, "routeActive", sqlite3_column_int(stmt_uris_get, 21) != 0);
 			}
-			ValueSetRef(tblInfo, "authList", G_CACHE_Auth);
-			ValueSetRef(tblInfo, "memberAuthList", G_CACHE_MemberAuth);
+			ValueSetRef(tblInfo, "authList", G_AdminCatalog.items);
+			ValueSetRef(tblInfo, "memberAuthList", G_MemberCatalog.items);
 			bRow = true;
 		}
 		sqlite3_reset(stmt_uris_get);

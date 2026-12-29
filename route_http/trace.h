@@ -144,17 +144,18 @@ void Request_Trace_Overview(XS_ServerObject objServer, XS_HostObject objHost, XS
 	ValueSetOwn(tblData, "option", tblOption);
 
 	// 权限缓存信息
+	Auth_LoadCatalog(&G_AdminCatalog, true);
 	xvalue* tblAuth = ValueObject();
 	ValueSetBool(tblAuth, "roleAuth_exists", G_CACHE_RoleGrants != NULL);
-	ValueSetBool(tblAuth, "auth_exists", G_CACHE_Auth != NULL);
-	ValueSetBool(tblAuth, "group_exists", G_CACHE_Group != NULL);
+	ValueSetBool(tblAuth, "auth_exists", G_AdminCatalog.items != NULL);
+	ValueSetBool(tblAuth, "group_exists", G_AdminCatalog.groups != NULL);
 	ValueSetBool(tblAuth, "role_exists", G_CACHE_Role != NULL);
 	if (G_CACHE_RoleGrants) ValueSetInt(tblAuth, "roleAuth_count", ValueCount(G_CACHE_Role));
-	if ( G_CACHE_Auth != NULL ) {
-		ValueSetInt(tblAuth, "auth_count", ValueCount(G_CACHE_Auth));
+	if ( G_AdminCatalog.items != NULL ) {
+		ValueSetInt(tblAuth, "auth_count", ValueCount(G_AdminCatalog.items));
 	}
-	if ( G_CACHE_Group != NULL ) {
-		ValueSetInt(tblAuth, "group_count", ValueCount(G_CACHE_Group));
+	if ( G_AdminCatalog.groups != NULL ) {
+		ValueSetInt(tblAuth, "group_count", ValueCount(G_AdminCatalog.groups));
 	}
 	if ( G_CACHE_Role != NULL ) {
 		ValueSetInt(tblAuth, "role_count", ValueCount(G_CACHE_Role));
@@ -252,12 +253,18 @@ void Request_Trace_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		strcpy(sType, "all");
 	}
 
+	bool all = !strcmp(sType, "all");
+	bool items = all || !strcmp(sType, "auth"), groups = all || !strcmp(sType, "group");
+	if ((items || groups) && !Auth_LoadCatalog(&G_AdminCatalog, true)) {
+		xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"读取权限列表失败\"}", 0);
+		return;
+	}
 	xvalue* tblRet = ValueObject();
 	ValueSetBool(tblRet, "result", true);
 
 	xvalue* tblData = ValueObject();
 
-	if ( (strcmp(sType, "all") == 0) || (strcmp(sType, "roleAuth") == 0) ) {
+	if (all || !strcmp(sType, "roleAuth")) {
 		/* 诊断接口沿用角色列表的顺序和元数据，不暴露内部授权集合。 */
 		if (G_CACHE_RoleGrants) {
 			xvalue* tblRoleAuth = ValueObject();
@@ -306,26 +313,10 @@ void Request_Trace_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		}
 	}
 
-	if ( (strcmp(sType, "all") == 0) || (strcmp(sType, "auth") == 0) ) {
-		if ( G_CACHE_Auth != NULL ) {
-			xrtValueRetain(G_CACHE_Auth);
-			ValueSetOwn(tblData, "auth", G_CACHE_Auth);
-		}
-	}
-
-	if ( (strcmp(sType, "all") == 0) || (strcmp(sType, "group") == 0) ) {
-		if ( G_CACHE_Group != NULL ) {
-			xrtValueRetain(G_CACHE_Group);
-			ValueSetOwn(tblData, "group", G_CACHE_Group);
-		}
-	}
-
-	if ( (strcmp(sType, "all") == 0) || (strcmp(sType, "role") == 0) ) {
-		if ( G_CACHE_Role != NULL ) {
-			xrtValueRetain(G_CACHE_Role);
-			ValueSetOwn(tblData, "role", G_CACHE_Role);
-		}
-	}
+	if (items) ValueSetRef(tblData, "auth", G_AdminCatalog.items);
+	if (groups) ValueSetRef(tblData, "group", G_AdminCatalog.groups);
+	if ((all || !strcmp(sType, "role")) && G_CACHE_Role)
+		ValueSetRef(tblData, "role", G_CACHE_Role);
 
 	ValueSetOwn(tblRet, "data", tblData);
 	TraceReplyJSON(objResp, tblRet);

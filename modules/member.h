@@ -175,13 +175,13 @@ void Member_Init()
 	
 	// 缓存用 SQL - 获取所有前台权限分组数据
 	sqlite3_prepare_v3(db,
-		"SELECT id, groupID, name, desc, sort FROM memberAuth WHERE isDelete = 0 ORDER BY sort ASC",
-		-1, SQL_PREPARE_DEFAULT, &stmt_cache_mauth, NULL);
+		"SELECT id,groupID,name FROM memberAuth WHERE isDelete=0 ORDER BY sort,id",
+		-1, SQL_PREPARE_DEFAULT, &G_MemberCatalog.itemsQuery, NULL);
 	
 	// 缓存用 SQL - 获取所有前台权限分类数据
 	sqlite3_prepare_v3(db,
-		"SELECT id, name, desc, sort FROM memberAuthGroup WHERE isDelete = 0 ORDER BY sort ASC",
-		-1, SQL_PREPARE_DEFAULT, &stmt_cache_magroup, NULL);
+		"SELECT id,name FROM memberAuthGroup WHERE isDelete=0 ORDER BY sort,id",
+		-1, SQL_PREPARE_DEFAULT, &G_MemberCatalog.groupsQuery, NULL);
 	
 	// 缓存用 SQL - 获取所有前台用户组数据
 	sqlite3_prepare_v3(db,
@@ -244,8 +244,8 @@ void Member_Unit()
 	if (stmt_mbalance_add) sqlite3_finalize(stmt_mbalance_add);
 	
 	// 释放缓存用预编译语句
-	if (stmt_cache_mauth) sqlite3_finalize(stmt_cache_mauth);
-	if (stmt_cache_magroup) sqlite3_finalize(stmt_cache_magroup);
+	if (G_MemberCatalog.itemsQuery) sqlite3_finalize(G_MemberCatalog.itemsQuery);
+	if (G_MemberCatalog.groupsQuery) sqlite3_finalize(G_MemberCatalog.groupsQuery);
 	if (stmt_cache_mgroup) sqlite3_finalize(stmt_cache_mgroup);
 }
 

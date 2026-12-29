@@ -389,6 +389,22 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             child_id = created['data']['id']
             _, listing = call('GET', path + '?search=write_parent_' + parent)
             assert listing['count'] == 1 and listing['data'][0]['authCount'] == 1, listing
+            # Category selectors work independently. A failed full load must not
+            # publish an empty checklist or prevent a retry after recovery.
+            editor = 'auth/role' if child == 'auth' else 'member/group'
+            choices = f'/admin/view/{editor}/add'
+            execute(f'ALTER TABLE "{child}" RENAME TO saved_permissions')
+            try:
+                selector = child_path.replace('/admin/', '/admin/view/') + '/add'
+                status, _, body = request(port, 'GET', selector, cookie=cookie)
+                assert status == 200 and ('write_parent_' + parent).encode() in body
+                assert request(port, 'GET', choices, cookie=cookie)[0] == 500
+                if child == 'auth':
+                    assert request(port, 'GET', '/admin/trace/auth?type=group', cookie=cookie)[0] == 500
+            finally:
+                execute(f'ALTER TABLE saved_permissions RENAME TO "{child}"')
+            status, _, body = request(port, 'GET', choices, cookie=cookie)
+            assert status == 200 and body.count(('write_child_' + parent).encode()) == 1
             execute(f'UPDATE "{parent}" SET isDelete=1 WHERE id=1')
             try:
                 call('DELETE', path + '?id=' + str(parent_id), success=False)
@@ -428,7 +444,6 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
                 call('POST', child_path, stale, success=False)
                 call('PUT', child_path, dict(stale, id=child_id), success=False)
             assert snapshot(child) == before
-            editor = 'auth/role' if child == 'auth' else 'member/group'
             status, _, body = request(port, 'GET', f'/admin/view/{editor}/edit?id=1', cookie=cookie)
             assert status == 200 and body.count(('write_child_' + parent).encode()) == 1
             assert ('write_parent_' + parent).encode() not in body

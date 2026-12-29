@@ -191,14 +191,14 @@ static bool Auth_CompileSQL(void)
 	}
 	
 	// 棰勭紪璇?SQL 璇彞 - 缂撳瓨鐩稿叧
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, groupID, name FROM auth WHERE isDelete = 0 ORDER BY sort ASC, id ASC;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_auth, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, groupID, name FROM auth WHERE isDelete = 0 ORDER BY sort ASC, id ASC;", -1, SQL_PREPARE_DEFAULT, &G_AdminCatalog.itemsQuery, NULL);
 	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_cache_auth] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
+		printf("!!! ERROR !!! Auth_Init [G_AdminCatalog.itemsQuery] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, name FROM authGroup WHERE isDelete = 0 ORDER BY sort ASC, id ASC;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_group, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, name FROM authGroup WHERE isDelete = 0 ORDER BY sort ASC, id ASC;", -1, SQL_PREPARE_DEFAULT, &G_AdminCatalog.groupsQuery, NULL);
 	if ( iRet != SQLITE_OK ) {
-		printf("!!! ERROR !!! Auth_Init [stmt_cache_group] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
+		printf("!!! ERROR !!! Auth_Init [G_AdminCatalog.groupsQuery] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
 	iRet = sqlite3_prepare_v3(G_DB, "SELECT id, name, authList, authLevel FROM role WHERE isDelete = 0;", -1, SQL_PREPARE_DEFAULT, &stmt_cache_role, NULL);
@@ -226,7 +226,14 @@ static bool XAdminValuePublishShared(xvalue* value)
 	return true;
 }
 
-static void Auth_LoadPermissions(sqlite3_stmt* stmt, xvalue** target)
+static void Auth_ClearCatalog(AuthCatalog* catalog)
+{
+	xrtValueRelease(catalog->groups);
+	xrtValueRelease(catalog->items);
+	catalog->groups = catalog->items = NULL;
+}
+
+static xvalue* Auth_LoadPermissions(sqlite3_stmt* stmt)
 {
 	xvalue* rows = ValueArray();
 	int rc = SQLITE_ERROR;
@@ -241,13 +248,13 @@ static void Auth_LoadPermissions(sqlite3_stmt* stmt, xvalue** target)
 		if (!ValueArrayOwn(rows, row)) break;
 	}
 	sqlite3_reset(stmt);
-	if (rc != SQLITE_DONE) { xrtValueRelease(rows); return; }
-	CacheRetire(*target);
-	*target = rows;
+	if (rc == SQLITE_DONE) return rows;
+	xrtValueRelease(rows);
+	return NULL;
 }
 
 /* 按 SQL 排序保留分类及权限顺序。用分类 ID 索引数组位置，孤立权限不进入编辑页。 */
-static void Auth_GroupPermissions(sqlite3_stmt* stmt, xvalue* permissions, xvalue** target)
+static xvalue* Auth_GroupPermissions(sqlite3_stmt* stmt, xvalue* permissions)
 {
 	xvalue* groups = ValueArray();
 	xvalue* index = xrtValueIntMap();
@@ -279,22 +286,25 @@ static void Auth_GroupPermissions(sqlite3_stmt* stmt, xvalue* permissions, xvalu
 		if (!ValueArrayOwn(ValueGet(group, "auths"), row)) goto fail;
 	}
 	xrtValueRelease(index);
-	CacheRetire(*target);
-	*target = groups;
-	return;
+	return groups;
 fail:
 	xrtValueRelease(index);
 	xrtValueRelease(groups);
+	return NULL;
 }
 
-static void ReloadCache_Auth_Auth(void)
+/* 分类下拉框只需组名。请求锁内按需补齐权限，查询失败不发布残缺的勾选列表。 */
+static bool Auth_LoadCatalog(AuthCatalog* catalog, bool withItems)
 {
-	Auth_LoadPermissions(stmt_cache_auth, &G_CACHE_Auth);
-}
-
-static void ReloadCache_Auth_Group(void)
-{
-	Auth_GroupPermissions(stmt_cache_group, G_CACHE_Auth, &G_CACHE_Group);
+	if (catalog->groups && (!withItems || catalog->items)) return true;
+	xvalue* items = withItems ? Auth_LoadPermissions(catalog->itemsQuery) : NULL;
+	if (withItems && !items) return false;
+	xvalue* groups = Auth_GroupPermissions(catalog->groupsQuery, items);
+	if (!groups) { xrtValueRelease(items); return false; }
+	xrtValueRelease(catalog->groups);
+	catalog->items = items;
+	catalog->groups = groups;
+	return true;
 }
 
 /* 两个查询的列顺序一致。登录、动态路由及未命中的授权仍向数据库复核。 */
@@ -602,15 +612,14 @@ void Auth_Unit()
 	sqlite3_finalize(stmt_user_pwd);
 	
 	// 閲婃斁缂撳瓨鐩稿叧鐨勯缂栬瘧璇彞
-	sqlite3_finalize(stmt_cache_auth);
-	sqlite3_finalize(stmt_cache_group);
+	sqlite3_finalize(G_AdminCatalog.itemsQuery);
+	sqlite3_finalize(G_AdminCatalog.groupsQuery);
 	sqlite3_finalize(stmt_cache_role);
 	sqlite3_finalize(stmt_cache_uris);
 	
 	// 閲婃斁鍏ㄥ眬缂撳瓨琛?
 	xrtMapDestroy(G_CACHE_RoleGrants);
-	xrtValueRelease(G_CACHE_Auth);
-	xrtValueRelease(G_CACHE_Group);
+	Auth_ClearCatalog(&G_AdminCatalog);
 	xrtValueRelease(G_CACHE_Role);
 	sqlite3_finalize(stmt_uris_plugins);
 

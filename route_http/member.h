@@ -352,8 +352,9 @@ void Request_View_Member_Group(XS_ServerObject objServer, XS_HostObject objHost,
 void Request_View_Member_Group_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
+		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, true)) return;
 		xvalue* tblInfo = ValueObject();
-		ValueSetRef(tblInfo, "authGroups", G_CACHE_MemberAuthGroup);
+		ValueSetRef(tblInfo, "authGroups", G_MemberCatalog.groups);
 		size_t iSize = 0;
 		str sPage = MakePageWithTemplate("member/group_add.html", tblInfo, &iSize);
 		xrtValueRelease(tblInfo);
@@ -365,6 +366,7 @@ void Request_View_Member_Group_Add(XS_ServerObject objServer, XS_HostObject objH
 void Request_View_Member_Group_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
+		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, true)) return;
 		int64 id = XA_QueryInteger(objReq, "id");
 		xvalue* tblInfo = ValueObject();
 		xvalue* listAuth = xrtValueIntMap();
@@ -394,7 +396,7 @@ void Request_View_Member_Group_Edit(XS_ServerObject objServer, XS_HostObject obj
 			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 			return;
 		}
-		xvalue* arrAuthGroups = xrtValueDeepClone(G_CACHE_MemberAuthGroup);
+		xvalue* arrAuthGroups = xrtValueDeepClone(G_MemberCatalog.groups);
 		for ( int g = 1; g <= xrtValueCount(arrAuthGroups); g++ ) {
 			xvalue* tblGroup = xrtValueArrayGet(arrAuthGroups, (g) - 1);
 			xvalue* arrAuths = ValueGet(tblGroup, "auths");
@@ -565,7 +567,7 @@ void Request_Member_AuthGroup(XS_ServerObject objServer, XS_HostObject objHost, 
 		Table_SearchPage(objReq, objResp, &query, "memberAuthGroup m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		if (!Auth_SavePermission(objReq, objResp, stmt_magroup_add, stmt_magroup_put, "权限分类", false, "")) return;
-		ReloadCache_MemberAuthGroup();
+		Auth_ClearCatalog(&G_MemberCatalog);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
@@ -577,7 +579,7 @@ void Request_Member_AuthGroup(XS_ServerObject objServer, XS_HostObject objHost, 
 			bool written = DB_MoveAndDelete(stmt_magroup_mov, stmt_magroup_del);
 			if (ReplyIfWriteFailed(objResp, written)) return;
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分类删除成功！\"}", 0);
-			ReloadCache_MemberAuth(); ReloadCache_MemberAuthGroup();
+			Auth_ClearCatalog(&G_MemberCatalog);
 		} else if ( id == 1 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"不能删除默认权限分类！\"}", 0); }
 		else { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的权限分类ID\"}", 0); }
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
@@ -593,7 +595,8 @@ void Request_View_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, 
 void Request_View_Member_Auth_Add(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		xvalue* tblInfo = ValueObject(); ValueSetRef(tblInfo, "groupList", G_CACHE_MemberAuthGroup);
+		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, false)) return;
+		xvalue* tblInfo = ValueObject(); ValueSetRef(tblInfo, "groupList", G_MemberCatalog.groups);
 		size_t iSize = 0; str sPage = MakePageWithTemplate("member/auth_add.html", tblInfo, &iSize);
 		xrtValueRelease(tblInfo); xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize); xrtFree(sPage);
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
@@ -602,6 +605,7 @@ void Request_View_Member_Auth_Add(XS_ServerObject objServer, XS_HostObject objHo
 void Request_View_Member_Auth_Edit(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
+		if (!Auth_RequireCatalog(objResp, &G_MemberCatalog, false)) return;
 		int64 id = XA_QueryInteger(objReq, "id");
 		xvalue* tblInfo = ValueObject();
 		int bRow = false;
@@ -620,7 +624,7 @@ void Request_View_Member_Auth_Edit(XS_ServerObject objServer, XS_HostObject objH
 			LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
 			return;
 		}
-		ValueSetRef(tblInfo, "groupList", G_CACHE_MemberAuthGroup);
+		ValueSetRef(tblInfo, "groupList", G_MemberCatalog.groups);
 		size_t iSize = 0; str sPage = MakePageWithTemplate("member/auth_edit.html", tblInfo, &iSize);
 		xrtValueRelease(tblInfo); xsHttpReplyAuto(objResp, 200, HTTP_CT_HTML, sPage, iSize); xrtFree(sPage);
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
@@ -645,8 +649,7 @@ void Request_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		Table_SearchPage(objReq, objResp, &query, "memberAuth m WHERE m.isDelete=0 AND (m.name LIKE ?1 OR m.desc LIKE ?1)");
 	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
 		if (!Auth_SavePermission(objReq, objResp, stmt_mauth_add, stmt_mauth_put, "权限分组", true, "")) return;
-		ReloadCache_MemberAuth();
-		ReloadCache_MemberAuthGroup();
+		Auth_ClearCatalog(&G_MemberCatalog);
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_DELETE) ) {
 		int64 id = XA_QueryInteger(objReq, "id");
 		if ( id > 1 ) {
@@ -658,7 +661,7 @@ void Request_Member_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 			bool written = Auth_DeleteGrant(stmt_mauth_mov, stmt_mauth_del);
 			if (ReplyIfWriteFailed(objResp, written)) return;
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"权限分组删除成功！\"}", 0);
-			ReloadCache_MemberAuth(); ReloadCache_MemberAuthGroup();
+			Auth_ClearCatalog(&G_MemberCatalog);
 		} else if ( id == 1 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"不能删除默认权限分组！\"}", 0); }
 		else { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的权限分组ID\"}", 0); }
 	} else LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");

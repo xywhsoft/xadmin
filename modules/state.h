@@ -1,12 +1,15 @@
+/* 编辑页按需加载权限名称和分类，鉴权使用独立的授权索引。 */
+typedef struct AuthCatalog {
+	sqlite3_stmt *itemsQuery, *groupsQuery;
+	xvalue *items, *groups;
+} AuthCatalog;
+static AuthCatalog G_AdminCatalog, G_MemberCatalog;
+
 xmap* G_CACHE_RoleGrants = NULL;					// 角色权限缓存 - 后端鉴权查表用
-xvalue* G_CACHE_Auth = NULL;						// 权限分组缓存 - 前端列表渲染用
-xvalue* G_CACHE_Group = NULL;					// 权限分类缓存 - 前端列表渲染用
 xvalue* G_CACHE_Role = NULL;						// 角色列表缓存 - 前端列表渲染用
 
 // 前台全局权限缓存
 xmap* G_CACHE_MemberGrants = NULL;			// 前台用户组权限缓存 - 鉴权查表用
-xvalue* G_CACHE_MemberAuth = NULL;				// 前台权限分组缓存
-xvalue* G_CACHE_MemberAuthGroup = NULL;			// 前台权限分类缓存
 xvalue* G_CACHE_MemberGroup = NULL;				// 前台用户组列表缓存
 
 
@@ -48,8 +51,6 @@ sqlite3_stmt* stmt_user_chk = NULL;				// 检查用户名是否已存在
 sqlite3_stmt* stmt_user_pwd = NULL;				// 修改用户密码
 
 // 预编译的 SQL 语句 - 缓存相关
-sqlite3_stmt* stmt_cache_auth = NULL;			// 获取所有权限组数据（缓存用）
-sqlite3_stmt* stmt_cache_group = NULL;			// 获取所有权限分类数据（缓存用）
 sqlite3_stmt* stmt_cache_role = NULL;			// 获取所有角色数据（缓存用）
 sqlite3_stmt* stmt_cache_uris = NULL;			// 获取所有URI记录（用于更新URI表）
 
@@ -95,8 +96,6 @@ sqlite3_stmt* stmt_mbalance_all = NULL;		// 分页获取余额变动日志
 sqlite3_stmt* stmt_mbalance_add = NULL;		// 添加余额变动日志
 
 // 预编译的 SQL 语句 - 前台缓存相关
-sqlite3_stmt* stmt_cache_mauth = NULL;			// 获取所有前台权限分组数据（缓存用）
-sqlite3_stmt* stmt_cache_magroup = NULL;		// 获取所有前台权限分类数据（缓存用）
 sqlite3_stmt* stmt_cache_mgroup = NULL;		// 获取所有前台用户组数据（缓存用）
 
 
