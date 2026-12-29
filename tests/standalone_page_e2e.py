@@ -108,7 +108,17 @@ def checks(site, port):
         newer = api('POST', SAVE, {'title': 'Duplicate URI', 'status': 'enabled', 'uris': PRIMARY,
                                   'content': 'newest'})['id']
         check_page(PRIMARY, 'newest')
+        check_page(ALIAS, RAW, 'text/plain; charset=utf-8')
+        # Cover every standalone alias of the original, then edit it while hidden.
+        hidden = dict(base, id=page_id, uris=PRIMARY + '\n' + ALIAS, content='hidden edit')
+        api('POST', SAVE, dict(hidden, id=newer, content='both'))
+        api('POST', SAVE, hidden)
+        for path in (PRIMARY, ALIAS):
+            check_page(path, 'both', 'text/plain; charset=utf-8')
         api('POST', DELETE, {'id': newer})
+        check_page(ALIAS, 'hidden edit', 'text/plain; charset=utf-8')
+        api('POST', SAVE, dict(base, id=page_id))
+        detail = api('GET', f'{PAGE}?id={page_id}')
         assert api('GET', f'{PAGES}?pageId={newer}') == []
         check_page(PRIMARY, RAW, 'text/plain; charset=utf-8')
 

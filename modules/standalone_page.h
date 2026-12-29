@@ -69,11 +69,24 @@ static bool Standalone_BindingSpace(char c)
 	return c == ' ' || c == '\t' || c == '\r';
 }
 
-static bool Standalone_IndexUris(xmap* byUri, const char* uris, StandalonePage* page)
+static StandalonePage* Standalone_AddPage(StandaloneIndex* index, const char* header, xstrview content)
+{
+	StandalonePage* page = xrtMalloc(sizeof(*page));
+	if (!page) return NULL;
+	page->next = index->pages;
+	index->pages = page;
+	page->header = xrtStrDup(header[0] ? header : HTTP_CT_HTML);
+	page->size = content.Size;
+	page->content = xrtStrDupN(content.Data, content.Size);
+	return page->header && page->content ? page : NULL;
+}
+
+static bool Standalone_IndexUris(StandaloneIndex* index, const char* uris, const char* header, xstrview content)
 {
 	/* /plugin-static/ is a separate fallback after standalone dispatch.
 	 * Leave it to that handler, including when reloading legacy bindings. */
 	static const char pluginStatic[] = "/plugin-static/";
+	StandalonePage* page = NULL;
 	const char* line = uris;
 	while (*line) {
 		const char* next = strchr(line, '\n');
@@ -82,9 +95,14 @@ static bool Standalone_IndexUris(xmap* byUri, const char* uris, StandalonePage* 
 		while (end > line && Standalone_BindingSpace(end[-1])) end--;
 		size_t len = (size_t)(end - line);
 		if (len && !(len >= sizeof(pluginStatic) - 1 && !memcmp(line, pluginStatic, sizeof(pluginStatic) - 1))) {
-			StandalonePage** slot = xrtMapGetOrAdd(byUri, KeyViewN(line, len), NULL);
+			StandalonePage** slot = xrtMapGetOrAdd(index->byUri, KeyViewN(line, len), NULL);
 			if (!slot) return false;
-			if (!*slot) *slot = page; /* highest enabled id wins, as before */
+			/* Highest enabled id wins. Copy only when at least one alias is live. */
+			if (!*slot) {
+				if (!page) page = Standalone_AddPage(index, header, content);
+				if (!page) return false;
+				*slot = page;
+			}
 		}
 		if (!next) break;
 		line = next + 1;
@@ -109,18 +127,8 @@ static bool Standalone_BuildIndex(StandaloneIndex* staged)
 		const char* uris = (const char*)sqlite3_column_text(stmt, 0);
 		const char* header = (const char*)sqlite3_column_text(stmt, 1);
 		const char* content = (const char*)sqlite3_column_text(stmt, 2);
-		StandalonePage* page;
-		if (!uris || !header || !content) goto done;
-		if (!uris[0]) continue;
-		page = xrtMalloc(sizeof(*page));
-		if (!page) goto done;
-		page->next = staged->pages;
-		staged->pages = page;
-		page->header = xrtStrDup(header[0] ? header : HTTP_CT_HTML);
-		page->size = (size_t)sqlite3_column_bytes(stmt, 2);
-		page->content = xrtStrDupN(content, page->size);
-		if (!page->header || !page->content) goto done;
-		if (!Standalone_IndexUris(staged->byUri, uris, page)) goto done;
+		if (!uris || !header || !content ||
+			!Standalone_IndexUris(staged, uris, header, xrtStrViewN(content, sqlite3_column_bytes(stmt, 2)))) goto done;
 	}
 	ok = rc == SQLITE_DONE;
 done:
