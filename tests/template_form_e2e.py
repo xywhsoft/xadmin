@@ -37,6 +37,12 @@ try:
           'status=%d len=%d' % (st, len(body)))
     check('demo form json loaded (field content)', b'xform-tpl-group' in body and b'<input' in body, body[:0])
 
+    # The shipped settings include numeric and boolean choices. Two distinct decimals must not collapse.
+    with (target / 'template/form/block_demo.html').open('a', encoding='utf-8') as page:
+        page.write('{{#form}}{"source":"option","file":"example.json"}{{#end}}')
+        page.write('{{#form}}{"groups":[{"fields":[{"name":"precise","type":"radio","value":1.0000002,'
+                   '"list":[{"value":1.0000001},{"value":1.0000002}]}]}]}{{#end}}')
+
     # 2. v1 对齐路由 /admin/template/rebuild（20/20 收录，block_demo 不再编译失败）
     st, _, body = smoke.request(PORT, 'POST', '/admin/template/rebuild', cookie=cookie)
     r = json.loads(body)
@@ -48,6 +54,10 @@ try:
     # 3. rebuild 后渲染仍正常（缓存换代无回归）
     st, _, body = smoke.request(PORT, 'GET', '/admin/view/template/form_demo', cookie=cookie)
     check('render after rebuild', st == 200 and b'xform-tpl-block' in body, 'status=%d' % st)
+    check('typed option and checkbox values', b'<option value="3.14" selected>' in body and
+          b'name="input_checklist" value="true" checked' in body)
+    check('exact radio values', b'name="precise" value="1.0000002" checked' in body and
+          b'name="precise" value="1.0000001"><span>' in body)
 
     # 4. 坏 JSON 块：渲染期报错，页面 500 且不影响其它模板
     bad = target / 'template/form/bad_demo.html'
