@@ -914,26 +914,44 @@ static bool Content_SyncModelCapabilities(int64 modelId, xvalue* spec, int64 now
 	return true;
 }
 
-static xvalue* Content_RowToModel(sqlite3_stmt* stmt, bool overview)
+static size_t Content_TextBudget(void)
+{
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	return config.MaxOutputBytes;
+}
+
+/* Use SQLite byte lengths to stop oversized pages early. The JSON writer checks escapes and framing. */
+static bool Content_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
+{
+	const char* text = (const char*)sqlite3_column_text(stmt, col);
+	size_t size = sqlite3_column_bytes(stmt, col);
+	if (!text || size >= *remaining) return false;
+	*remaining -= size;
+	return ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text, size)));
+}
+
+static xvalue* Content_RowToModel(sqlite3_stmt* stmt, bool overview, size_t* remaining)
 {
 	xvalue* row = ValueObject();
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "xid", (const char*)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "name", (const char*)sqlite3_column_text(stmt, 2));
-	ValueSetText(row, "namespace", (const char*)sqlite3_column_text(stmt, 3));
-	ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 4));
-	ValueSetText(row, "description", (const char*)sqlite3_column_text(stmt, 5));
-	ValueSetText(row, "icon", (const char*)sqlite3_column_text(stmt, 6));
-	ValueSetText(row, "tableName", (const char*)sqlite3_column_text(stmt, 7));
-	ValueSetText(row, "status", (const char*)sqlite3_column_text(stmt, 8));
-	ValueSetInt(row, "fieldCount", sqlite3_column_int(stmt, 9));
-	ValueSetInt(row, "currentRevision", sqlite3_column_int(stmt, 10));
-	ValueSetInt(row, "appliedRevision", sqlite3_column_int(stmt, 11));
-	ValueSetText(row, "generatedPluginXid", (const char*)sqlite3_column_text(stmt, 12));
-	ValueSetText(row, overview ? "pagesJson" : "specJson", (const char*)sqlite3_column_text(stmt, 13));
-	ValueSetText(row, "specHash", (const char*)sqlite3_column_text(stmt, 14));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 15));
-	DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 16));
+	bool ok = row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
+		Content_SetColumnText(row, "xid", stmt, 1, remaining) &&
+		Content_SetColumnText(row, "name", stmt, 2, remaining) &&
+		Content_SetColumnText(row, "namespace", stmt, 3, remaining) &&
+		Content_SetColumnText(row, "title", stmt, 4, remaining) &&
+		Content_SetColumnText(row, "description", stmt, 5, remaining) &&
+		Content_SetColumnText(row, "icon", stmt, 6, remaining) &&
+		Content_SetColumnText(row, "tableName", stmt, 7, remaining) &&
+		Content_SetColumnText(row, "status", stmt, 8, remaining) &&
+		ValueSetInt(row, "fieldCount", sqlite3_column_int(stmt, 9)) &&
+		ValueSetInt(row, "currentRevision", sqlite3_column_int(stmt, 10)) &&
+		ValueSetInt(row, "appliedRevision", sqlite3_column_int(stmt, 11)) &&
+		Content_SetColumnText(row, "generatedPluginXid", stmt, 12, remaining) &&
+		Content_SetColumnText(row, overview ? "pagesJson" : "specJson", stmt, 13, remaining) &&
+		Content_SetColumnText(row, "specHash", stmt, 14, remaining) &&
+		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 15)) &&
+		DB_SetTimeText(row, "updateTime", sqlite3_column_int64(stmt, 16));
+	if (!ok) { xrtValueRelease(row); return NULL; }
 	return row;
 }
 
@@ -975,8 +993,10 @@ static xvalue* Content_ListModels(int64 page, int64 limit, bool overview)
 			: CONTENT_MODEL_LIST("spec_json");
 		ok = sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, limit) == SQLITE_OK &&
 			sqlite3_bind_int64(stmt, 2, (page - 1) * limit) == SQLITE_OK;
+		size_t remaining = Content_TextBudget();
 		int rc = SQLITE_ERROR;
-		while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) ok = ValueArrayOwn(rows, Content_RowToModel(stmt, overview));
+		while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW)
+			ok = ValueArrayOwn(rows, Content_RowToModel(stmt, overview, &remaining));
 		sqlite3_finalize(stmt);
 		ok = ok && rc == SQLITE_DONE;
 	}
@@ -987,16 +1007,24 @@ static xvalue* Content_ListModels(int64 page, int64 limit, bool overview)
 	return data;
 }
 
+static bool Content_ReadModel(const char* xid, xvalue** model)
+{
+	*model = NULL;
+	if (!Content_IsValidXid(xid)) return true;
+	sqlite3_stmt* stmt = XA_SQL(CONTENT_MODEL_SELECT("spec_json") "WHERE xid=? AND status<>'deleted' LIMIT 1");
+	int rc = stmt && sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	if (rc == SQLITE_ROW) {
+		size_t remaining = Content_TextBudget();
+		*model = Content_RowToModel(stmt, false, &remaining);
+	}
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_DONE || *model != NULL;
+}
+
 static xvalue* Content_GetModelByXid(const char* xid)
 {
-	sqlite3_stmt* stmt = NULL;
-	xvalue* model = NULL;
-	if (!Content_IsValidXid(xid)) return NULL;
-	if (sqlite3_prepare_v2(G_DB, CONTENT_MODEL_SELECT("spec_json") "WHERE xid = ? AND status <> 'deleted' LIMIT 1", -1, &stmt, NULL) != SQLITE_OK)
-		return NULL;
-	Content_BindText(stmt, 1, xid);
-	if (sqlite3_step(stmt) == SQLITE_ROW) model = Content_RowToModel(stmt, false);
-	sqlite3_finalize(stmt);
+	xvalue* model;
+	Content_ReadModel(xid, &model);
 	return model;
 }
 
@@ -1229,12 +1257,6 @@ saved:
 	return NULL;
 }
 
-static bool Content_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col)
-{
-	const char* text = (const char*)sqlite3_column_text(stmt, col);
-	return text && ValueSetText(row, key, text);
-}
-
 static xvalue* Content_ListHistory(int64 modelId, bool generations)
 {
 	sqlite3_stmt* stmt = XA_SQL(generations ?
@@ -1243,18 +1265,22 @@ static xvalue* Content_ListHistory(int64 modelId, bool generations)
 		"SELECT revision,note,generator_version,create_time FROM content_model_revision WHERE model_id=? ORDER BY revision DESC");
 	xvalue* rows = ValueArray();
 	bool ok = rows && stmt && sqlite3_bind_int64(stmt, 1, modelId) == SQLITE_OK;
+	size_t remaining = Content_TextBudget();
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = ValueObject();
 		if (generations) {
 			ok = row && ValueSetInt(row, "targetRevision", sqlite3_column_int(stmt, 0)) &&
-				Content_SetColumnText(row, "pluginXid", stmt, 1) && Content_SetColumnText(row, "status", stmt, 2) &&
-				Content_SetColumnText(row, "outputJson", stmt, 3) && Content_SetColumnText(row, "errorMessage", stmt, 4) &&
+				Content_SetColumnText(row, "pluginXid", stmt, 1, &remaining) &&
+				Content_SetColumnText(row, "status", stmt, 2, &remaining) &&
+				Content_SetColumnText(row, "outputJson", stmt, 3, &remaining) &&
+				Content_SetColumnText(row, "errorMessage", stmt, 4, &remaining) &&
 				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 5)) &&
 				DB_SetTimeText(row, "finishTime", sqlite3_column_int64(stmt, 6));
 		} else {
 			ok = row && ValueSetInt(row, "revision", sqlite3_column_int(stmt, 0)) &&
-				Content_SetColumnText(row, "note", stmt, 1) && Content_SetColumnText(row, "generatorVersion", stmt, 2) &&
+				Content_SetColumnText(row, "note", stmt, 1, &remaining) &&
+				Content_SetColumnText(row, "generatorVersion", stmt, 2, &remaining) &&
 				DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 3));
 		}
 		if (ok) ok = ValueArrayOwn(rows, row);

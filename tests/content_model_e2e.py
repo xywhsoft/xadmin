@@ -136,8 +136,12 @@ def main():
             assert item == full
 
         check_overview(listing['items'][0])
-        sql("UPDATE content_model SET title=CAST(x'FF' AS TEXT)")
+        sql("UPDATE content_model SET title='A'||char(0)||'B'")
         try:
+            model = call('content/type?xid=' + xid)
+            assert model['title'] == 'A\0B'
+            check_overview(model)
+            sql("UPDATE content_model SET title=CAST(x'FF' AS TEXT)")
             for path in ('types?overview=1', 'type?xid=' + xid):
                 status, _, raw = request(port, 'GET', '/admin/content/' + path, cookie=cookie)
                 error = json.loads(raw)
@@ -281,6 +285,18 @@ def main():
         for page, (expected_id,) in enumerate(visible, 1):
             listing = call(f'content/types?overview=1&limit=1&page={page}')
             assert listing['count'] == len(visible) and listing['items'][0]['id'] == expected_id
+        # A missing required column on the last row must discard the entire page.
+        sql("ALTER TABLE content_model RENAME TO models")
+        try:
+            sql("CREATE VIEW content_model AS SELECT CASE WHEN id<>1 THEN icon END AS icon, * FROM models")
+            assert call('content/types?limit=100', ok=False) is None
+            for name, message in (('qa.other', '读取模型失败'), ('qa.missing', '模型不存在')):
+                status, _, raw = request(port, 'GET', '/admin/content/type?xid=' + name, cookie=cookie)
+                assert status == 200 and json.loads(raw) == dict(result=False, message=message)
+        finally:
+            sql("DROP VIEW IF EXISTS content_model")
+            sql("ALTER TABLE models RENAME TO content_model")
+        assert len(call('content/types?limit=100')['items']) == len(visible)
     print('PASS model preflight, revision conflicts, busy commit rollback, deletion atomicity and retry')
 
 

@@ -58,9 +58,8 @@ void Request_Content_Type(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) { LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html"); return; }
 	xsReqQueryValue(objReq, "xid", xid, sizeof(xid));
-	model = xid[0] ? Content_GetModelByXid(xid) : NULL;
-	if (!model) { PluginRoute_SendResult(objResp, false, "模型不存在"); return; }
-	Content_SendData(objResp, true, NULL, model);
+	bool ok = Content_ReadModel(xid, &model);
+	Content_SendData(objResp, model != NULL, model ? NULL : ok ? "模型不存在" : "读取模型失败", model);
 }
 
 void Request_Content_Save(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
