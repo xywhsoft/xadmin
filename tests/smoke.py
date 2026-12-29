@@ -756,15 +756,17 @@ def checks(port, target, protected=False, functional_only=False):
     denied_cookie = headers['Set-Cookie'].split(';')[0]
     assert request(port, 'GET', '/admin/auth/user', cookie=denied_cookie)[0] == 403
     print('PASS deleted-user login and role denial')
-    def parallel_read(i):
-        status, _, body = request(port, 'GET', '/admin/auth/user?page=1&limit=10', cookie=cookie)
+    def read_page(path):
+        status, _, body = request(port, 'GET', path, cookie=cookie)
         assert status == 200 and json.loads(body)['data']
+        return body
+    users = '/admin/auth/user?page=1&limit=10'
     if functional_only:
-        parallel_read(0)
+        read_page(users)
         print('PASS shared SQL read (parallel check skipped)')
     else:
         with ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(parallel_read, range(40)))
+            assert len(set(pool.map(read_page, [users] * 40))) == 1
         print('PASS concurrent reads with shared legacy SQL statements')
     write_checks(port, target, cookie, login_path, request, client_hash, USER, PASSWORD)
     assert request(port, 'GET', '/admin/logout', cookie=cookie)[0] == 404  # R1: POST-only
@@ -875,6 +877,13 @@ def checks(port, target, protected=False, functional_only=False):
             db.execute("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<20000) "
                        'INSERT INTO role(name,desc,authList,authLevel,createTime,updateTime,isDelete) '
                        "SELECT 'perf_seed_'||x,'','[]',0,?,?,0 FROM c", (legacy_now(), legacy_now()))
+        # Interleave large pages on both prepared statements, checking the full reply after cursor reuse.
+        pages = [f'/admin/auth/role?limit=100&page={i}' + suffix
+                 for i in (1, 2) for suffix in ('', '&search=perf_seed_1%25')]
+        expected = list(map(read_page, pages))
+        assert all(len(json.loads(body)['data']) == 100 for body in expected)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            assert list(pool.map(read_page, pages * 8)) == expected * 8
     status, _, body = request(port, 'POST', '/admin/auth/role', {
         'name': 'perf_gate', 'desc': '', 'authList': '[]', 'authLevel': 0}, cookie=cookie)
     gate_id = json.loads(body)['data']['id']

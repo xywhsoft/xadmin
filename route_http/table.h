@@ -177,12 +177,12 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 }
 
 /* 先复制查询结果，释放游标后再格式化本地时间和 JSON。 */
-static bool Table_Snapshot(sqlite3_stmt* stmt, const TableFormat* format, size_t remaining, xptrarray* rows)
+static bool Table_Snapshot(sqlite3_stmt* stmt, const TableFormat* format, size_t limit, xptrarray* rows, size_t* used)
 {
 	const TableColumn* columns = format->fields;
 	int count = format->count;
 	if (!stmt || count > TABLE_SNAPSHOT_COLUMNS || sqlite3_column_count(stmt) != count || !xrtPtrArrayInit(rows)) return false;
-	size_t rowMin = 1;
+	size_t remaining = limit, rowMin = 1;
 	for (int i = 0; i < count; ++i) {
 		if (columns[i].type == TABLE_TIME_IF_SET) continue;
 		rowMin += strlen(columns[i].key) + (columns[i].type == TABLE_TEXT || columns[i].type == TABLE_LOG ? 6 : 5);
@@ -197,6 +197,7 @@ static bool Table_Snapshot(sqlite3_stmt* stmt, const TableFormat* format, size_t
 			return false;
 		}
 	}
+	if (used) *used = limit - remaining;
 	return rc == SQLITE_DONE;
 }
 
@@ -235,7 +236,7 @@ static char* Table_JsonRows(XS_ResponseObject resp, sqlite3_stmt* stmt, const Ta
 {
 	TableFormat format = {columns, count, message};
 	xptrarray rows = {0};
-	bool ok = Table_Snapshot(stmt, &format, Http_JsonConfig(resp).MaxOutputBytes, &rows);
+	bool ok = Table_Snapshot(stmt, &format, Http_JsonConfig(resp).MaxOutputBytes, &rows, NULL);
 	if (prepared) sqlite3_reset(stmt);
 	else sqlite3_finalize(stmt);
 	return Table_Encode(resp, &format, &rows, ok, NULL, size);
@@ -353,6 +354,7 @@ static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 l
 typedef struct {
 	int64 count;
 	xptrarray rows; /* 固定列快照 */
+	size_t bytes;   /* 已扣除的字段和行结构预算 */
 	xvalue* data;   /* 需要业务计算的列表 */
 } TablePage;
 
@@ -373,7 +375,7 @@ static bool Table_Read(XS_RequestObject req, const TableQuery* query, TablePage*
 				ordered.prepared = query->filters[1] && *query->filters[1] ?
 					&query->orderedList->matching : &query->orderedList->all;
 			sqlite3_stmt* stmt = Table_Prepare(&ordered, limit, offset);
-			ok = Table_Snapshot(stmt, &query->format, Http_JsonConfig(req).MaxOutputBytes, &page->rows);
+			ok = Table_Snapshot(stmt, &query->format, Http_JsonConfig(req).MaxOutputBytes, &page->rows, &page->bytes);
 			Table_Close(&ordered, stmt);
 		}
 	}
@@ -386,8 +388,21 @@ static void Table_Page(XS_RequestObject req, XS_ResponseObject resp, const Table
 	TablePage page = {0};
 	bool ok = Table_Read(req, query, &page);
 	if (query->format.fields) {
+		/* 所有游标均已关闭。带 extra 的页面还要读共享状态，小页也不值得二次排队。
+		 * 仅在请求锁内记账。为 JSON 转义和临时空间留余量，超出并行预算时串行处理。 */
+		static size_t inFlight;
+		bool parallel = ok && !query->format.extra && page.bytes >= 4096 &&
+			page.bytes <= HTTP_BUFFERED_BODY_MAX / 8 - inFlight;
+		if (parallel) {
+			inFlight += page.bytes;
+			xrtMutexUnlock(G_RequestLock);
+		}
 		size_t size = 0;
 		char* json = Table_Encode(resp, &query->format, &page.rows, ok, &page.count, &size);
+		if (parallel) {
+			xrtMutexLock(G_RequestLock);
+			inFlight -= page.bytes;
+		}
 		if (json) xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, json, size);
 		else Table_Error(resp);
 		xrtFree(json);
