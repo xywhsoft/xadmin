@@ -8,7 +8,7 @@ static int Member_BalanceAuthority(char name[65])
     int rc=sqlite3_step(s);sqlite3_finalize(s);if(rc==SQLITE_DONE)return 0;if(rc!=SQLITE_ROW)return -1;
     if(sqlite3_prepare_v2(G_DB,"SELECT service_name FROM xadmin_balance_provider WHERE id=1",-1,&s,NULL)!=SQLITE_OK)return -1;
     rc=sqlite3_step(s);bool valid=rc==SQLITE_ROW && sqlite3_column_bytes(s,0)>0 && sqlite3_column_bytes(s,0)<65;
-    if(valid)snprintf(name,65,"%s",sqlite3_column_text(s,0));sqlite3_finalize(s);return valid?1:rc==SQLITE_DONE?0:-1;
+    if(valid && name)snprintf(name,65,"%s",sqlite3_column_text(s,0));sqlite3_finalize(s);return valid?1:rc==SQLITE_DONE?0:-1;
 }
 static const XBillingService* Member_BalanceService(const char* name,XAdminServiceLease* lease)
 {
@@ -83,7 +83,8 @@ static bool Member_ChangeBalance(int64 memberId, int type, int64 amount, str rem
         sqlite3_bind_int64(update, 2, now) == SQLITE_OK &&
         sqlite3_bind_int64(update, 3, memberId) == SQLITE_OK &&
         sqlite3_bind_int64(update, 4, XBILL_MAX_AMOUNT / 10000) == SQLITE_OK &&
-        DB_Write(update, true) &&
+        /* The wallet may have taken over while UPDATE waited for the main DB writer. */
+        DB_Write(update, true) && Member_BalanceAuthority(NULL) == 0 &&
         sqlite3_bind_int64(log, 1, memberId) == SQLITE_OK &&
         sqlite3_bind_int(log, 2, type) == SQLITE_OK &&
         sqlite3_bind_int64(log, 3, amount) == SQLITE_OK &&

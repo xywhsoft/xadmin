@@ -1,5 +1,6 @@
 """Attachment cash authority, atomic payouts and recovery; disposable fixtures only."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import hashlib
 import json
@@ -10,6 +11,7 @@ import subprocess
 import time
 from smoke import DEFAULT_EXECUTABLE, ROOT, USER, PASSWORD, client_hash, fixture, request
 from probe_attachment import multipart
+from write_regression import without_audit
 
 
 def main():
@@ -81,6 +83,15 @@ def main():
 
     def legacy():
         return sql(main_db, 'SELECT id,balance FROM member WHERE id IN (?,?) ORDER BY id', (buyer, seller))
+
+    def while_writing(statement, action):
+        with closing(sqlite3.connect(main_db)) as writer, ThreadPoolExecutor(1) as pool:
+            with writer:
+                writer.execute(statement)
+                result = pool.submit(action)
+                time.sleep(.2)
+                assert not result.done()
+            return result.result()
 
     def member_balances(managed, expected):
         page, _ = call('GET', '/admin/member/user?search=attachment%25', cookie=admin)
@@ -187,6 +198,23 @@ def main():
             empty = call('GET', url + '?page=21474838&limit=100', headers=owner)[0]
             assert empty['count'] == 1 and not empty['data']
         print('PASS legacy debit, seller payout, order and sales roll back together; duplicate purchase')
+
+        # The provider marker commits while a legacy write waits on another connection.
+        asset('cutover')
+        before = legacy()
+        path = '/admin/member/user/balance'
+        sql(main_db, 'CREATE TABLE xadmin_balance_provider(id INTEGER PRIMARY KEY CHECK(id=1),service_name TEXT NOT NULL)')
+        marker = "INSERT INTO xadmin_balance_provider VALUES(1,'xadmin.billing')"
+        with without_audit(args.port, main_db, admin, request, path):
+            result, _ = while_writing(marker, lambda: call('POST', path, dict(id=buyer, amount=50, type=1), admin))
+            assert not result['result'] and legacy() == before
+            assert not sql(main_db, 'SELECT 1 FROM memberBalanceLog WHERE memberId=?', (buyer,))
+        sql(main_db, 'DELETE FROM xadmin_balance_provider')
+        while_writing(marker, lambda: buy('cutover', 503))
+        assert legacy() == before and not sql(main_db, "SELECT 1 FROM attachmentOrder WHERE attachmentXid='cutover'")
+        assert sql(main_db, "SELECT salesCount FROM attachment WHERE xid='cutover'") == [(0,)]
+        sql(main_db, 'DROP TABLE xadmin_balance_provider')
+        print('PASS queued adjustments and purchases reject legacy writes after wallet cutover')
 
         member_balances(False, {owner: cents * 10000 for owner, cents in legacy()})
         manage('enable', 'billing')

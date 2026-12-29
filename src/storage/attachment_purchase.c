@@ -75,7 +75,8 @@ static int Attachment_Pay(const char* xid,int64 buyer,int64 seller,int64 price,i
         DB_EndWrite(false);
         return purchased?XBILL_OK:XBILL_INSUFFICIENT;
     }
-    ok=rc==SQLITE_DONE && changed==1;
+    /* A concurrent wallet migration can finish before the debit takes the write lock. */
+    ok=rc==SQLITE_DONE && changed==1 && Member_BalanceAuthority(NULL)==0;
     if(ok && seller && income){
         ok=sqlite3_prepare_v2(G_DB,"UPDATE member SET balance=balance+? WHERE id=? AND isDelete=0 AND balance<=?",-1,&stmt,NULL)==SQLITE_OK;
         if(ok){sqlite3_bind_int64(stmt,1,income);sqlite3_bind_int64(stmt,2,seller);sqlite3_bind_int64(stmt,3,XBILL_MAX_AMOUNT/10000-income);}
