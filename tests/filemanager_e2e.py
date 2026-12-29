@@ -47,6 +47,21 @@ def exercise(site, port):
         assert (source / 'same.txt').read_bytes() == b''
         print('PASS file and folder flags, exclusive creation and concurrent duplicate names')
 
+        original = source / '.config'
+        original.write_bytes(b'short')
+        os.link(original, source / '文件.tar.gz')
+        original.write_bytes(b'updated' * 123)
+        listing = api('list?path=source')
+        entries = {r['name']: r for r in listing['data']}
+        assert listing['count'] == len(entries) == len(list(source.iterdir()))
+        assert [r['id'] for r in listing['data']] == list(range(listing['count']))
+        assert entries['.config']['ext'] == '' and entries['文件.tar.gz']['ext'] == 'gz'
+        assert entries['.config']['size'] == entries['文件.tar.gz']['size'] == 861
+        assert entries['.config']['time'] == entries['文件.tar.gz']['time']
+        assert entries['item3']['isdir'] and not api('list?path=source/item3')['data']
+        assert not api('list?path=source/missing')['result']
+        print('PASS directory metadata, hard links, empty and missing paths')
+
         path = 'source/same.txt'
         for text in ('\n开头\r\nA\0B & </textarea> 末尾\0', '\0\0', ''):
             assert api('save', dict(path=path, content=text))['result']

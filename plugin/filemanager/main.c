@@ -21,13 +21,7 @@ static size_t FM_SanitizeFileName(const char* sName, size_t iNameLen, char* sOut
 	if (strcmp(sOut, ".") == 0 || strcmp(sOut, "..") == 0) return 0;
 	return n;
 }
-/* 路径式文件信息（v3 原生为句柄/Stat 式，这里按路径包装） */
-static int64 FM_FileSize(const char* sPath)
-{
-	xfileinfo info;
-	if (!sPath || !xrtPathStat(sPath, false, &info)) return 0;
-	return (int64)info.Size;
-}
+
 static xtime FM_FileMTime(const char* sPath)
 {
 	xfileinfo info;
@@ -326,74 +320,56 @@ static unsigned long FM_SimpleHash(const char* str)
 	return hash;
 }
 
-static void FM_AppendVirtualRootEntry(xvalue* arrFile, const char* sName)
+/* 目录项在下一次迭代前有效，直接写入返回对象。虚拟根没有文件元数据。 */
+static bool FM_AppendEntry(xvalue* entries, const char* name, const xfileinfo* info)
 {
-	xvalue* tblInfo = ValueObject();
-	ValueSetInt(tblInfo, "id", (int)ValueCount(arrFile));
-	ValueSetOwnedText(tblInfo, "name", xrtStrDup((str)sName));
-	ValueSetText(tblInfo, "time", (str)"-");
-	ValueSetText(tblInfo, "ext", (str)"");
-	ValueSetText(tblInfo, "type", (str)"drive");
-	ValueSetBool(tblInfo, "isdir", true);
-	ValueSetBool(tblInfo, "isroot", true);
-	ValueSetInt(tblInfo, "size", 0);
-	ValueSetText(tblInfo, "access", (str)"-");
-	ValueArrayOwn(arrFile, tblInfo);
+	bool directory = !info || info->Type == XFILE_TYPE_DIRECTORY;
+	const char* dot = info ? strrchr(name, '.') : NULL;
+	str time = info ? XrtTimeText(info->Modified, TIME_TEXT_DATETIME) : NULL;
+	xvalue* row = ValueObject();
+	bool ok = row && (!info || time) &&
+		ValueSetInt(row, "id", (int64)ValueCount(entries)) &&
+		ValueSetText(row, "name", name) &&
+		ValueSetText(row, "time", info ? time : "-") &&
+		ValueSetText(row, "ext", dot && dot != name ? dot + 1 : "") &&
+		ValueSetText(row, "type", info ? "-" : "drive") &&
+		ValueSetBool(row, "isdir", directory) &&
+		(info || ValueSetBool(row, "isroot", true)) &&
+		ValueSetInt(row, "size", directory ? 0 : (int64)info->Size) &&
+		ValueSetText(row, "access", "-");
+	xrtFree(time);
+	if ( ok ) return ValueArrayOwn(entries, row);
+	xrtValueRelease(row);
+	return false;
 }
 
-static void FM_ListVirtualRoots(xvalue* arrFile)
+static bool FM_ListVirtualRoots(xvalue* entries)
 {
 	xdirroots roots;
-	size_t i;
-
-	if ( !xrtDirRoots(&roots) ) return;
-	for ( i = 0; i < roots.Count; i++ ) {
-		str sItem = roots.Items[i];
-		size_t iLen;
-		if ( !sItem || !sItem[0] ) continue;
-		/* 展示名去掉尾部分隔符（"C:\" → "C:"；POSIX 根 "/" 保留） */
-		iLen = strlen(sItem);
-		while ( iLen > 1 && (sItem[iLen - 1] == '/' || sItem[iLen - 1] == '\\') ) {
-			sItem[--iLen] = '\0';
-		}
-		FM_AppendVirtualRootEntry(arrFile, sItem);
+	if ( !xrtDirRoots(&roots) ) return false;
+	bool ok = true;
+	for ( size_t i = 0; ok && i < roots.Count; i++ ) {
+		char* name = roots.Items[i];
+		if ( !name || !*name ) continue;
+		size_t n = strlen(name);
+		while ( n > 1 && (name[n-1] == '/' || name[n-1] == '\\') ) name[--n] = '\0';
+		ok = FM_AppendEntry(entries, name, NULL);
 	}
 	xrtDirRootsFree(&roots);
+	return ok;
 }
 
-static int FM_ListProc(const char* sPath, size_t iSize, bool bDir, void* pParam)
+static bool FM_ListDirectory(xvalue* entries, const char* path)
 {
-	str sName;
-	str sExt;
-	xvalue* tblInfo;
-	xtime iTime;
-	str sTime;
-	xvalue* arrFile = (xvalue*)pParam;
-
-	sName = xrtPathName(sPath);
-	sExt = Util_ExtNoDot(sPath);
-	tblInfo = ValueObject();
-	ValueSetInt(tblInfo, "id", (int)ValueCount(arrFile));
-	ValueSetOwnedText(tblInfo, "name", sName ? sName : (str)"");
-	iTime = FM_FileMTime(sPath);
-	sTime = TimeText(XAdmin_UnixUsFromTime(iTime), TIME_TEXT_DATETIME);
-	ValueSetOwnedText(tblInfo, "time", sTime ? sTime : (str)"");
-	if ( sExt && sExt[0] ) {
-		ValueSetOwnedText(tblInfo, "ext", sExt);
-	} else {
-		ValueSetText(tblInfo, "ext", (str)"");
+	/* 保留一次 stat，Windows 枚举返回的硬链接大小和时间可能已经过期。 */
+	xdir dir = xrtDirOpen(path, XDIR_STAT);
+	if ( !dir ) return false;
+	xdirentry entry;
+	xdirnext next;
+	while ( (next = xrtDirNext(dir, &entry)) == XDIR_NEXT_ITEM ) {
+		if ( !FM_AppendEntry(entries, entry.Name.Data, &entry.Info) ) break;
 	}
-	ValueSetText(tblInfo, "type", (str)"-");
-	if ( bDir ) {
-		ValueSetBool(tblInfo, "isdir", true);
-		ValueSetInt(tblInfo, "size", 0);
-	} else {
-		ValueSetBool(tblInfo, "isdir", false);
-		ValueSetInt(tblInfo, "size", (int64)iSize);
-	}
-	ValueSetText(tblInfo, "access", (str)"-");
-	ValueArrayOwn(arrFile, tblInfo);
-	return false;
+	return xrtDirClose(dir) && next == XDIR_NEXT_END;
 }
 
 void FM_Req_ViewPage(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -424,20 +400,17 @@ void FM_Req_ApiList(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 	if ( sRelPath ) xrtFree(sRelPath);
 
 	tblRet = ValueObject();
-	ValueSetInt(tblRet, "code", 0);
-	ValueSetText(tblRet, "msg", (str)"ok");
 	arrFile = ValueArray();
-	ValueSetOwn(tblRet, "data", arrFile);
-
-	if ( FM_IsFileSystemMode() && bIsRootList ) {
-		FM_ListVirtualRoots(arrFile);
-	} else if ( sPath && xrtDirExists(sPath) ) {
-		DirScan(sPath, false, FM_ListProc, arrFile);
+	bool ok = tblRet && arrFile && ValueSetInt(tblRet, "code", 0) && ValueSetText(tblRet, "msg", "ok") &&
+		(FM_IsFileSystemMode() && bIsRootList ? FM_ListVirtualRoots(arrFile) : sPath && FM_ListDirectory(arrFile, sPath)) &&
+		ValueSetRef(tblRet, "data", arrFile) && ValueSetInt(tblRet, "count", (int64)ValueCount(arrFile));
+	xrtValueRelease(arrFile);
+	if ( ok ) FM_SendJson(objResp, tblRet);
+	else {
+		xrtValueRelease(tblRet);
+		FM_SendError(objResp, 500, "cannot list directory");
 	}
-	ValueSetInt(tblRet, "count", (int64)ValueCount(arrFile));
-
-	FM_SendJson(objResp, tblRet);
-	if ( sPath ) xrtFree(sPath);
+	xrtFree(sPath);
 }
 
 /* 页面发送 0/1，兼容旧客户端的数字字符串和 JSON 布尔值。 */
