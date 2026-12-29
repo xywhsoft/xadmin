@@ -25,6 +25,8 @@ RELEASE_TESTS = {
     'mainline_recovery_e2e.py': (),
     'probe_sched.py': (),
     'global_config_e2e.py': (),
+    'identity_unit.py': (),
+    'sms_unit.py': ('--skip-native',),  # The isolated gate has no third-party Python packages.
     'identity_e2e.py': (),
     'identity_application_e2e.py': (),
     'billing_e2e.py': (),
@@ -57,6 +59,7 @@ RELEASE_TESTS = {
 GATE_INPUTS = sorted({
     *(f'tests/{test}' for test in RELEASE_TESTS),
     'tests/write_regression.py', 'tests/probe_attachment.py', 'tests/mfa_e2e.py', 'tests/host.c', 'tests/plugin_dynamic_group_probe.c',
+    'tests/identity_unit.c', 'tests/sms_unit.c',
     'tests/identity_delivery_host.c', 'tests/identity_oauth_host.c', 'tests/identity_management_host.c',
     'tests/plugins/billing-sdk/main.c', 'tests/plugins/billing-sdk/plugin.json',
     'tests/plugins/hello-sdk/config.defaults.json', 'tests/plugins/hello-sdk/config.schema.json',
@@ -128,7 +131,8 @@ def check(args, temp, commit):
         extra = RELEASE_TESTS[test]
         if test == 'audit_sdk.py':
             extra += ('--xrt-decl', str(sdk_decl))
-        if test in {'smoke.py', 'install_wizard_e2e.py', 'global_config_e2e.py', 'identity_e2e.py', 'identity_application_e2e.py',
+        if test in {'smoke.py', 'install_wizard_e2e.py', 'global_config_e2e.py', 'identity_unit.py', 'sms_unit.py',
+                    'identity_e2e.py', 'identity_application_e2e.py',
                     'billing_e2e.py', 'attachment_billing_e2e.py'}:
             extra += ('--port', str(spare_port_pair()))
         print(f'Running {test}', flush=True)
