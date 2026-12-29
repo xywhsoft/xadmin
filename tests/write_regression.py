@@ -492,7 +492,7 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     _, listing = call('GET', '/admin/auth/auth?search=write_orphan')
     assert listing['count'] == 0 and not listing['data']
     execute('DELETE FROM auth WHERE id=?', (orphan,))
-    uri_id = execute("INSERT INTO uris(uri,plugin_xid,namespace) VALUES('/__write/plugin','write_demo','write_ns')")
+    uri_id = execute("INSERT INTO uris(uri,plugin_xid,namespace,isPersistent) VALUES('/__write/plugin','write_demo','write_ns',1)")
     path = '/admin/auth/uris?plugin=write_demo&search=write_ns'
     _, listing = call('GET', path)
     assert listing['count'] == 1 and listing['data'][0]['id'] == uri_id and 'write_demo' in listing['plugins']
@@ -500,6 +500,17 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     assert empty['count'] == 1 and not empty['data'] and empty['plugins'] == listing['plugins']
     assert call('GET', '/admin/auth/uris?plugin=__core__&search=write_ns')[1]['count'] == 0
     assert call('GET', '/admin/auth/uris?plugin=__all__&search=write_ns')[1]['count'] == 1
+    # The stock editor sends neither ownership field. Saving an unloaded
+    # route must not turn it into an auto-discovered row and delete it.
+    form = dict(id=uri_id, authID=1, desc='edited', sort=3, isBackend=0, needAuth=1, needLog=0, keepActive=1)
+    meta = 'SELECT desc,isPersistent,namespace FROM uris WHERE id=?'
+    call('PUT', '/admin/auth/uris', form)
+    assert query(meta, (uri_id,)) == [('edited', 1, 'write_ns')]
+    call('PUT', '/admin/auth/uris', dict(form, namespace=''))
+    assert query(meta, (uri_id,)) == [('edited', 1, 'auto')]
+    execute("UPDATE uris SET namespace='changed' WHERE id=?", (uri_id,))
+    call('PUT', '/admin/auth/uris', dict(form, isPersistent=1))
+    assert query(meta, (uri_id,)) == [('edited', 1, 'changed')]
     prefix = 'p' * 95
     execute('UPDATE uris SET plugin_xid=? WHERE id=?', (prefix, uri_id))
     assert call('GET', '/admin/auth/uris?plugin=' + prefix)[1]['count'] == 1

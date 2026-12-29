@@ -52,7 +52,9 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_uris_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "UPDATE uris SET authID = ?, desc = ?, sort = ?, isBackend = ?, needAuth = ?, needLog = ?, keepActive = ?, isPersistent = ?, namespace = ?, updateTime = ? WHERE id = ?;", -1, SQL_PREPARE_DEFAULT, &stmt_uris_put, NULL);
+	iRet = sqlite3_prepare_v3(G_DB, "UPDATE uris SET authID = ?, desc = ?, sort = ?, isBackend = ?, needAuth = ?, needLog = ?, keepActive = ?, "
+		"isPersistent = COALESCE(?, isPersistent), namespace = COALESCE(?, namespace), updateTime = ? WHERE id = ?;",
+		-1, SQL_PREPARE_DEFAULT, &stmt_uris_put, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_uris_put] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
@@ -62,7 +64,10 @@ static bool Auth_CompileSQL(void)
 		printf("!!! ERROR !!! Auth_Init [stmt_uris_del] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;
 	}
-	iRet = sqlite3_prepare_v3(G_DB, "SELECT * FROM uris WHERE id=?;", -1, SQL_PREPARE_DEFAULT, &stmt_uris_get, NULL);
+	iRet = sqlite3_prepare_v3(G_DB,
+		"SELECT id,authID,uri,desc,isBackend,needAuth,needLog,keepActive,sort,"
+		"isPersistent,namespace,plugin_xid,plugin_generation,routeActive FROM uris WHERE id=?",
+		-1, SQL_PREPARE_DEFAULT, &stmt_uris_get, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Auth_Init [stmt_uris_get] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
 		return false;

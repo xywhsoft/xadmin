@@ -969,14 +969,11 @@ void Request_View_Auth_URIs_Edit(XS_ServerObject objServer, XS_HostObject objHos
 			ValueSetInt(tblInfo, "needLog", sqlite3_column_int64(stmt_uris_get, 6));
 			ValueSetInt(tblInfo, "keepActive", sqlite3_column_int64(stmt_uris_get, 7));
 			ValueSetInt(tblInfo, "sort", sqlite3_column_int64(stmt_uris_get, 8));
-			{
-				/* isPersistent(16), namespace(17), plugin_xid(19), plugin_generation(20), routeActive(21) */
-				ValueSetInt(tblInfo, "isPersistent", sqlite3_column_int64(stmt_uris_get, 16));
-				ValueSetText(tblInfo, "namespace", (str)sqlite3_column_text(stmt_uris_get, 17));
-				ValueSetText(tblInfo, "pluginXid", (str)sqlite3_column_text(stmt_uris_get, 19));
-				ValueSetInt(tblInfo, "pluginGeneration", sqlite3_column_int64(stmt_uris_get, 20));
-				ValueSetBool(tblInfo, "routeActive", sqlite3_column_int(stmt_uris_get, 21) != 0);
-			}
+			ValueSetInt(tblInfo, "isPersistent", sqlite3_column_int64(stmt_uris_get, 9));
+			ValueSetText(tblInfo, "namespace", (str)sqlite3_column_text(stmt_uris_get, 10));
+			ValueSetText(tblInfo, "pluginXid", (str)sqlite3_column_text(stmt_uris_get, 11));
+			ValueSetInt(tblInfo, "pluginGeneration", sqlite3_column_int64(stmt_uris_get, 12));
+			ValueSetBool(tblInfo, "routeActive", sqlite3_column_int(stmt_uris_get, 13) != 0);
 			ValueSetRef(tblInfo, "authList", G_AdminCatalog.items);
 			ValueSetRef(tblInfo, "memberAuthList", G_MemberCatalog.items);
 			bRow = true;
@@ -1081,7 +1078,6 @@ void Request_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		int64 needLog = ValueInt(tblForm, "needLog");
 		int64 keepActive = ValueInt(tblForm, "keepActive");
 		
-		// UPDATE uris SET authID=?, desc=?, sort=?, isBackend=?, needAuth=?, needLog=?, keepActive=?, updateTime=? WHERE id=?
 		sqlite3_bind_int64(stmt_uris_put, 1, authID);
 		sqlite3_bind_text(stmt_uris_put, 2, desc, -1, SQLITE_STATIC);
 		sqlite3_bind_int64(stmt_uris_put, 3, sort);
@@ -1089,10 +1085,12 @@ void Request_Auth_URIs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		sqlite3_bind_int64(stmt_uris_put, 5, needAuth);
 		sqlite3_bind_int64(stmt_uris_put, 6, needLog);
 		sqlite3_bind_int64(stmt_uris_put, 7, keepActive);
-		sqlite3_bind_int64(stmt_uris_put, 8, ValueInt(tblForm, "isPersistent"));
-		{
+		/* The editor omits both fields. DB_Write clears bindings between requests. */
+		if (ValueHas(tblForm, "isPersistent"))
+			sqlite3_bind_int64(stmt_uris_put, 8, ValueInt(tblForm, "isPersistent"));
+		if (ValueHas(tblForm, "namespace")) {
 			str ns = ValueText(tblForm, "namespace");
-			sqlite3_bind_text(stmt_uris_put, 9, ns && ns[0] ? ns : "auto", -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(stmt_uris_put, 9, ns && ns[0] ? ns : "auto", -1, SQLITE_STATIC);
 		}
 		sqlite3_bind_int64(stmt_uris_put, 10, XAdmin_UnixNowUs());
 		sqlite3_bind_int64(stmt_uris_put, 11, id);
