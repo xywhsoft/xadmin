@@ -144,71 +144,68 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		Member_UserPage(objReq, objResp);
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
+	} else if (xsReqMethodID(objReq) == XHTTP_METHOD_POST || xsReqMethodID(objReq) == XHTTP_METHOD_PUT) {
+		bool create = xsReqMethodID(objReq) == XHTTP_METHOD_POST;
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
-		str password = ValueText(tblForm, "password");
 		xstrview account = {0}; char accountKey[65];
-		if (!xrtValueGetString(ValueGet(tblForm,"username"), &account) || !XA_AccountKey(account.Data, account.Size, accountKey)) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"账号格式无效，须含字母，3至64个ASCII字母、数字、点、下划线或连字符\"}",0); xrtValueRelease(tblForm); return; }
+		if (create && (!xrtValueGetString(ValueGet(tblForm,"username"), &account) || !XA_AccountKey(account.Data, account.Size, accountKey))) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"账号格式无效，须含字母，3至64个ASCII字母、数字、点、下划线或连字符\"}",0); xrtValueRelease(tblForm); return; }
 		if (ValueHas(tblForm,"email") || ValueHas(tblForm,"phone") || ValueHas(tblForm,"email_verified_at") || ValueHas(tblForm,"phone_verified_at") || ValueHas(tblForm,"phone_verified") || ValueHas(tblForm,"email_verified") || ValueHas(tblForm,"security_questions_configured")) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"联系方式只能通过验证码绑定流程修改\"}",0); xrtValueRelease(tblForm); return; }
-		str nickname = ValueText(tblForm, "nickname");
+		xstrview nickname = {0};
+		xrtValueGetString(ValueGet(tblForm, "nickname"), &nickname);
+		if (nickname.Size > 64 || (nickname.Size && memchr(nickname.Data, 0, nickname.Size))) {
+			xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"%s\"}",
+				nickname.Size > 64 ? "昵称最多64个字符！" : "昵称包含无效字符！");
+			xrtValueRelease(tblForm);
+			return;
+		}
 		int64 groupId = ValueInt(tblForm, "groupId");
 		int64 authLevel = ValueInt(tblForm, "authLevel");
 		int64 status = ValueInt(tblForm, "status");
-		const char* username = account.Data;
-		if ( !password || strlen(password) == 0 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"密码不能为空！\"}", 0); xrtValueRelease(tblForm); return; }
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( strlen(password) > 128 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"密码最多128个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		if ( nickname && strlen(nickname) > 64 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"昵称最多64个字符！\"}", 0); xrtValueRelease(tblForm); return; }
-		if ( groupId < 1 ) groupId = 1;
-		if ( status != 0 && status != 1 ) status = 1;
-		
-		int rc = Member_CheckAccountKey(accountKey);
-		if (rc == SQLITE_ROW) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"用户名已存在！\"}", 0); xrtValueRelease(tblForm); return; }
-		if (ReplyIfWriteFailed(objResp, rc == SQLITE_DONE)) { xrtValueRelease(tblForm); return; }
-		
-		if (!XA_PasswordPolicy(password)) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"密码须为8至128字节\"}",0); xrtValueRelease(tblForm); return; }
-		char record[257]={0}; xrtMutexUnlock(G_RequestLock); bool hashed=XA_PasswordHash(password,record); xrtMutexLock(G_RequestLock);
-		if (!hashed) { xsHttpReplyAuto(objResp,500,HTTP_CT_JSON,"{\"result\":false,\"message\":\"密码服务不可用\"}",0); xrtValueRelease(tblForm); return; }
-		str sSalt=xrtStrDup(""); str sPwdHash=xrtStrDup(record); xrtSecureZero(record,sizeof(record));
-		if (!sSalt||!sPwdHash) { xrtFree(sSalt);xrtFree(sPwdHash);xrtValueRelease(tblForm); xsHttpReplyAuto(objResp,500,HTTP_CT_JSON,"{\"result\":false,\"message\":\"密码服务不可用\"}",0);return; }
-		xtime now = XAdmin_UnixNowUs();
-		sqlite3_bind_text(stmt_member_add, 1, username, -1, NULL);
-		sqlite3_bind_text(stmt_member_add, 2, sSalt, -1, NULL);
-		sqlite3_bind_text(stmt_member_add, 3, sPwdHash, -1, NULL);
-		sqlite3_bind_int64(stmt_member_add, 4, groupId);
-		sqlite3_bind_int64(stmt_member_add, 5, authLevel);
-		sqlite3_bind_int64(stmt_member_add, 6, 0);
-		sqlite3_bind_text(stmt_member_add, 7, nickname && strlen(nickname) > 0 ? nickname : username, -1, NULL);
-		sqlite3_bind_text(stmt_member_add, 8, "", -1, NULL);
-		sqlite3_bind_text(stmt_member_add, 9, "", -1, NULL);
-		sqlite3_bind_text(stmt_member_add, 10, "", -1, NULL);
-		sqlite3_bind_int(stmt_member_add, 11, status);
-		sqlite3_bind_int64(stmt_member_add, 12, now);
-		sqlite3_bind_int64(stmt_member_add, 13, now);
-		bool written = DB_Write(stmt_member_add, true);
-		int64 newId = written ? sqlite3_last_insert_rowid(G_DB) : 0;
-		xrtFree(sSalt); xrtFree(sPwdHash); xrtValueRelease(tblForm);
-		if (ReplyIfWriteFailed(objResp, written)) return;
-		xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"前台用户添加成功！\", \"data\": {\"id\": %lld}}", newId);
-		
-	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
-		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
-		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
+		if (groupId < 1) groupId = 1;
+		if (status != 0 && status != 1) status = 1;
+		if (create) {
+			str password = ValueText(tblForm, "password");
+			if (!nickname.Size) nickname = account;
+			if ( !password || strlen(password) == 0 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"密码不能为空！\"}", 0); xrtValueRelease(tblForm); return; }
+			/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
+			if ( strlen(password) > 128 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"密码最多128个字符！\"}", 0); xrtValueRelease(tblForm); return; }
+			int rc = Member_CheckAccountKey(accountKey);
+			if (rc == SQLITE_ROW) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"用户名已存在！\"}", 0); xrtValueRelease(tblForm); return; }
+			if (ReplyIfWriteFailed(objResp, rc == SQLITE_DONE)) { xrtValueRelease(tblForm); return; }
+
+			if (!XA_PasswordPolicy(password)) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"密码须为8至128字节\"}",0); xrtValueRelease(tblForm); return; }
+			char record[257]={0}; xrtMutexUnlock(G_RequestLock); bool hashed=XA_PasswordHash(password,record); xrtMutexLock(G_RequestLock);
+			if (!hashed) { xsHttpReplyAuto(objResp,500,HTTP_CT_JSON,"{\"result\":false,\"message\":\"密码服务不可用\"}",0); xrtValueRelease(tblForm); return; }
+			str sSalt=xrtStrDup(""); str sPwdHash=xrtStrDup(record); xrtSecureZero(record,sizeof(record));
+			if (!sSalt||!sPwdHash) { xrtFree(sSalt);xrtFree(sPwdHash);xrtValueRelease(tblForm); xsHttpReplyAuto(objResp,500,HTTP_CT_JSON,"{\"result\":false,\"message\":\"密码服务不可用\"}",0);return; }
+			xtime now = XAdmin_UnixNowUs();
+			sqlite3_bind_text(stmt_member_add, 1, account.Data, (int)account.Size, SQLITE_STATIC);
+			sqlite3_bind_text(stmt_member_add, 2, sSalt, -1, NULL);
+			sqlite3_bind_text(stmt_member_add, 3, sPwdHash, -1, NULL);
+			sqlite3_bind_int64(stmt_member_add, 4, groupId);
+			sqlite3_bind_int64(stmt_member_add, 5, authLevel);
+			sqlite3_bind_int64(stmt_member_add, 6, 0);
+			sqlite3_bind_text(stmt_member_add, 7, nickname.Data, (int)nickname.Size, SQLITE_STATIC);
+			sqlite3_bind_text(stmt_member_add, 8, "", -1, NULL);
+			sqlite3_bind_text(stmt_member_add, 9, "", -1, NULL);
+			sqlite3_bind_text(stmt_member_add, 10, "", -1, NULL);
+			sqlite3_bind_int(stmt_member_add, 11, status);
+			sqlite3_bind_int64(stmt_member_add, 12, now);
+			sqlite3_bind_int64(stmt_member_add, 13, now);
+			bool written = DB_Write(stmt_member_add, true);
+			int64 newId = written ? sqlite3_last_insert_rowid(G_DB) : 0;
+			xrtFree(sSalt); xrtFree(sPwdHash); xrtValueRelease(tblForm);
+			if (ReplyIfWriteFailed(objResp, written)) return;
+			xsHttpReplyFormat(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"前台用户添加成功！\", \"data\": {\"id\": %lld}}", newId);
+			return;
+		}
+
 		int64 id = ValueInt(tblForm, "id");
-		int64 groupId = ValueInt(tblForm, "groupId");
-		int64 authLevel = ValueInt(tblForm, "authLevel");
-		str nickname = ValueText(tblForm, "nickname");
-		if (ValueHas(tblForm,"email") || ValueHas(tblForm,"phone") || ValueHas(tblForm,"email_verified_at") || ValueHas(tblForm,"phone_verified_at") || ValueHas(tblForm,"phone_verified") || ValueHas(tblForm,"email_verified") || ValueHas(tblForm,"security_questions_configured")) { xsHttpReplyAuto(objResp,400,HTTP_CT_JSON,"{\"result\":false,\"message\":\"联系方式只能通过验证码绑定流程修改\"}",0); xrtValueRelease(tblForm); return; }
 		/* 编辑页不提交头像。省略时由 UPDATE 保留当前值，显式 null 或空串仍可清空。 */
 		xvalue* avatarField = ValueGet(tblForm, "avatar");
 		const char* avatar = avatarField && xrtValueType(avatarField) == XVALUE_NULL ? "" : XA_Text(tblForm, "avatar", 512);
-		/* E1：管理写接口字段长度上限（防异常长载荷膨胀行与缓存内存） */
-		if ( nickname && strlen(nickname) > 64 ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"昵称最多64个字符！\"}", 0); xrtValueRelease(tblForm); return; }
 		if (avatarField && !avatar) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"头像地址无效或超过512字节！\"}", 0); xrtValueRelease(tblForm); return; }
-		int64 status = ValueInt(tblForm, "status");
-		if ( groupId < 1 ) groupId = 1;
-		if ( status != 0 && status != 1 ) status = 1; /* L7：与 POST 同款钳位 */
 		/* 记录权限相关旧值：组/权限级别变更须撤销会话（会话内是登录快照） */
 		int64 oldGroupId = 0, oldAuthLevel = 0;
 		sqlite3_bind_int64(stmt_member_get, 1, id);
@@ -220,7 +217,7 @@ void Request_Member_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		xtime now = XAdmin_UnixNowUs();
 		sqlite3_bind_int64(stmt_member_put, 1, groupId);
 		sqlite3_bind_int64(stmt_member_put, 2, authLevel);
-		sqlite3_bind_text(stmt_member_put, 3, nickname ? nickname : (str)"", -1, NULL);
+		sqlite3_bind_text(stmt_member_put, 3, nickname.Data ? nickname.Data : "", (int)nickname.Size, SQLITE_STATIC);
 		sqlite3_bind_text(stmt_member_put, 4, avatar, -1, SQLITE_STATIC);
 		sqlite3_bind_int(stmt_member_put, 5, status);
 		sqlite3_bind_int64(stmt_member_put, 6, now);

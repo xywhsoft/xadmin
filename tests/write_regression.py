@@ -786,12 +786,18 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
     oversize_rejected('/admin/auth/role', {'name': 'write_e1_role', 'desc': ''}, 'role', {'authList': 'x' * 4097})
     oversize_rejected('/admin/auth/group', {'name': 'write_e1_group', 'desc': ''}, 'authGroup', {'name': 'x' * 65})
     oversize_rejected('/admin/member/user', member_payload('write_e1_member'), 'member', {'nickname': 'x' * 65})
+    oversize_rejected('/admin/member/user', member_payload('write_e1_member'), 'member', {'nickname': 'first\0last'})
     oversize_rejected('/admin/member/group', {'name': 'write_e1_mgroup', 'desc': ''}, 'memberGroup', {'desc': 'x' * 1025})
     _, created = call('POST', '/admin/auth/role', {'name': 'y' * 64, 'desc': 'z' * 1024, 'authList': '[]', 'authLevel': 0})
     call('DELETE', '/admin/auth/role?id=' + str(created['data']['id']))
     _, created = call('POST', '/admin/auth/user', admin_payload('u' * 64))
     call('DELETE', '/admin/auth/user?id=' + str(created['data']['id']))
     _, created = call('POST', '/admin/member/user', member_payload('write_e1_put'))
+    member_edit = dict(id=created['data']['id'], groupId=1, authLevel=0, status=1)
+    boundary = '名' * 21 + 'x'
+    call('PUT', '/admin/member/user', dict(member_edit, nickname=boundary))
+    call('PUT', '/admin/member/user', dict(member_edit, nickname='first\0last'), success=False)
+    assert query('SELECT nickname FROM member WHERE id=?', (member_edit['id'],)) == [(boundary,)]
     before = snapshot('member')
     call('PUT', '/admin/member/user', {'id': created['data']['id'], 'groupId': 1, 'authLevel': 0,
                                        'nickname': 'n', 'email': 'x' * 129, 'phone': '', 'avatar': '', 'status': 1}, success=False)
