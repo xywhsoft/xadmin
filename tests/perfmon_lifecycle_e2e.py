@@ -31,6 +31,16 @@ def make_site(site, executable, port):
     # Run the normal retention pass on sample two in this disposable copy.
     collector = site / 'plugin/perfmon/main.c'
     collector.write_bytes(collector.read_bytes().replace(b'iCleanupCounter >= 600', b'iCleanupCounter >= 2'))
+    if os.name == 'nt':
+        # Check the embedded compiler's declarations against Win64 iphlpapi.h.
+        with collector.open('ab') as source:
+            source.write(b"""
+#include <stddef.h>
+_Static_assert(sizeof(MIB_IFROW) == 860 && offsetof(MIB_IFROW, dwOutOctets) == 576, "MIB_IFROW");
+_Static_assert(sizeof(void*) != 8 || (offsetof(IP_ADAPTER_INFO_, AddressLength) == 404 &&
+               offsetof(IP_ADAPTER_INFO_, Address) == 408 &&
+               offsetof(IP_ADAPTER_INFO_, IpAddressList.IpAddress) == 448), "IP_ADAPTER_INFO");
+""")
     binary = site / executable.name
     shutil.copy2(executable, binary)
     config = {'services': [{'enabled': True, 'class': 'http', 'name': 'perfmon-test',

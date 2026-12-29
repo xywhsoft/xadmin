@@ -175,135 +175,30 @@ bool PM_EnsureSchema()
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
-/* iphlpapi 精确布局声明（TCC winapi VFS 无该头；布局与 Windows SDK 一致，
- * 字段用到 dwOutOctets/dwDescrLen 为止；链接经 build.libraries iphlpapi） */
+/* XS 的 Win64 TCC 不带 iphlpapi.h。行表按完整 MIB_IFROW 步长遍历。
+ * 适配器按 Next 遍历，只声明读到的前缀，缓冲大小由 GetAdaptersInfo 返回。 */
 typedef unsigned long DWORD_; typedef unsigned char BYTE_; typedef unsigned short WCHAR_;
 typedef struct { WCHAR_ wszName[256]; DWORD_ dwIndex, dwType, dwMtu, dwSpeed, dwPhysAddrLen;
 	BYTE_ bPhysAddr[8]; DWORD_ dwAdminStatus, dwOperStatus, dwLastChange, dwInOctets,
 	dwInUcastPkts, dwInNUcastPkts, dwInDiscards, dwInErrors, dwInUnknownProtos,
 	dwOutOctets, dwOutUcastPkts, dwOutNUcastPkts, dwOutDiscards, dwOutErrors,
 	dwOutQLen, dwDescrLen; BYTE_ bDescr[256]; } MIB_IFROW;
-typedef struct { DWORD_ dwNumEntries; MIB_IFROW table[1]; } MIB_IFTABLE_, *PMIB_IFTABLE_;
-typedef struct { char String[16]; } PM_IPADDRSTRING_;
-typedef struct { struct { char String[16]; } IpAddress; struct { char String[16]; } IpMask; DWORD_ Context; struct _PMLS_* Next; } PM_IPADDR_;
-typedef struct _PMLS_ { struct _PMLS_* Next; void* ComboIndex; char AdapterName[260]; char Description[132]; UINT AddressLength; BYTE_ Address[8]; DWORD_ Index; UINT Type; UINT DhcpEnabled; void* CurrentIpAddress; PM_IPADDR_ IpAddressList; DWORD_ HaveWins; PM_IPADDR_ PrimaryWinsServer; PM_IPADDR_ SecondaryWinsServer; char LeaseObtained[8]; char LeaseExpires[8]; } IP_ADAPTER_INFO_;
-typedef IP_ADAPTER_INFO_* PIP_ADAPTER_INFO_;
-/* iphlpapi/ifmib 接口类型常量（官方取值） */
-#define IF_TYPE_OTHER 1
-#define IF_TYPE_REGULAR_1822 2
-#define IF_TYPE_HDH_1822 3
-#define IF_TYPE_DDN_X25 4
-#define IF_TYPE_RFC877_X25 5
+typedef struct { DWORD_ dwNumEntries; MIB_IFROW table[1]; } MIB_IFTABLE_;
+typedef struct PMAdapterInfo {
+	struct PMAdapterInfo* Next;
+	DWORD_ ComboIndex;
+	char AdapterName[260], Description[132];
+	UINT AddressLength;
+	BYTE_ Address[8];
+	DWORD_ Index;
+	UINT Type, DhcpEnabled;
+	void* CurrentIpAddress;
+	struct { void* Next; char IpAddress[16]; } IpAddressList;
+} IP_ADAPTER_INFO_;
 #define IF_TYPE_ETHERNET_CSMACD 6
-#define IF_TYPE_ISO88023_CSMACD 7
-#define IF_TYPE_ISO88024_TOKENBUS 8
-#define IF_TYPE_ISO88025_TOKENRING 9
-#define IF_TYPE_ISO88026_MAN 10
-#define IF_TYPE_STARLAN 11
-#define IF_TYPE_PROTEON_10MBIT 12
-#define IF_TYPE_PROTEON_80MBIT 13
-#define IF_TYPE_HYPERCHANNEL 14
-#define IF_TYPE_FDDI 15
-#define IF_TYPE_LAPB 16
-#define IF_TYPE_SDLC 17
-#define IF_TYPE_DS1 18
-#define IF_TYPE_E1 19
-#define IF_TYPE_BASIC_ISDN 20
-#define IF_TYPE_PRIMARY_ISDN 21
-#define IF_TYPE_PROP_POINT2POINT_SERIAL 22
-#define IF_TYPE_PPP 23
-#define IF_TYPE_SOFTWARE_LOOPBACK 24
-#define IF_TYPE_EON 25
-#define IF_TYPE_ETHERNET_3MBIT 26
-#define IF_TYPE_NSIP 27
-#define IF_TYPE_SLIP 28
-#define IF_TYPE_ULTRA 29
-#define IF_TYPE_DS3 30
-#define IF_TYPE_SIP 31
-#define IF_TYPE_FRAMERELAY 32
-#define IF_TYPE_RS232 33
-#define IF_TYPE_PARA 34
-#define IF_TYPE_ARCNET 35
-#define IF_TYPE_ATM 37
-#define IF_TYPE_MIO_X25 38
-#define IF_TYPE_SONET 39
-#define IF_TYPE_X25_PLE 40
-#define IF_TYPE_ISDN 41
-#define IF_TYPE_V35 42
-#define IF_TYPE_HSSI 43
-#define IF_TYPE_HIPPI 44
-#define IF_TYPE_MODEM 45
-#define IF_TYPE_ADSL 46
-#define IF_TYPE_SDSL 47
-#define IF_TYPE_VDSL 48
-#define IF_TYPE_IPIP 49
-#define IF_TYPE_ISO88025_CRFPRINT 50
-#define IF_TYPE_MYRINET 51
-#define IF_TYPE_VOICE_EM 52
-#define IF_TYPE_VOICE_FXO 53
-#define IF_TYPE_VOICE_FXS 54
-#define IF_TYPE_VOICE_ENCAP 55
-#define IF_TYPE_VOICE_OVERIP 56
-#define IF_TYPE_ATM_DXI 57
-#define IF_TYPE_ATM_FUNI 58
-#define IF_TYPE_ATM_IMA 59
-#define IF_TYPE_PPPMULTILINK 60
-#define IF_TYPE_IPOVER_CDLC 61
-#define IF_TYPE_IPOVER_CLAW 62
-#define IF_TYPE_STACKTOSTACK 63
-#define IF_TYPE_VIRTUALIP 64
-#define IF_TYPE_MPC 65
-#define IF_TYPE_IPOVER_ATM 66
-#define IF_TYPE_ISO88025_FIBER 67
-#define IF_TYPE_TDLC 68
-#define IF_TYPE_GIGABIT_ETHERNET 69
-#define IF_TYPE_HDLC 70
-#define IF_TYPE_LAP_F 71
-#define IF_TYPE_V37 72
-#define IF_TYPE_X25_MLP 73
-#define IF_TYPE_X25_HUNTGROUP 74
-#define IF_TYPE_TRANSPHDLC 75
-#define IF_TYPE_INTERLEAVE 76
-#define IF_TYPE_FAST 77
-#define IF_TYPE_IP 78
-#define IF_TYPE_DOCSCABLE_MACLAYER 79
-#define IF_TYPE_DOCSCABLE_DOWNSTREAM 80
-#define IF_TYPE_DOCSCABLE_UPSTREAM 81
-#define IF_TYPE_A12MPPSWITCH 82
-#define IF_TYPE_TUNNEL 83
-#define IF_TYPE_COFFEE 84
-#define IF_TYPE_CES 85
-#define IF_TYPE_ATM_SUBINTERFACE 86
-#define IF_TYPE_L2_VLAN 87
-#define IF_TYPE_L3_IPVLAN 88
-#define IF_TYPE_L3_IPFORWARD 89
-#define IF_TYPE_L3_X25 90
-#define IF_TYPE_L3_IPX 91
-#define IF_TYPE_L3_CLNP 92
-#define IF_TYPE_L3_APPLETALK 93
-#define IF_TYPE_L3_DECNET 94
-#define IF_TYPE_DNAL 95
-#define IF_TYPE_BRIDGE 96
-#define IF_TYPE_STATION 97
-/* MIB 操作/管理状态常量（官方取值） */
-__declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
-#define MIB_IF_ADMIN_STATUS_UP 1
-#define MIB_IF_ADMIN_STATUS_DOWN 2
-#define MIB_IF_ADMIN_STATUS_TESTING 3
-#define MIB_IF_OPER_STATUS_NON_OPERATIONAL 0
-#define MIB_IF_OPER_STATUS_UNREACHABLE 1
-#define MIB_IF_OPER_STATUS_DISCONNECTED 2
-#define MIB_IF_OPER_STATUS_CONNECTING 3
 #define MIB_IF_OPER_STATUS_CONNECTED 4
 #define MIB_IF_OPER_STATUS_OPERATIONAL 5
-#define IF_TYPE_IEEE 142
-#define MIB_IF_TYPE_LOOPBACK 24
-#define MIB_IF_TYPE_ETHERNET 6
-
-#define MIB_IF_TYPE_ETHERNET 6
-typedef IP_ADAPTER_INFO_ IP_ADAPTER_INFO;
-typedef IP_ADAPTER_INFO_* PIP_ADAPTER_INFO;
-typedef MIB_IFTABLE_* PMIB_IFTABLE;
+__declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
 __declspec(dllimport) DWORD_ __stdcall GetIfTable(MIB_IFTABLE_* pIfTable, DWORD_* pdwSize, int bOrder);
 __declspec(dllimport) DWORD_ __stdcall GetAdaptersInfo(IP_ADAPTER_INFO_* pAdapterInfo, DWORD_* pOutBufLen);
 #pragma comment(lib, "iphlpapi")
@@ -368,32 +263,33 @@ static void PM_GetMemoryInfo(int64* pTotal, int64* pUsed)
 	*pUsed = (int64)(memInfo.ullTotalPhys - memInfo.ullAvailPhys);
 }
 
+static MIB_IFTABLE_* PM_Interfaces(void)
+{
+	DWORD_ bytes = 0;
+	if ( GetIfTable(NULL, &bytes, false) != ERROR_INSUFFICIENT_BUFFER ) return NULL;
+	MIB_IFTABLE_* table = (MIB_IFTABLE_*)xrtMalloc(bytes);
+	if ( table && GetIfTable(table, &bytes, false) == NO_ERROR ) return table;
+	xrtFree(table);
+	return NULL;
+}
+
+static bool PM_Connected(const MIB_IFROW* row)
+{
+	return (row->dwType == IF_TYPE_ETHERNET_CSMACD || row->dwType == IF_TYPE_IEEE80211) &&
+		(row->dwOperStatus == MIB_IF_OPER_STATUS_OPERATIONAL || row->dwOperStatus == MIB_IF_OPER_STATUS_CONNECTED);
+}
+
 static void PM_GetNetworkStats(int64* pTx, int64* pRx)
 {
-	MIB_IFTABLE_* pIfTable = NULL;
-	DWORD dwSize = 0;
-	int64 totalTx = 0, totalRx = 0;
-
-	if ( GetIfTable(NULL, &dwSize, false) == ERROR_INSUFFICIENT_BUFFER ) {
-		pIfTable = (MIB_IFTABLE_*)xrtMalloc(dwSize);
-		if ( pIfTable ) {
-			if ( GetIfTable(pIfTable, &dwSize, false) == NO_ERROR ) {
-				DWORD i;
-				for ( i = 0; i < pIfTable->dwNumEntries; i++ ) {
-					MIB_IFROW* pRow = &pIfTable->table[i];
-					if ( pRow->dwType == MIB_IF_TYPE_LOOPBACK ) continue;
-					if ( pRow->dwType != IF_TYPE_ETHERNET_CSMACD && pRow->dwType != IF_TYPE_IEEE80211 ) continue;
-					if ( pRow->dwOperStatus == MIB_IF_OPER_STATUS_OPERATIONAL || pRow->dwOperStatus == MIB_IF_OPER_STATUS_CONNECTED ) {
-						totalTx += pRow->dwOutOctets;
-						totalRx += pRow->dwInOctets;
-					}
-				}
-			}
-			xrtFree(pIfTable);
-		}
+	MIB_IFTABLE_* table = PM_Interfaces();
+	*pTx = *pRx = 0;
+	for ( DWORD_ i = 0; table && i < table->dwNumEntries; i++ ) {
+		MIB_IFROW* row = &table->table[i];
+		if ( !PM_Connected(row) ) continue;
+		*pTx += row->dwOutOctets;
+		*pRx += row->dwInOctets;
 	}
-	*pTx = totalTx;
-	*pRx = totalRx;
+	xrtFree(table);
 }
 
 static void PM_GetDiskIOStats(int64* pRead, int64* pWrite)
@@ -736,6 +632,28 @@ static void PM_StopCollectThread(void)
 
 #ifdef _WIN32
 
+static void PM_SetAdapterInfo(xvalue* data, const MIB_IFROW* row)
+{
+	if ( row->dwPhysAddrLen != 6 ) return;
+	const BYTE_* mac = row->bPhysAddr;
+	char text[18];
+	snprintf(text, sizeof(text), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	ValueSetText(data, "mac_address", text);
+
+	DWORD_ bytes = 0;
+	if ( GetAdaptersInfo(NULL, &bytes) != ERROR_BUFFER_OVERFLOW ) return;
+	IP_ADAPTER_INFO_* list = (IP_ADAPTER_INFO_*)xrtMalloc(bytes);
+	if ( list && GetAdaptersInfo(list, &bytes) == NO_ERROR ) {
+		for ( IP_ADAPTER_INFO_* a = list; a; a = a->Next ) {
+			if ( a->AddressLength == 6 && !memcmp(a->Address, mac, 6) ) {
+				ValueSetText(data, "ip_address", a->IpAddressList.IpAddress);
+				break;
+			}
+		}
+	}
+	xrtFree(list);
+}
+
 static void PM_GetServerInfo(xvalue* tblData)
 {
 	char computerName[256];
@@ -812,52 +730,14 @@ static void PM_GetServerInfo(xvalue* tblData)
 
 	ValueSetInt(tblData, "uptime", (int64)(GetTickCount64() / 1000));
 
-	{
-		MIB_IFTABLE_* pIfTable = NULL;
-		DWORD dwSize = 0;
-
-		if ( GetIfTable(NULL, &dwSize, false) == ERROR_INSUFFICIENT_BUFFER ) {
-			pIfTable = (MIB_IFTABLE_*)xrtMalloc(dwSize);
-			if ( pIfTable && GetIfTable(pIfTable, &dwSize, false) == NO_ERROR ) {
-				DWORD i;
-				for ( i = 0; i < pIfTable->dwNumEntries; i++ ) {
-					MIB_IFROW* pRow = &pIfTable->table[i];
-					if ( pRow->dwType == MIB_IF_TYPE_LOOPBACK ) continue;
-					if ( pRow->dwType != IF_TYPE_ETHERNET_CSMACD && pRow->dwType != IF_TYPE_IEEE80211 ) continue;
-					if ( pRow->dwOperStatus == MIB_IF_OPER_STATUS_OPERATIONAL || pRow->dwOperStatus == MIB_IF_OPER_STATUS_CONNECTED ) {
-						if ( pRow->dwPhysAddrLen == 6 ) {
-							ValueSetText(tblData, "mac_address", xrtFormat("%02X:%02X:%02X:%02X:%02X:%02X",
-									pRow->bPhysAddr[0], pRow->bPhysAddr[1],
-									pRow->bPhysAddr[2], pRow->bPhysAddr[3],
-									pRow->bPhysAddr[4], pRow->bPhysAddr[5]));
-						}
-						{
-							PIP_ADAPTER_INFO pAdapterInfo = NULL;
-							ULONG ulLen = sizeof(IP_ADAPTER_INFO);
-							pAdapterInfo = (PIP_ADAPTER_INFO)xrtMalloc(ulLen);
-							if ( GetAdaptersInfo(pAdapterInfo, &ulLen) == ERROR_BUFFER_OVERFLOW ) {
-								xrtFree(pAdapterInfo);
-								pAdapterInfo = (PIP_ADAPTER_INFO)xrtMalloc(ulLen);
-							}
-							if ( pAdapterInfo && GetAdaptersInfo(pAdapterInfo, &ulLen) == NO_ERROR ) {
-								PIP_ADAPTER_INFO pAdapter = pAdapterInfo;
-								while ( pAdapter ) {
-									if ( pAdapter->AddressLength == 6 && memcmp(pAdapter->Address, pRow->bPhysAddr, 6) == 0 ) {
-										ValueSetText(tblData, "ip_address", Managed_CopyStrN(pAdapter->IpAddressList.IpAddress.String, strlen(pAdapter->IpAddressList.IpAddress.String)));
-										break;
-									}
-									pAdapter = pAdapter->Next;
-								}
-							}
-							if ( pAdapterInfo ) xrtFree(pAdapterInfo);
-						}
-						break;
-					}
-				}
-			}
-			if ( pIfTable ) xrtFree(pIfTable);
+	MIB_IFTABLE_* table = PM_Interfaces();
+	for ( DWORD_ i = 0; table && i < table->dwNumEntries; i++ ) {
+		if ( PM_Connected(&table->table[i]) ) {
+			PM_SetAdapterInfo(tblData, &table->table[i]);
+			break;
 		}
 	}
+	xrtFree(table);
 }
 
 #else
