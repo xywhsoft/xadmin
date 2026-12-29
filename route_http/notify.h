@@ -49,7 +49,7 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_POST) {
 		xvalue* form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
 		xstrview title = {0}, content = {0};
-		str actionUrl, sendType, memberIds, groupIds, message = NULL;
+		str message = NULL;
 		int64 messageId = 0, recipientCount = 0;
 		bool ok;
 
@@ -60,13 +60,10 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 		}
 		xrtValueGetString(ValueGet(form, "title"), &title);
 		xrtValueGetString(ValueGet(form, "content"), &content);
-		actionUrl = ValueText(form, "actionUrl");
-		sendType = ValueText(form, "sendType");
-		memberIds = ValueText(form, "memberIds");
-		groupIds = ValueText(form, "groupIds");
-
-		ok = Notify_Send(sendType ? sendType : "users", memberIds, groupIds,
-			title, content, actionUrl, ValueInt(objSession, "id"),
+		/* Never interpret a truncated send type or target list as a valid prefix. */
+		const char* sendType = ValueText(form, "sendType") ? XA_Text(form, "sendType", INT_MAX) : "users";
+		ok = Notify_Send(sendType, XA_Text(form, "memberIds", INT_MAX), XA_Text(form, "groupIds", INT_MAX),
+			title, content, XA_Text(form, "actionUrl", INT_MAX), ValueInt(objSession, "id"),
 			&message, &messageId, &recipientCount);
 		xrtValueRelease(form);
 

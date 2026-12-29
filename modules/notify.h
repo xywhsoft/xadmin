@@ -52,7 +52,7 @@ static char* Notify_IDJson(const xvalue* form, const char* text, size_t* size)
 			if (id > 0) ok = xrtJsonWriterInt(writer, id);
 		}
 	} else {
-		const char* p = Notify_StrOrEmpty(form ? ValueTextOf(ids) : text);
+		const char* p = Notify_StrOrEmpty(form ? XA_Text(form, "ids", INT_MAX) : text);
 		while (ok && *p) {
 			if (*p < '0' || *p > '9') { ++p; continue; }
 			const char* begin = p;

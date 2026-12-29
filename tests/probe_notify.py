@@ -393,6 +393,10 @@ def main(tls=False):
         finally:
             sql('ALTER TABLE unavailable RENAME TO notify_message')
         assert json.loads(r(port, 'GET', detail, extra_headers=bearer)[2])['data']['content'] == escaped
+        for op in ('read', 'delete'):
+            s, _, b = r(port, 'POST', '/api/v1/notify/' + op, {'ids': f'{rid}\0,99'}, extra_headers=bearer)
+            assert s == 200 and json.loads(b)['code'] == 400
+            assert sql('SELECT isRead,isDelete FROM notify_recipient WHERE id=?', (rid,)) == [(0, 0)]
         s, _, b = r(port, 'POST', '/api/v1/notify/read', {'id': rid}, extra_headers=bearer)
         assert json.loads(b)['code'] == 0, b
         s, _, b = r(port, 'GET', '/api/v1/notify/unread_count', extra_headers=bearer)
@@ -405,7 +409,7 @@ def main(tls=False):
         assert json.loads(b)['count'] == 0, b
         # 全部已读 + 删除
         s, _, b = r(port, 'POST', '/admin/member/notify', {
-            'sendType': 'users', 'memberIds': str(mid),
+            'sendType': 'users', 'memberIds': str(mid), 'actionUrl': '/inbox\0other',
             'title': '第二条\0&', 'content': '内容2\0<尾>'}, cookie=ck)
         assert json.loads(b)['result'], b
         assert sql('SELECT title,content FROM notify_message WHERE id=?', (json.loads(b)['data']['id'],)) == [
@@ -413,6 +417,7 @@ def main(tls=False):
         second = json.loads(r(port, 'GET', '/api/v1/notify/list?limit=1', extra_headers=bearer)[2])['data'][0]
         assert second['content'] == '内容2\0&lt;尾&gt;'
         assert json.loads(r(port, 'GET', f"/api/v1/notify/detail?id={second['id']}", extra_headers=bearer)[2])['data'] == second
+        assert second['actionUrl'] == ''
         # Mixed read/unread rows page by receipt id, regardless of read state.
         def page(url, args):
             auth = {'cookie': ck} if url.startswith('/admin/') else {'extra_headers': bearer}
@@ -473,6 +478,16 @@ def main(tls=False):
         sql('UPDATE member SET email=? WHERE id=9104', ('bad@example.invalid\0suffix',))
         send('users', '9104', mail=True, ok=False)
         assert not sql('SELECT 1 FROM mail_task')
+
+        def counts():
+            return sql('SELECT (SELECT count(*) FROM notify_message), (SELECT count(*) FROM notify_recipient), '
+                       '(SELECT count(*) FROM mail_task)')
+
+        before = counts()
+        send('all\0invalid', ok=False)
+        send('groups', '2\0,1', ok=False)
+        send('users', f'{mid}\0,9101', ok=False)
+        assert counts() == before
         assert send('single', str(mid))['recipientCount'] == 1
         send('users', '9102 9103 9223372036854775808', ok=False)
         for kind, ids, expected in [('all', '', sorted([mid, 9101, 9104])),
@@ -625,10 +640,6 @@ def main(tls=False):
         assert all(row[1:3] == (1, 1) if row[0] in chosen else row == old for row, old in zip(after, before))
         update('delete', {'ids': ids})
         assert receipts() == after
-
-        def counts():
-            return sql('SELECT (SELECT count(*) FROM notify_message), (SELECT count(*) FROM notify_recipient), '
-                       '(SELECT count(*) FROM mail_task)')
 
         for table in ('notify_message', 'notify_recipient', 'mail_task'):
             condition = '' if table == 'notify_message' else 'WHEN NEW.memberId=9101'
