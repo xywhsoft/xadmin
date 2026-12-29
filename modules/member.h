@@ -7,6 +7,8 @@ void Member_Init()
 	sqlite3* db = G_DB;
 	if (sqlite3_exec(db,
 		"CREATE INDEX IF NOT EXISTS idx_member_group ON member(groupId,isDelete);"
+		"CREATE INDEX IF NOT EXISTS idx_member_auth_group ON memberAuth(groupID,isDelete);"
+		"CREATE INDEX IF NOT EXISTS idx_member_auth_sort ON memberAuth(sort);"
 		"CREATE INDEX IF NOT EXISTS idx_member_balance_owner ON memberBalanceLog(memberId);"
 		"CREATE INDEX IF NOT EXISTS idx_member_removed ON member(isDelete) WHERE isDelete IS NOT 0;"
 		"CREATE INDEX IF NOT EXISTS idx_member_visible ON member(id) WHERE isDelete IS 0;",

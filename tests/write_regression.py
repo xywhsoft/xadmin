@@ -434,6 +434,11 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             assert ('write_parent_' + parent).encode() not in body
     print('PASS permission reassignment/deletion rollback and retry')
 
+    plan = query('EXPLAIN QUERY PLAN SELECT count(*) FROM memberAuth WHERE groupID=? AND isDelete=0', (1,))
+    assert any('SEARCH' in row[3] and 'idx_member_auth_group' in row[3] for row in plan), plan
+    plan = query('EXPLAIN QUERY PLAN SELECT id,name FROM memberAuth WHERE isDelete=0 ORDER BY sort,id LIMIT 20')
+    assert 'idx_member_auth_sort' in str(plan) and 'TEMP B-TREE' not in str(plan), plan
+
     # The count must include the same join and plugin filter as the page.
     orphan = execute("INSERT INTO auth(groupID,name,isDelete) VALUES(-1,'write_orphan',0)")
     _, listing = call('GET', '/admin/auth/auth?search=write_orphan')
