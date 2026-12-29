@@ -406,6 +406,16 @@ def main():
         assert admin('GET', logs)['count'] == 3
         admin('POST', logs + '/clear', {})
         assert admin('GET', logs)['count'] == 0
+        code, headers, raw = request(port, 'GET', logs + '/export', cookie=cookie)
+        assert code == 200 and raw == b'[]' and 'sched_logs.json' in headers['Content-Disposition']
+        out, err = '中文\x00line\n"ok"', 'first\x00' + 'z' * 65536
+        sql("INSERT INTO sched_run_log(taskId,taskName,status,exitCode,stdoutText,stderrText,message) "
+            "VALUES(?,NULL,'failed',-1,?,?,NULL)", (once, out, err))
+        code, _, raw = request(port, 'GET', logs + '/export', cookie=cookie)
+        entry, = json.loads(raw)
+        assert code == 200 and entry['stdout'] == out and entry['stderr'] == err
+        assert entry['exitCode'] == -1 and entry['taskName'] == entry['message'] == ''
+        admin('POST', logs + '/clear', {})
 
         now = int(time.time())
         earlier = now - 23 * 3600
