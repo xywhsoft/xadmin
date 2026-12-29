@@ -31,6 +31,15 @@ const url = 'http://127.0.0.1:' + port;
         await post(admin + '/save', {data:{title:'Visible & <plain>'}});
         const paidId = (await post(admin + '/save', {data:{title:'Paid article'}})).id;
         await post(admin + '/access/rule/save', {contentId:paidId, accessMode:'paid', status:1, price:75});
+        await page.goto(url + '/admin');
+        const models = page.getByText('模型管理', {exact:true}).first();
+        await models.waitFor({state:'attached'});
+        if (!await models.isVisible()) await page.getByText('内容管理', {exact:true}).first().click();
+        await models.click();
+        const modified = page.locator('.layui-table-main tr').filter({hasText:xid}).locator('[data-field="updateTime"]');
+        const info = await (await ctx.request.get(url + '/admin/content/type?xid=' + xid)).json();
+        assert.ok(info.data.updateTime);
+        assert.equal((await modified.innerText()).trim(), info.data.updateTime);
         await page.goto(url + '/admin/view/content/editor');
         for (const [preset, xid] of [['downloads-v1','site.downloads'], ['blog-v1','site.blog']]) {
             await page.selectOption('#content_preset', preset);
