@@ -71,6 +71,20 @@ def check_recovery(site, port):
                 code, _, body = smoke.request(port, 'GET', detail, cookie=cookie)
                 config = json.loads(body)['data']
                 assert code == 200 and config['customText'] == 'a\0b' and config['onceAt'] == 2**54 + 7
+                tasks = '/admin/sched/tasks?search=restart'
+                for message in ('x' * 2048, '\t' * 900, '完成\0tail'):
+                    with db:
+                        db.execute('UPDATE sched_task SET lastMessage=?,lastRunAt=onceAt,lastFinishAt=-1 WHERE id=?',
+                                   (message, task))
+                    code, _, raw = smoke.request(port, 'GET', tasks, cookie=cookie)
+                    if len(message) > 100:
+                        assert code == 500 and 'data' not in json.loads(raw)
+                    else:
+                        row, = json.loads(raw)['data']
+                        assert code == 200 and row['lastMessage'] == message and row['lastRunAt'] == config['onceAt']
+                        assert row['lastRunText'] == row['onceAtText'] == config['onceAtText']
+                        assert row['lastFinishText'] == '' and 'startAtText' not in row
+                        assert row['managed'] is False and row['isRunning'] is False
                 selected = '/admin/sched/export_selected'
                 code, headers, body = smoke.request(port, 'POST', selected, {'ids': [task, task]}, cookie)
                 assert code == 200 and 'sched_tasks.json' in headers['Content-Disposition']
@@ -148,6 +162,10 @@ def check_recovery(site, port):
                 code, _, body = smoke.request(port, 'GET', export + '?status=success', cookie=cookie)
                 binary, = json.loads(body)
                 assert code == 200 and binary['messageEncoding'] == 'base64' and len(binary['message']) == 1068
+                code, _, raw = smoke.request(port, 'GET', '/admin/sched/logs?status=success', cookie=cookie)
+                run, = json.loads(raw)['data']
+                assert code == 200 and run['message'] == binary['message'] and run['messageEncoding'] == 'base64'
+                assert run['startTimeText'] == run['finishTimeText'] == ''
                 with db:
                     db.execute('UPDATE sched_run_log SET stdoutText=?,stderrText=?,message=? WHERE taskId=0',
                                (b'\xff', b'\x80\x81', '中\0文'))

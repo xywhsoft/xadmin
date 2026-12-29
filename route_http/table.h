@@ -1,6 +1,7 @@
 typedef struct {
 	const char* key;
-	enum { TABLE_TEXT, TABLE_INT, TABLE_INT32, TABLE_LOG, TABLE_TIME, TABLE_BOOL } type;
+	enum { TABLE_TEXT, TABLE_INT, TABLE_INT32, TABLE_LOG, TABLE_BOOL,
+		TABLE_TIME, TABLE_TIME_OR_EMPTY, TABLE_TIME_IF_SET } type;
 } TableColumn;
 
 #define TABLE_COLUMN_COUNT(columns) ((int)(sizeof(columns) / sizeof((columns)[0])))
@@ -19,7 +20,6 @@ typedef struct TableQuery {
 	const char* columns;
 	const char* source;
 	const char* order;
-	void (*fill)(xvalue*, sqlite3_stmt*);
 	int64 id;
 	const char* filters[5];
 	int defaultLimit;
@@ -69,18 +69,27 @@ static int64 Table_Number(sqlite3_stmt* stmt, int i, const TableColumn* col)
 	return (col->type == TABLE_INT32 || col->type == TABLE_BOOL) ? sqlite3_column_int(stmt, i) : sqlite3_column_int64(stmt, i);
 }
 
-static xvalue* Table_ReadObject(sqlite3_stmt* stmt, const TableColumn* columns, int count, size_t remaining)
+static bool Table_IsTime(const TableColumn* col)
 {
+	return col->type == TABLE_TIME || col->type == TABLE_TIME_OR_EMPTY || col->type == TABLE_TIME_IF_SET;
+}
+
+static xvalue* Table_ReadColumns(sqlite3_stmt* stmt, const TableColumn* columns, int count, size_t* remaining)
+{
+	if (sqlite3_column_count(stmt) < count) return NULL;
 	xvalue* row = ValueObject();
 	for (int i = 0; row && i < count; ++i) {
 		const TableColumn* col = columns + i;
 		xstrview value;
 		bool ok;
-		if (col->type == TABLE_LOG) ok = Table_LogText(row, col->key, stmt, i, &remaining);
-		else if (col->type == TABLE_TEXT) ok = Table_ReadText(stmt, i, &remaining, &value, NULL) &&
+		if (col->type == TABLE_LOG) ok = Table_LogText(row, col->key, stmt, i, remaining);
+		else if (col->type == TABLE_TEXT) ok = Table_ReadText(stmt, i, remaining, &value, NULL) &&
 			ValueSetOwn(row, col->key, xrtValueString(value));
-		else if (col->type == TABLE_TIME) ok = DB_SetTimeText(row, col->key, sqlite3_column_int64(stmt, i));
-		else if (col->type == TABLE_BOOL) ok = ValueSetBool(row, col->key, sqlite3_column_int(stmt, i) != 0);
+		else if (Table_IsTime(col)) {
+			int64 us = sqlite3_column_int64(stmt, i);
+			if (col->type == TABLE_TIME_IF_SET && us <= 0) continue;
+			ok = col->type == TABLE_TIME_OR_EMPTY && us <= 0 ? ValueSetText(row, col->key, "") : DB_SetTimeText(row, col->key, us);
+		} else if (col->type == TABLE_BOOL) ok = ValueSetBool(row, col->key, sqlite3_column_int(stmt, i) != 0);
 		else ok = ValueSetInt(row, col->key, Table_Number(stmt, i, col));
 		if (ok) continue;
 		xrtValueRelease(row);
@@ -89,8 +98,13 @@ static xvalue* Table_ReadObject(sqlite3_stmt* stmt, const TableColumn* columns, 
 	return row;
 }
 
-/* 先验证列数，再使用栈上临时空间。 */
-enum { TABLE_SNAPSHOT_COLUMNS = 18 };
+static xvalue* Table_ReadObject(sqlite3_stmt* stmt, const TableColumn* columns, int count, size_t remaining)
+{
+	return Table_ReadColumns(stmt, columns, count, &remaining);
+}
+
+/* 调度任务列表列数最多。先验证列数，再使用栈上临时空间。 */
+enum { TABLE_SNAPSHOT_COLUMNS = 31 };
 typedef union {
 	int64 number;
 	struct { uint32 size; bool base64; } text;
@@ -139,6 +153,7 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 	const char* data = (const char*)(row + count);
 	for (int i = 0; i < count; ++i) {
 		const char* key = columns[i].key;
+		if (columns[i].type == TABLE_TIME_IF_SET && row[i].number <= 0) continue;
 		if (columns[i].type == TABLE_LOG && row[i].text.base64) {
 			char* field = xrtFormat("%sEncoding", key);
 			bool ok = field && xrtJsonWriterName(writer, xrtStrView(field)) && xrtJsonWriterString(writer, xrtStrView("base64"));
@@ -149,9 +164,10 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 		if (columns[i].type == TABLE_TEXT || columns[i].type == TABLE_LOG) {
 			if (!xrtJsonWriterString(writer, xrtStrViewN(data, row[i].text.size))) return false;
 			data += row[i].text.size;
-		} else if (columns[i].type == TABLE_TIME) {
+		} else if (Table_IsTime(&columns[i])) {
 			char text[40];
-			size_t n = DB_FormatTime(text, sizeof(text), row[i].number);
+			size_t n = columns[i].type == TABLE_TIME_OR_EMPTY && row[i].number <= 0 ?
+				0 : DB_FormatTime(text, sizeof(text), row[i].number);
 			if (n >= sizeof(text) || !xrtJsonWriterString(writer, xrtStrViewN(text, n))) return false;
 		} else if (columns[i].type == TABLE_BOOL) {
 			if (!xrtJsonWriterBool(writer, row[i].number != 0)) return false;
@@ -167,8 +183,10 @@ static bool Table_Snapshot(sqlite3_stmt* stmt, const TableFormat* format, size_t
 	int count = format->count;
 	if (!stmt || count > TABLE_SNAPSHOT_COLUMNS || sqlite3_column_count(stmt) != count || !xrtPtrArrayInit(rows)) return false;
 	size_t rowMin = 1;
-	for (int i = 0; i < count; ++i)
+	for (int i = 0; i < count; ++i) {
+		if (columns[i].type == TABLE_TIME_IF_SET) continue;
 		rowMin += strlen(columns[i].key) + (columns[i].type == TABLE_TEXT || columns[i].type == TABLE_LOG ? 6 : 5);
+	}
 	int rc;
 	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		if (remaining < rowMin) return false;
@@ -312,17 +330,19 @@ static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 l
 	xvalue* data = xrtValueArray();
 	sqlite3_stmt* stmt = Table_Prepare(query, limit, offset);
 	int rc = SQLITE_ERROR;
-	size_t remaining = query->readLargeRow ? Http_JsonConfig(req).MaxOutputBytes : 0;
+	size_t remaining = Http_JsonConfig(req).MaxOutputBytes;
 	while (stmt && data && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		xvalue* row = xrtValueObject();
-		if (!row) break;
-		if (query->readLargeRow) {
-			if (!query->readLargeRow(row, stmt, &remaining)) {
+		xvalue* row;
+		if (query->format.fields) {
+			row = Table_ReadColumns(stmt, query->format.fields, query->format.count, &remaining);
+		} else {
+			row = xrtValueObject();
+			if (!row || !query->readLargeRow || !query->readLargeRow(row, stmt, &remaining)) {
 				xrtValueRelease(row);
 				break;
 			}
-		} else query->fill(row, stmt);
-		if (!ValueArrayOwn(data, row)) break;
+		}
+		if (!row || !ValueArrayOwn(data, row)) break;
 	}
 	Table_Close(query, stmt);
 	if (rc == SQLITE_DONE) return data;

@@ -75,46 +75,18 @@ static void Sched_ExportCommon(XS_RequestObject req, XS_ResponseObject resp, boo
 		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", Sched_ConfigColumns, SCHED_CONFIG_COUNT);
 }
 
-static bool Sched_SetTimeText(xvalue* row, const char* key, int64 us)
-{
-	return us > 0 ? DB_SetTimeText(row, key, us) : ValueSetText(row, key, "");
-}
-
-static void Sched_FillTaskRow(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "name", Sched_SQLiteTextOrEmpty(stmt, 1));
-	ValueSetBool(row, "enabled", sqlite3_column_int(stmt, 2) != 0);
-	ValueSetText(row, "scheduleType", Sched_SQLiteTextOrEmpty(stmt, 3));
-	ValueSetText(row, "execType", Sched_SQLiteTextOrEmpty(stmt, 4));
-	ValueSetBool(row, "managed", sqlite3_column_type(stmt, 24) != SQLITE_NULL);
-	ValueSetText(row, "shellType", Sched_SQLiteTextOrEmpty(stmt, 5));
-	ValueSetText(row, "overlapPolicy", Sched_SQLiteTextOrEmpty(stmt, 6));
-	ValueSetText(row, "misfirePolicy", Sched_SQLiteTextOrEmpty(stmt, 7));
-	ValueSetInt(row, "timeoutSec", sqlite3_column_int(stmt, 8));
-	ValueSetInt(row, "nextRunAt", sqlite3_column_int64(stmt, 9));
-	ValueSetInt(row, "lastRunAt", sqlite3_column_int64(stmt, 10));
-	ValueSetInt(row, "lastFinishAt", sqlite3_column_int64(stmt, 11));
-	ValueSetInt(row, "runningCount", sqlite3_column_int(stmt, 12));
-	ValueSetBool(row, "pendingRun", sqlite3_column_int(stmt, 13) != 0);
-	ValueSetInt(row, "retryCount", sqlite3_column_int(stmt, 14));
-	ValueSetInt(row, "retryState", sqlite3_column_int(stmt, 15));
-	ValueSetText(row, "lastStatus", Sched_SQLiteTextOrEmpty(stmt, 16));
-	ValueSetText(row, "lastMessage", Sched_SQLiteTextOrEmpty(stmt, 17));
-	ValueSetInt(row, "lastExitCode", sqlite3_column_int(stmt, 18));
-	Sched_SetTimeText(row, "nextRunText", sqlite3_column_int64(stmt, 9));
-	Sched_SetTimeText(row, "lastRunText", sqlite3_column_int64(stmt, 10));
-	Sched_SetTimeText(row, "lastFinishText", sqlite3_column_int64(stmt, 11));
-	int64 onceAt = sqlite3_column_int64(stmt, 19), startAt = sqlite3_column_int64(stmt, 20);
-	if (onceAt > 0) DB_SetTimeText(row, "onceAtText", onceAt);
-	if (startAt > 0) DB_SetTimeText(row, "startAtText", startAt);
-	ValueSetInt(row, "intervalValue", sqlite3_column_int64(stmt, 21));
-	ValueSetText(row, "intervalUnit", Sched_SQLiteTextOrEmpty(stmt, 22));
-	ValueSetText(row, "cronExpr", Sched_SQLiteTextOrEmpty(stmt, 23));
-	ValueSetBool(row, "isRunning", sqlite3_column_int(stmt, 25) != 0);
-	ValueSetInt(row, "parallelLimit", sqlite3_column_int(stmt, 26));
-	ValueSetText(row, "workDir", Sched_SQLiteTextOrEmpty(stmt, 27));
-}
+/* 未执行的时间保留空串，未配置的单次或起始时间省略字段。 */
+static const TableColumn Sched_TaskColumns[] = {
+	{"id", TABLE_INT}, {"name"}, {"enabled", TABLE_BOOL}, {"scheduleType"}, {"execType"}, {"managed", TABLE_BOOL},
+	{"shellType"}, {"overlapPolicy"}, {"misfirePolicy"}, {"timeoutSec", TABLE_INT32},
+	{"nextRunAt", TABLE_INT}, {"lastRunAt", TABLE_INT}, {"lastFinishAt", TABLE_INT},
+	{"runningCount", TABLE_INT32}, {"pendingRun", TABLE_BOOL}, {"retryCount", TABLE_INT32}, {"retryState", TABLE_INT32},
+	{"lastStatus"}, {"lastMessage"}, {"lastExitCode", TABLE_INT32},
+	{"nextRunText", TABLE_TIME_OR_EMPTY}, {"lastRunText", TABLE_TIME_OR_EMPTY}, {"lastFinishText", TABLE_TIME_OR_EMPTY},
+	{"onceAtText", TABLE_TIME_IF_SET}, {"startAtText", TABLE_TIME_IF_SET},
+	{"intervalValue", TABLE_INT}, {"intervalUnit"}, {"cronExpr"}, {"isRunning", TABLE_BOOL},
+	{"parallelLimit", TABLE_INT32}, {"workDir"}
+};
 
 // 任务列表
 void Request_Sched_Tasks(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -130,12 +102,12 @@ void Request_Sched_Tasks(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		return;
 	}
 	TableQuery query = {
-		"id, name, enabled, scheduleType, execType, shellType, overlapPolicy, misfirePolicy, timeoutSec, "
+		"id, name, enabled, scheduleType, execType, systemKey IS NOT NULL, shellType, overlapPolicy, misfirePolicy, timeoutSec, "
 		"nextRunAt, lastRunAt, lastFinishAt, runningCount, pendingRun, retryCount, retryState, lastStatus, "
-		"lastMessage, lastExitCode, onceAt, startAt, intervalValue, intervalUnit, cronExpr, systemKey, "
+		"lastMessage, lastExitCode, nextRunAt, lastRunAt, lastFinishAt, onceAt, startAt, intervalValue, intervalUnit, cronExpr, "
 		"isRunning OR runningCount>0, parallelLimit, workDir",
 		*search ? "sched_task WHERE isDelete = 0" SCHED_NAME_FILTER : "sched_task WHERE isDelete = 0",
-		"id DESC", Sched_FillTaskRow, 0, {search}};
+		"id DESC", .filters={search}, .format={TABLE_FIELDS(Sched_TaskColumns)}};
 	Table_Page(objReq, objResp, &query);
 }
 
@@ -357,30 +329,16 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 #define SCHED_LOG_COLUMNS "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode"
 
-static bool Sched_FillLogRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
-{
-	int64 start = sqlite3_column_int64(stmt, 4), finish = sqlite3_column_int64(stmt, 5);
-	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1)) &&
-		Table_LogText(row, "taskName", stmt, 2, remaining) &&
-		Table_LogText(row, "triggerSource", stmt, 3, remaining) &&
-		Sched_SetTimeText(row, "startTimeText", start) && Sched_SetTimeText(row, "finishTimeText", finish) &&
-		ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6)) &&
-		Table_LogText(row, "status", stmt, 7, remaining) &&
-		ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8)) &&
-		Table_LogText(row, "message", stmt, 9, remaining);
-}
+static const TableColumn Sched_RunColumns[] = {
+	{"id", TABLE_INT}, {"taskId", TABLE_INT}, {"taskName", TABLE_LOG}, {"triggerSource", TABLE_LOG},
+	{"startTimeText", TABLE_TIME_OR_EMPTY}, {"finishTimeText", TABLE_TIME_OR_EMPTY}, {"durationMs", TABLE_INT},
+	{"status", TABLE_LOG}, {"exitCode", TABLE_INT32}, {"message", TABLE_LOG}
+};
 
-static void Sched_FillUpcoming(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "name", Sched_SQLiteTextOrEmpty(stmt, 1));
-	ValueSetText(row, "scheduleType", Sched_SQLiteTextOrEmpty(stmt, 2));
-	ValueSetText(row, "execType", Sched_SQLiteTextOrEmpty(stmt, 3));
-	ValueSetInt(row, "runningCount", sqlite3_column_int(stmt, 4));
-	DB_SetTimeText(row, "nextRunText", sqlite3_column_int64(stmt, 5));
-	ValueSetBool(row, "enabled", true);
-}
+static const TableColumn Sched_UpcomingColumns[] = {
+	{"id", TABLE_INT}, {"name"}, {"scheduleType"}, {"execType"}, {"runningCount", TABLE_INT32},
+	{"nextRunText", TABLE_TIME}, {"enabled", TABLE_BOOL}
+};
 
 /* 沿时间索引扫描一次，每种状态只保留两个计数，避免为全部运行记录排序。
  * 夏令时结束时本地当天可能超过 24 小时，取两个窗口中较早的起点。 */
@@ -443,9 +401,10 @@ void Request_Sched_Dashboard(XS_ServerObject objServer, XS_HostObject objHost, X
 {
 	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
 	static const char* const flat[] = {"total", "enabled", "disabled", "running", "pending"};
-	TableQuery upcoming = {"id,name,scheduleType,execType,runningCount,nextRunAt",
-		"sched_task WHERE enabled=1 AND isDelete=0 AND nextRunAt>0", "nextRunAt,id", Sched_FillUpcoming};
-	TableQuery logs = {SCHED_LOG_COLUMNS ",message", "sched_run_log", "id DESC", .readLargeRow=Sched_FillLogRow};
+	TableQuery upcoming = {"id,name,scheduleType,execType,runningCount,nextRunAt,enabled",
+		"sched_task WHERE enabled=1 AND isDelete=0 AND nextRunAt>0", "nextRunAt,id",
+		.format={TABLE_FIELDS(Sched_UpcomingColumns)}};
+	TableQuery logs = {SCHED_LOG_COLUMNS ",message", "sched_run_log", "id DESC", .format={TABLE_FIELDS(Sched_RunColumns)}};
 	xvalue* data = ValueObject(), *stats = ValueObject();
 	sqlite3_stmt* stmt = NULL;
 	/* Keep the task cursor open so both lists and the counts share its snapshot. */
@@ -552,7 +511,7 @@ void Request_Sched_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		return;
 	}
 	f.query.columns = SCHED_LOG_COLUMNS ",message";
-	f.query.readLargeRow = Sched_FillLogRow;
+	f.query.format = (TableFormat){TABLE_FIELDS(Sched_RunColumns)};
 	Table_Page(objReq, objResp, &f.query);
 }
 
