@@ -106,9 +106,13 @@ def main():
         finally:
             sql(path, 'DROP TRIGGER payment_failure')
 
+    # Pre-index installations can already have duplicate order history.
+    sql(main_db, "INSERT INTO attachmentOrder(attachmentXid,memberId) VALUES('old',98),('old',98)")
     process = launch()
     try:
         ready()
+        assert sql(main_db, "SELECT COUNT(*) FROM attachmentOrder WHERE attachmentXid='old' AND memberId=98") == [(2,)]
+        assert [r[2] for r in sql(main_db, 'PRAGMA index_info(idx_attachment_order_item)')] == ['attachmentXid', 'memberId']
         admin = login()
         stats = '/admin/attachment/stats'
         assert call('GET', stats, cookie=admin)[0]['data'] == {

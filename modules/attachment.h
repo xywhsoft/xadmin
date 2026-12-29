@@ -309,7 +309,9 @@ void Attachment_Init(void)
 	if (sqlite3_exec(G_DB,
 		"CREATE INDEX IF NOT EXISTS idx_attachment_recent ON attachment(createTime DESC, accessType) WHERE isDelete=0;"
 		"CREATE INDEX IF NOT EXISTS idx_attachment_uploader ON attachment(uploaderId, uploaderType, isDelete, createTime DESC);"
-		"CREATE INDEX IF NOT EXISTS idx_attachment_order_member ON attachmentOrder(memberId);",
+		/* 已购列表依赖同一会员下的 rowid 顺序。单件查询单独按两列定位，兼容历史重复订单。 */
+		"CREATE INDEX IF NOT EXISTS idx_attachment_order_member ON attachmentOrder(memberId);"
+		"CREATE INDEX IF NOT EXISTS idx_attachment_order_item ON attachmentOrder(attachmentXid,memberId);",
 		NULL, NULL, NULL) != SQLITE_OK) printf("[attachment] could not prepare list indexes\n");
 
 	sqlite3_prepare_v3(G_DB,
