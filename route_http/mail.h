@@ -39,7 +39,8 @@ void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_POST) {
 		xvalue* form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-		str subject, content, sendType, memberIds, groupIds, message = NULL;
+		xstrview subject = {0}, content = {0};
+		str message = NULL;
 		int64 created = 0, skipped = 0;
 		bool ok;
 
@@ -48,13 +49,10 @@ void Request_Member_Mail(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据\"}", 0);
 			return;
 		}
-		subject = ValueText(form, "subject");
-		content = ValueText(form, "content");
-		sendType = ValueText(form, "sendType");
-		memberIds = ValueText(form, "memberIds");
-		groupIds = ValueText(form, "groupIds");
-
-		ok = Mail_CreateTasks(sendType ? sendType : "users", memberIds, groupIds,
+		xrtValueGetString(ValueGet(form, "subject"), &subject);
+		xrtValueGetString(ValueGet(form, "content"), &content);
+		const char* sendType = ValueText(form, "sendType") ? XA_Text(form, "sendType", INT_MAX) : "users";
+		ok = Mail_CreateTasks(sendType, XA_Text(form, "memberIds", INT_MAX), XA_Text(form, "groupIds", INT_MAX),
 			subject, content, &message, &created, &skipped);
 		xrtValueRelease(form);
 
@@ -150,7 +148,7 @@ static void Mail_TestSmtpWork(XS_ServerObject objServer, XS_HostObject objHost, 
 	if (!query) { Form_ReplyError(objResp, "读取收件邮箱失败"); return; }
 	if (!*query) {
 		form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-		toEmail = form && xrtValueType(form) == XVALUE_OBJECT ? ValueText(form, "to") : NULL;
+		toEmail = XA_Text(form, "to", INT_MAX);
 	}
 	/* 保留收件地址和配置快照直到投递结束，慢速 SMTP 不占用请求锁。 */
 	xvalue* cfg = Mail_GlobalOption();

@@ -187,6 +187,9 @@ def check_worker():
         # Retrying a single task must not bypass backoff for earlier queue entries.
         db.execute("UPDATE mail_task SET subject='manual' WHERE id IN(2,6)")
         db.execute("INSERT INTO mail_task(id,subject,status) VALUES(7,'manual','fail')")
+        # The simulated transport would accept the prefix of this legacy subject.
+        db.execute("INSERT INTO mail_task(id,subject,nextRetryAt,maxRetryCount) VALUES(18,?,9223372036854775000,1)",
+                   ('manual\0suffix',))
         db.commit()
         delayed = 'SELECT id,status,retryCount,nextRetryAt FROM mail_task WHERE id IN(2,6) ORDER BY id'
         before = db.execute(delayed).fetchall()
@@ -197,6 +200,8 @@ def check_worker():
         _, _, data = smoke.request(port, 'POST', '/admin/member/mail/run_pending', {}, cookie)
         assert json.loads(data)['result']
         wait_for("SELECT 1 FROM mail_task WHERE id=6 AND status='success'")
+        wait_for("SELECT 1 FROM mail_log WHERE taskId=18")
+        assert db.execute("SELECT status,retryCount FROM mail_task WHERE id=18").fetchone() == ('fail', 1)
         assert db.execute("SELECT taskId FROM mail_log WHERE status='success' ORDER BY id").fetchall() == [
             (1,), (5,), (7,), (2,), (6,)]
         # A zero setting disables retries, and changing it cannot alter earlier tasks.
@@ -248,6 +253,10 @@ def check_worker():
         db.execute('DELETE FROM mail_task WHERE id=103')
         db.commit()
         print('PASS bounded concurrent delivery, ordered claims, configuration snapshot and one result per mail')
+        probe.touch()
+        _, _, raw = smoke.request(port, 'POST', '/admin/option/tool/test-smtp',
+                                  {'to': 'probe@example.invalid\0suffix'}, cookie)
+        assert not json.loads(raw)['result'] and probe.exists()
         # A slow test send must let the same admin keep using the site.
         hold.touch()
         probe.touch()
@@ -455,6 +464,15 @@ def main(tls=False):
             assert status == 200 and reply['result'] is ok, reply
             return reply.get('data')
 
+        # No SMTP field or recipient list may be shortened to a valid prefix.
+        draft = dict(sendType='users', memberIds=str(mid), subject='queue', content='body')
+        for field in draft:
+            bad = dict(draft, **{field: draft[field] + '\0suffix'})
+            status, _, raw = r(port, 'POST', '/admin/member/mail', bad, cookie=ck)
+            assert status == 200 and not json.loads(raw)['result']
+        sql('UPDATE member SET email=? WHERE id=9104', ('bad@example.invalid\0suffix',))
+        send('users', '9104', mail=True, ok=False)
+        assert not sql('SELECT 1 FROM mail_task')
         assert send('single', str(mid))['recipientCount'] == 1
         send('users', '9102 9103 9223372036854775808', ok=False)
         for kind, ids, expected in [('all', '', sorted([mid, 9101, 9104])),

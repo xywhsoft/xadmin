@@ -411,11 +411,14 @@ static int32 Mail_Deliver(ptr arg)
 		}
 		/* 仅保留当前邮件。网络等待期间不能持有 SQLite 读游标，否则阻塞其他连接提交。 */
 		char* fields[4] = {0};
+		bool invalid = false;
 		int n = 0;
 		for (; n < 4; ++n) {
 			const char* text = (const char*)sqlite3_column_text(stmt, n);
 			if (!text && sqlite3_column_type(stmt, n) != SQLITE_NULL) break;
-			fields[n] = xrtStrDupN(text ? text : "", sqlite3_column_bytes(stmt, n));
+			int size = sqlite3_column_bytes(stmt, n);
+			if (text && memchr(text, 0, size)) invalid = true;
+			fields[n] = xrtStrDupN(text ? text : "", size);
 			if (!fields[n]) break;
 		}
 		int64 retryCount = sqlite3_column_int64(stmt, 4);
@@ -428,7 +431,9 @@ static int32 Mail_Deliver(ptr arg)
 		sqlite3_reset(claim);
 		char sendError[192] = {0};
 		bool sent = false;
-		if (claimed) {
+		/* Never pass a truncated address or message from an existing queue to SMTP. */
+		if (claimed && invalid) snprintf(sendError, sizeof(sendError), "邮件地址或内容含空字符");
+		else if (claimed) {
 			if (++batch->active > batch->peak) batch->peak = batch->active;
 			sqlite3_mutex_leave(lock);
 			sent = Mail_SendOne(batch->cfg, batch->client, fields[0], fields[1], fields[2], fields[3], sendError, sizeof(sendError));
@@ -623,7 +628,7 @@ static xvalue* Mail_QueueStatus(void)
 static sqlite3_stmt* G_MailInsert;
 
 static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const char* groupIds,
-	const char* subject, const char* content, str* outMessage, int64* created, int64* skipped)
+	xstrview subject, xstrview content, str* outMessage, int64* created, int64* skipped)
 {
 	const xvalue* cfg = Mail_GlobalOption();
 	sqlite3_stmt* recipients = NULL;
@@ -642,8 +647,13 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 		if (outMessage) *outMessage = xrtStrDup("邮件功能未启用，请先在全局配置中开启");
 		return false;
 	}
-	if (!subject || !subject[0] || !content || !content[0]) {
+	if (!subject.Size || !content.Size) {
 		if (outMessage) *outMessage = xrtStrDup("邮件主题和内容不能为空");
+		return false;
+	}
+	if (subject.Size > INT_MAX || content.Size > INT_MAX ||
+		memchr(subject.Data, 0, subject.Size) || memchr(content.Data, 0, content.Size)) {
+		if (outMessage) *outMessage = xrtStrDup("邮件主题或内容过长或含空字符");
 		return false;
 	}
 	/* 每次绑定至多 16 位收件人，末批未绑定的位置为 NULL。OFFSET 0 阻止 SQLite
@@ -669,16 +679,17 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 		if (rc == SQLITE_ROW) {
 			const char* email = (const char*)sqlite3_column_text(recipients, 1);
 			if (!email && sqlite3_column_type(recipients, 1) != SQLITE_NULL) goto cleanup;
-			if (!Mail_EmailValid(email)) { skip++; continue; }
+			int length = sqlite3_column_bytes(recipients, 1);
+			if (!Mail_EmailValid(email) || memchr(email, 0, length)) { skip++; continue; }
 			if (sqlite3_bind_int64(stmt, used + 1, sqlite3_column_int64(recipients, 0)) != SQLITE_OK ||
-				sqlite3_bind_text(stmt, used + 2, email, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+				sqlite3_bind_text(stmt, used + 2, email, length, SQLITE_TRANSIENT) != SQLITE_OK ||
 				sqlite3_bind_int64(stmt, used + 3, XAdmin_UnixNowUs()) != SQLITE_OK) goto cleanup;
 			used += 3;
 			if (used < slots) continue;
 		} else if (rc != SQLITE_DONE) goto cleanup;
 		if (used) {
-			if (sqlite3_bind_text(stmt, slots + 1, subject, -1, SQLITE_STATIC) != SQLITE_OK ||
-				sqlite3_bind_text(stmt, slots + 2, content, -1, SQLITE_STATIC) != SQLITE_OK ||
+			if (sqlite3_bind_text(stmt, slots + 1, subject.Data, (int)subject.Size, SQLITE_STATIC) != SQLITE_OK ||
+				sqlite3_bind_text(stmt, slots + 2, content.Data, (int)content.Size, SQLITE_STATIC) != SQLITE_OK ||
 				sqlite3_bind_int64(stmt, slots + 3, maxAttempts) != SQLITE_OK ||
 				!DB_Write(stmt, false) || sqlite3_changes(G_DB) != used / 3) goto cleanup;
 			made += used / 3;
