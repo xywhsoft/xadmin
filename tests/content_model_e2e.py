@@ -1,9 +1,12 @@
 """Validate model state transitions through the HTTP host on a disposable database."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import sqlite3
+import time
 from mainline_recovery_e2e import server, spare_port
 from smoke import USER, PASSWORD, client_hash, fixture, request
+from write_regression import without_audit
 
 
 def main():
@@ -188,6 +191,30 @@ def main():
         assert call('content/save', dict(xid=xid,undeleteRevision=5))['currentRevision'] == 5
         assert sql('SELECT model_id,pack_id FROM content_model_pack') == [(model_id,'content.category')]
         print('PASS schema preview, historical restore, undelete and stale revision rejection')
+        with without_audit(port, database, cookie, request, '/admin/content/save'), \
+                closing(sqlite3.connect(database)) as writer, ThreadPoolExecutor(1) as pool:
+            for action, statement in (
+                ('control', "UPDATE content_model SET title='Other title' WHERE id=1"),
+                ('target', "UPDATE content_model SET generated_plugin_xid='QA.TARGET' WHERE id=1"),
+                ('delete', "UPDATE content_model SET status='deleted' WHERE xid='qa.delete'"),
+            ):
+                item = dict(spec, xid='qa.' + action)
+                assert call('content/save', item)['revision'] == 1
+                with writer:
+                    writer.execute(statement)
+                    if action == 'control':
+                        assert call('content/save', item)['unchanged']
+                    change = dict(spec=dict(item, title='Changed'), expectedRevision=1)
+                    pending = pool.submit(call, 'content/save', change, action == 'control')
+                    time.sleep(.2)
+                    assert not pending.done()
+                pending.result()
+                expected = 2 if action == 'control' else 1
+                assert sql(f"SELECT current_revision FROM content_model WHERE xid='qa.{action}'") == [(expected,)]
+        sql("UPDATE content_model SET current_revision=2147483647 WHERE xid='qa.control'")
+        call('content/save', dict(spec=dict(spec, xid='qa.control', title='Overflow'), expectedRevision=2147483647), False)
+        assert sql("SELECT current_revision FROM content_model WHERE xid='qa.control'") == [(2147483647,)]
+        print('PASS saves recheck concurrent deletion and target changes, unchanged saves remain read-only')
     print('PASS model preflight, revision conflicts, busy commit rollback, deletion atomicity and retry')
 
 

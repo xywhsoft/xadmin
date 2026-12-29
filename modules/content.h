@@ -1033,13 +1033,13 @@ static bool Content_RevisionMatches(const char* xid, const xvalue* request)
 	return expected == revision;
 }
 
-static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
+static xvalue* Content_SaveModelSpec(xvalue* spec, int64 expected, str* error)
 {
-	char* specJson; str specHash; char* oldSpecHash = NULL;
+	char* specJson; str specHash;
 	size_t specSize = 0;
 	str xid, name, title, ns, description, icon, tableName, generatedPluginXid, note;
-	int64 modelId = 0;
-	int fieldCount, currentRevision = 0, newRevision;
+	int64 modelId = 0, currentRevision = 0;
+	int fieldCount;
 	int64 now = XAdmin_UnixNowUs();
 	sqlite3_stmt* stmt = NULL;
 	xvalue* data;
@@ -1069,10 +1069,6 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		return NULL;
 	}
 	if (!Content_SpecValidate(spec, error)) return NULL;
-	if (!Content_TargetAvailable(xid, generatedPluginXid && *generatedPluginXid ? generatedPluginXid : xid)) {
-		if (error) *error = xrtStrDup("目标插件 ID 已被其他内容模型使用");
-		return NULL;
-	}
 	fieldCount = Content_CountFields(spec);
 	specJson = xrtJsonStringify(spec, false, &specSize);
 	if (!specJson) {
@@ -1081,35 +1077,48 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 	}
 	specHash = Content_SpecHashText(specJson);
 	if (!specHash) { xrtFree(specJson); return NULL; }
-	Content_FindModelIdAndRevision(xid, &modelId, &currentRevision);
-	newRevision = currentRevision + 1;
-	if (modelId > 0) {
-		if (sqlite3_prepare_v2(G_DB, "SELECT spec_hash FROM content_model WHERE id=? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK) {
-			sqlite3_bind_int64(stmt, 1, modelId);
-			if (sqlite3_step(stmt) == SQLITE_ROW) oldSpecHash = xrtStrDup((const char*)sqlite3_column_text(stmt, 0));
-			sqlite3_finalize(stmt);
-		}
-		if (oldSpecHash && !strcmp(oldSpecHash, specHash)) {
-			data = ValueObject();
-			ValueSetInt(data, "id", modelId);
-			ValueSetText(data, "xid", xid);
-			ValueSetInt(data, "revision", currentRevision);
-			ValueSetInt(data, "fieldCount", fieldCount);
-			ValueSetInt(data, "updateTime", now);
-			ValueSetBool(data, "unchanged", true);
-			ValueSetText(data, "specHash", specHash);
-			xrtFree(oldSpecHash); xrtFree(specHash); xrtFree(specJson);
-			return data;
-		}
-		xrtFree(oldSpecHash);
+	stmt = XA_SQL("SELECT id,current_revision,spec_hash=?2 FROM content_model WHERE xid=?1 AND status<>'deleted'");
+	int rc = stmt && sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, specHash, -1, SQLITE_STATIC) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
+	bool unchanged = false;
+	if (rc == SQLITE_ROW) {
+		modelId = sqlite3_column_int64(stmt, 0);
+		currentRevision = sqlite3_column_int64(stmt, 1);
+		unchanged = sqlite3_column_int(stmt, 2) != 0;
 	}
-	if (!ContentDB_BeginImmediate()) {
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+		xrtFree(specHash); xrtFree(specJson);
+		if (error) *error = xrtStrDup("读取模型修订失败");
+		return NULL;
+	}
+	if (expected >= 0 && expected != currentRevision) {
+		xrtFree(specHash); xrtFree(specJson);
+		if (error) *error = xrtStrDup("模型修订已变化，请重新加载后再保存");
+		return NULL;
+	}
+	if (currentRevision < 0 || currentRevision > INT_MAX || (!unchanged && currentRevision == INT_MAX)) {
+		xrtFree(specHash); xrtFree(specJson);
+		if (error) *error = xrtStrDup("模型修订号超出范围");
+		return NULL;
+	}
+	int newRevision = unchanged ? (int)currentRevision : (int)currentRevision + 1;
+	/* 可能有其他宿主写同一个库。取得写锁后再检查生成目标及修订，未修改时仍只读。 */
+	if (!unchanged && !ContentDB_BeginImmediate()) {
 		xrtFree(specHash); xrtFree(specJson);
 		if (error) *error = xrtStrDup("begin transaction failed");
 		return NULL;
 	}
+	if (!Content_TargetAvailable(xid, generatedPluginXid && *generatedPluginXid ? generatedPluginXid : xid)) {
+		if (!unchanged) ContentDB_Rollback();
+		xrtFree(specHash); xrtFree(specJson);
+		if (error) *error = xrtStrDup("目标插件 ID 已被其他内容模型使用");
+		return NULL;
+	}
+	if (unchanged) goto saved;
 	if (modelId > 0) {
-		if (sqlite3_prepare_v2(G_DB, "UPDATE content_model SET name=?,namespace=?,title=?,description=?,icon=?,table_name=?,field_count=?,current_revision=?,applied_revision=CASE WHEN COALESCE(NULLIF(generated_plugin_xid,''),xid)=COALESCE(NULLIF(?9,''),xid) THEN applied_revision ELSE 0 END,generated_plugin_xid=?9,spec_json=?,spec_hash=?,update_time=? WHERE id=?", -1, &stmt, NULL) != SQLITE_OK) {
+		if (sqlite3_prepare_v2(G_DB, "UPDATE content_model SET name=?,namespace=?,title=?,description=?,icon=?,table_name=?,field_count=?,current_revision=?,applied_revision=CASE WHEN COALESCE(NULLIF(generated_plugin_xid,''),xid)=COALESCE(NULLIF(?9,''),xid) THEN applied_revision ELSE 0 END,generated_plugin_xid=?9,spec_json=?,spec_hash=?,update_time=? "
+			"WHERE id=? AND xid=? AND current_revision=? AND status<>'deleted'", -1, &stmt, NULL) != SQLITE_OK) {
 			ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
 			if (error) *error = xrtStrDup("prepare update failed");
 			return NULL;
@@ -1127,6 +1136,8 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		Content_BindText(stmt, 11, specHash);
 		sqlite3_bind_int64(stmt, 12, now);
 		sqlite3_bind_int64(stmt, 13, modelId);
+		Content_BindText(stmt, 14, xid);
+		sqlite3_bind_int64(stmt, 15, currentRevision);
 	} else {
 		if (sqlite3_prepare_v2(G_DB, "INSERT INTO content_model (xid,name,namespace,title,description,icon,table_name,status,field_count,current_revision,applied_revision,generated_plugin_xid,spec_json,spec_hash,create_time,update_time) VALUES (?,?,?,?,?,?,?,'active',?,1,0,?,?,?,?,?)", -1, &stmt, NULL) != SQLITE_OK) {
 			ContentDB_Rollback(); xrtFree(specHash); xrtFree(specJson);
@@ -1180,12 +1191,14 @@ static xvalue* Content_SaveModelSpec(xvalue* spec, str* error)
 		if (error) *error = xrtStrDup("保存修订提交失败，请稍后重试");
 		return NULL;
 	}
+saved:
 	data = ValueObject();
 	ValueSetInt(data, "id", modelId);
 	ValueSetText(data, "xid", xid);
 	ValueSetInt(data, "revision", newRevision);
 	ValueSetInt(data, "fieldCount", fieldCount);
 	ValueSetInt(data, "updateTime", now);
+	if (unchanged) ValueSetBool(data, "unchanged", true);
 	ValueSetText(data, "specHash", specHash);
 	xrtFree(specHash);
 	xrtFree(specJson);

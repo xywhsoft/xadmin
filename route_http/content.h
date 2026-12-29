@@ -101,7 +101,7 @@ void Request_Content_Save(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 		xrtFree(note);
 		input = prior;
 	}
-	data = Content_SaveModelSpec(input, &error);
+	data = Content_SaveModelSpec(input, ValueHas(spec, "expectedRevision") ? ValueInt(spec, "expectedRevision") : -1, &error);
 	xrtValueRelease(prior);
 	if (data) {
 		xvalue* model = Content_GetModelByXid(xid);
