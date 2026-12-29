@@ -135,26 +135,14 @@ void Request_Attachment_Upload(XS_ServerObject objServer, XS_HostObject objHost,
 	Attachment_HandleUpload(objReq, objResp, objSession, 1);
 }
 
-static void Attachment_FillRow(xvalue* row, sqlite3_stmt* stmt)
-{
-	ValueSetText(row, "xid", (const char*)sqlite3_column_text(stmt, 0));
-	ValueSetText(row, "filename", (const char*)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "ext", (const char*)sqlite3_column_text(stmt, 2));
-	ValueSetText(row, "mime", (const char*)sqlite3_column_text(stmt, 3));
-	ValueSetInt(row, "size", sqlite3_column_int64(stmt, 4));
-	ValueSetText(row, "modelName", (const char*)sqlite3_column_text(stmt, 5));
-	ValueSetInt(row, "recordId", sqlite3_column_int64(stmt, 6));
-	ValueSetInt(row, "uploaderId", sqlite3_column_int64(stmt, 7));
-	ValueSetInt(row, "uploaderType", sqlite3_column_int(stmt, 8));
-	ValueSetBool(row, "allowHotlink", sqlite3_column_int(stmt, 9));
-	ValueSetInt(row, "accessType", sqlite3_column_int(stmt, 10));
-	ValueSetInt(row, "accessLevel", sqlite3_column_int(stmt, 11));
-	ValueSetInt(row, "price", sqlite3_column_int64(stmt, 12));
-	ValueSetInt(row, "priceType", sqlite3_column_int(stmt, 13));
-	ValueSetInt(row, "salesCount", sqlite3_column_int64(stmt, 14));
-	ValueSetInt(row, "downloadCount", sqlite3_column_int64(stmt, 15));
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 16));
-}
+/* 列表与详情共享前 17 列，最后的 path 和 remark 仅用于详情。 */
+static const TableColumn Attachment_Columns[] = {
+	{"xid"}, {"filename"}, {"ext"}, {"mime"}, {"size", TABLE_INT}, {"modelName"},
+	{"recordId", TABLE_INT}, {"uploaderId", TABLE_INT}, {"uploaderType", TABLE_INT32},
+	{"allowHotlink", TABLE_BOOL}, {"accessType", TABLE_INT32}, {"accessLevel", TABLE_INT32},
+	{"price", TABLE_INT}, {"priceType", TABLE_INT32}, {"salesCount", TABLE_INT},
+	{"downloadCount", TABLE_INT}, {"createTime", TABLE_TIME}, {"path"}, {"remark"}
+};
 
 // 后台附件列表
 void Request_Attachment_List(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -171,8 +159,9 @@ void Request_Attachment_List(XS_ServerObject objServer, XS_HostObject objHost, X
 	snprintf(source, sizeof(source), "attachment WHERE likely(isDelete = 0)%s%s%s%s",
 		*filter[0] ? " AND modelName = ?" : "", *filter[1] ? " AND ext = ?" : "",
 		*filter[2] ? " AND accessType = ?" : "", *filter[3] ? " AND filename LIKE ?" : "");
-	TableQuery query = {ATTACHMENT_COLUMNS, source, "createTime DESC, rowid", Attachment_FillRow,
-		0, {filter[0], filter[1], filter[2], filter[3]}, .lookupTable="attachment"};
+	TableQuery query = {ATTACHMENT_COLUMNS, source, "createTime DESC, rowid",
+		.filters={filter[0], filter[1], filter[2], filter[3]}, .lookupTable="attachment",
+		.format={Attachment_Columns, TABLE_COLUMN_COUNT(Attachment_Columns) - 2}};
 	Table_Page(objReq, objResp, &query);
 done:
 	for (size_t i = 0; i < n; i++) if (filter[i] != local[i]) xrtFree(filter[i]);
@@ -189,12 +178,10 @@ void Request_Attachment_Get(XS_ServerObject objServer, XS_HostObject objHost, XS
 	}
 	sqlite3_stmt* stmt = Attachment_Find(xid);
 	if (stmt) {
-		xvalue* row = ValueObject();
-		Attachment_FillRow(row, stmt);
-		ValueSetText(row, "path", (const char*)sqlite3_column_text(stmt, 17));
-		ValueSetText(row, "remark", (const char*)sqlite3_column_text(stmt, 18));
+		xvalue* row = Table_ReadObject(stmt, TABLE_FIELDS(Attachment_Columns), Http_JsonConfig(objResp).MaxOutputBytes);
 		DB_ResetStatement(stmt);
-		Table_Reply(objResp, row, 0);
+		if (row) Table_Reply(objResp, row, 0);
+		else Table_Error(objResp);
 	} else xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Not found\"}", 0);
 	if (xid != local) xrtFree(xid);
 }

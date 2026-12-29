@@ -32,7 +32,7 @@ def main():
     from mainline_recovery_e2e import server, spare_port
     PORT = spare_port()
     target = smoke.fixture(PORT)
-    with server(target, PORT):
+    with smoke.limited_json(target, 65536), server(target, PORT):
         r = smoke.request
         s, h, b = r(PORT, 'POST', '/admin/login', {'username': smoke.USER,
             'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
@@ -128,6 +128,30 @@ def main():
         assert any(x['xid'] == paid_xid for x in json.loads(b)['data']), b
         s, b = req(PORT, 'GET', '/api/v1/attachment/purchased?page=1&limit=10', cookie=bck)
         assert any(x['xid'] == paid_xid for x in json.loads(b)['data']), b
+
+        # Imported keys may be longer than generated ones. The order retains its own price.
+        key = 'x' * 150
+        with db_transaction(target / 'data/db/main.db') as db:
+            db.execute("INSERT INTO attachment(xid,modelName,uploaderId,uploaderType,price,remark) "
+                       "VALUES(?,'legacy',?,2,23,?)", (key, seller_id, '备注\0tail'))
+            db.execute('INSERT INTO attachmentOrder(attachmentXid,memberId,price) VALUES(?,?,17)', (key, buyer_id))
+        for name in ('x' * 65536, '中文\0test.zip'):
+            with db_transaction(target / 'data/db/main.db') as db:
+                db.execute('UPDATE attachment SET filename=? WHERE xid=?', (name, key))
+            for path, cookie, price in [('/admin/attachment/list', ck, 23), ('/admin/attachment/get?xid=' + key, ck, 23),
+                                        ('/api/v1/attachment/my', sck, 23), ('/api/v1/attachment/purchased', bck, 17)]:
+                status, body = req(PORT, 'GET', path, cookie=cookie)
+                page = json.loads(body)
+                if len(name) == 65536:
+                    assert status == 500 and not page['result'] and 'data' not in page
+                    continue
+                data = page['data']
+                row = data if isinstance(data, dict) else next(x for x in data if x['xid'] == key)
+                assert status == 200 and row['price'] == price and row['filename'] == name
+                if cookie != ck:
+                    assert row['url'] == '/attachment?xid=' + key
+                elif isinstance(data, dict):
+                    assert row['remark'] == '备注\0tail' and row['allowHotlink'] is True
 
         # 后台删除 → 文件与记录消失
         s, b = req(PORT, 'DELETE', '/admin/attachment/delete?xid=' + admin_xid, cookie=ck)

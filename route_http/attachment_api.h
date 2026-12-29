@@ -110,35 +110,16 @@ void Request_Api_Attachment_Purchase(XS_ServerObject objServer, XS_HostObject ob
 	}
 }
 
-static void Attachment_FillMemberFile(xvalue* row, sqlite3_stmt* stmt)
-{
-	const char* xid = (const char*)sqlite3_column_text(stmt, 0);
-	ValueSetText(row, "xid", xid);
-	ValueSetText(row, "filename", (const char*)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "ext", (const char*)sqlite3_column_text(stmt, 2));
-	ValueSetInt(row, "size", sqlite3_column_int64(stmt, 3));
-	ValueSetText(row, "modelName", (const char*)sqlite3_column_text(stmt, 4));
-	ValueSetInt(row, "price", sqlite3_column_int64(stmt, 5));
-	ValueSetInt(row, "priceType", sqlite3_column_int(stmt, 6));
-	char url[128];
-	snprintf(url, sizeof(url), "/attachment?xid=%s", xid);
-	ValueSetText(row, "url", url);
-}
+static const TableColumn Attachment_UploadColumns[] = {
+	{"xid"}, {"filename"}, {"ext"}, {"size", TABLE_INT}, {"modelName"}, {"price", TABLE_INT},
+	{"priceType", TABLE_INT32}, {"url"}, {"createTime", TABLE_TIME}, {"accessType", TABLE_INT32},
+	{"salesCount", TABLE_INT}, {"downloadCount", TABLE_INT}
+};
 
-static void Attachment_FillUpload(xvalue* row, sqlite3_stmt* stmt)
-{
-	Attachment_FillMemberFile(row, stmt);
-	DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 7));
-	ValueSetInt(row, "accessType", sqlite3_column_int(stmt, 8));
-	ValueSetInt(row, "salesCount", sqlite3_column_int64(stmt, 9));
-	ValueSetInt(row, "downloadCount", sqlite3_column_int64(stmt, 10));
-}
-
-static void Attachment_FillPurchase(xvalue* row, sqlite3_stmt* stmt)
-{
-	Attachment_FillMemberFile(row, stmt);
-	DB_SetTimeText(row, "purchaseTime", sqlite3_column_int64(stmt, 7));
-}
+static const TableColumn Attachment_PurchaseColumns[] = {
+	{"xid"}, {"filename"}, {"ext"}, {"size", TABLE_INT}, {"modelName"}, {"price", TABLE_INT},
+	{"priceType", TABLE_INT32}, {"url"}, {"purchaseTime", TABLE_TIME}
+};
 
 static void Attachment_MemberPage(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, TableQuery* query)
 {
@@ -155,9 +136,10 @@ void Request_Api_Attachment_MyList(XS_ServerObject objServer, XS_HostObject objH
 {
 	(void)objServer; (void)objHost;
 	TableQuery query = {
-		"xid, filename, ext, size, modelName, price, priceType, createTime, accessType, salesCount, downloadCount",
+		"xid, filename, ext, size, modelName, price, priceType, '/attachment?xid=' || xid, "
+		"createTime, accessType, salesCount, downloadCount",
 		"attachment WHERE uploaderId = ? AND uploaderType = 2 AND isDelete = 0",
-		"createTime DESC, rowid", Attachment_FillUpload, 0, {NULL}};
+		"createTime DESC, rowid", .format={TABLE_FIELDS(Attachment_UploadColumns)}};
 	Attachment_MemberPage(objReq, objResp, objSession, &query);
 }
 
@@ -166,8 +148,8 @@ void Request_Api_Attachment_Purchased(XS_ServerObject objServer, XS_HostObject o
 {
 	(void)objServer; (void)objHost;
 	TableQuery query = {
-		"a.xid, a.filename, a.ext, a.size, a.modelName, o.price, o.priceType, o.createTime",
+		"a.xid, a.filename, a.ext, a.size, a.modelName, o.price, o.priceType, '/attachment?xid=' || a.xid, o.createTime",
 		"attachmentOrder o INNER JOIN attachment a ON o.attachmentXid = a.xid WHERE o.memberId = ? AND a.isDelete = 0",
-		"o.id DESC", Attachment_FillPurchase, 0, {NULL}};
+		"o.id DESC", .format={TABLE_FIELDS(Attachment_PurchaseColumns)}};
 	Attachment_MemberPage(objReq, objResp, objSession, &query);
 }
