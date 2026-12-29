@@ -201,7 +201,17 @@ def main():
         before = legacy()
         result, _ = call('POST', '/api/v1/attachment/purchase', {'xid': 'legacy'}, headers=bearer)
         assert not result['result'] and result['message'] == 'Currency type not supported' and legacy() == before
-        assert call('POST', save, dict(fields, priceType=0), admin)[0]['result']
+        note = '备注\0tail'
+        assert call('POST', save, dict(fields, priceType=0, remark=note), admin)[0]['result']
+        # No truncated selector may edit or purchase the existing item.
+        partial = 'legacy\0other'
+        assert not call('POST', save, dict(fields, xid=partial, price=1), admin)[0]['result']
+        assert not call('POST', save, dict(fields, remark={}), admin)[0]['result']
+        detail = call('GET', '/admin/attachment/get?xid=legacy', cookie=admin)[0]['data']
+        assert detail['remark'] == note and detail['price'] == 100
+        assert not call('POST', '/api/v1/attachment/purchase', {'xid': partial}, headers=bearer)[0]['result']
+        assert legacy() == before and not sql(main_db, "SELECT 1 FROM attachmentOrder WHERE attachmentXid='legacy'")
+        assert sql(main_db, "SELECT salesCount FROM attachment WHERE xid='legacy'") == [(0,)]
         for table, event in (('attachmentOrder', 'INSERT'), ('attachment', 'UPDATE')):
             for ignore in (False, True):
                 before = legacy()

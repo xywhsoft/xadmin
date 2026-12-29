@@ -186,54 +186,55 @@ void Request_Attachment_Get(XS_ServerObject objServer, XS_HostObject objHost, XS
 	if (xid != local) xrtFree(xid);
 }
 
+/* 保存与购买都需要完整的附件标识。借用的文本与返回的表单同寿命。 */
+static xvalue* Attachment_ReadForm(XS_RequestObject req, XS_ResponseObject resp, size_t maxXid, xstrview* xid)
+{
+	xvalue* form = JsonParseN(XAdmin_ReqBody(req), XAdmin_ReqBodyLen(req));
+	if (xrtValueType(form) != XVALUE_OBJECT)
+		xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid data\"}", 0);
+	else if (!xrtValueGetString(ValueGet(form, "xid"), xid) || !xid->Size || xid->Size > maxXid ||
+		memchr(xid->Data, 0, xid->Size))
+		xsHttpReplyAuto(resp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Missing xid\"}", 0);
+	else return form;
+	xrtValueRelease(form);
+	return NULL;
+}
+
 // 后台附件保存
 void Request_Attachment_Save(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* form;
-	str xid;
 	sqlite3_stmt* stmt = NULL;
-	bool written = false;
 
 	(void)objServer; (void)objHost; (void)objSession;
 	if (xsReqMethodID(objReq) != XHTTP_METHOD_POST) {
 		xsHttpReplyAuto(objResp, 405, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Method Not Allowed\"}", 0);
 		return;
 	}
-	form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-	if (!form || xrtValueType(form) != XVALUE_OBJECT) {
-		if (form) xrtValueRelease(form);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid data\"}", 0);
-		return;
-	}
-	xid = ValueText(form, "xid");
-	if (!xid || !xid[0]) {
-		xrtValueRelease(form);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Missing xid\"}", 0);
-		return;
-	}
+	xstrview xid, remark = xrtStrView("");
+	xvalue* form = Attachment_ReadForm(objReq, objResp, INT_MAX, &xid);
+	if (!form) return;
 	int64 type = ValueInt(form, "accessType"), level = ValueInt(form, "accessLevel");
 	int64 price = ValueInt(form, "price"), currency = 0;
 	xvalue* priceType = ValueGet(form, "priceType");
-	if ((priceType && !xrtValueGetInt(priceType, &currency)) || !Attachment_ValidSettings(type, level, price, currency)) {
+	xvalue* note = ValueGet(form, "remark");
+	if ((note && xrtValueType(note) != XVALUE_NULL && !xrtValueGetString(note, &remark)) || remark.Size > INT_MAX ||
+		(priceType && !xrtValueGetInt(priceType, &currency)) || !Attachment_ValidSettings(type, level, price, currency)) {
 		xrtValueRelease(form);
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid attachment metadata\"}", 0);
 		return;
 	}
-	if (sqlite3_prepare_v3(G_DB,
+	bool written = sqlite3_prepare_v3(G_DB,
 		/* 编辑页不提交币种。只在显式给出时修改，避免覆盖等待写锁期间的变更。 */
 		"UPDATE attachment SET allowHotlink=?, accessType=?, accessLevel=?, price=?, "
 		"priceType=COALESCE(?,priceType), remark=? WHERE xid=? AND isDelete=0",
-		-1, 0, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int(stmt, 1, ValueBool(form, "allowHotlink") ? 1 : 0);
-		sqlite3_bind_int(stmt, 2, (int)type);
-		sqlite3_bind_int(stmt, 3, (int)level);
-		sqlite3_bind_int64(stmt, 4, price);
-		if (priceType) sqlite3_bind_int(stmt, 5, (int)currency);
-		str remark = ValueText(form, "remark");
-		sqlite3_bind_text(stmt, 6, remark ? remark : "", -1, NULL);
-		sqlite3_bind_text(stmt, 7, xid, -1, NULL);
-		written = DB_Write(stmt, true);
-	}
+		-1, 0, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 1, ValueBool(form, "allowHotlink") ? 1 : 0) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 2, (int)type) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 3, (int)level) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 4, price) == SQLITE_OK &&
+		(!priceType || sqlite3_bind_int(stmt, 5, (int)currency) == SQLITE_OK) &&
+		sqlite3_bind_text(stmt, 6, remark.Data, (int)remark.Size, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 7, xid.Data, (int)xid.Size, SQLITE_STATIC) == SQLITE_OK && DB_Write(stmt, true);
 	sqlite3_finalize(stmt);
 	xrtValueRelease(form);
 	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON,

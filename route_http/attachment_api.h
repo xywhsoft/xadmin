@@ -18,8 +18,6 @@ void Request_Api_Attachment_Upload(XS_ServerObject objServer, XS_HostObject objH
 // 附件购买（余额支付 + 卖家分成）
 void Request_Api_Attachment_Purchase(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* form;
-	str xid;
 	int64 uploaderId, memberId, price;
 	int uploaderType, accessType, priceType;
 	xvalue* cfg;
@@ -35,18 +33,10 @@ void Request_Api_Attachment_Purchase(XS_ServerObject objServer, XS_HostObject ob
 		return;
 	}
 	memberId = ValueInt(objSession, "id");
-	form = JsonParseN(XAdmin_ReqBody(objReq), XAdmin_ReqBodyLen(objReq));
-	if (!form || xrtValueType(form) != XVALUE_OBJECT) {
-		if (form) xrtValueRelease(form);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid data\"}", 0);
-		return;
-	}
-	xid = ValueText(form, "xid");
-	if (!xid || !xid[0] || strlen(xid)>64) {
-		xrtValueRelease(form);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Missing xid\"}", 0);
-		return;
-	}
+	xstrview key;
+	xvalue* form = Attachment_ReadForm(objReq, objResp, 64, &key);
+	if (!form) return;
+	const char* xid = key.Data;
 	int purchase = Attachment_PurchaseStatus(xid, memberId);
 	if (purchase != 404) {
 		xrtValueRelease(form);
