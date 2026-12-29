@@ -31,7 +31,12 @@ class Upstream(BaseHTTPRequestHandler):
         try:
             for i, part in enumerate(parts):
                 self.wfile.write(f'{len(part):x}\r\n'.encode() + part + b'\r\n'); self.wfile.flush()
-                if i == 0:
+                if i == 0 and mode == 'normal':
+                    # A buffering proxy cannot complete the body until the client sees this chunk.
+                    if not self.server.first_read.wait(4):
+                        self.close_connection = True
+                        return
+                elif i == 0:
                     time.sleep(2 if mode == 'idle' else .35)
             if mode != 'truncated':
                 self.wfile.write(b'0\r\n\r\n'); self.wfile.flush()
@@ -51,6 +56,7 @@ def main():
     config['services'][0]['host_default']['devfile'] = str(target/'main.c')
     (target/'xs.json').write_text(json.dumps(config))
     upstream = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+    upstream.first_read = threading.Event()
     if args.tls:
         from sms_unit import native_fixture
         issuer=native_fixture(target);issuer.shutdown();issuer.server_close()
@@ -79,10 +85,17 @@ def main():
         status, _, raw=request(args.port,'POST','/admin/plugin/enable',{'name':'stream-sdk'},cookie)
         assert status==200 and json.loads(raw)['result'], raw
         conn=http.client.HTTPConnection('127.0.0.1',args.port,timeout=4)
-        started=time.monotonic(); conn.request('POST','/__test/stream',json.dumps({'mode':'normal'}),{'Content-Type':'application/json'})
-        response=conn.getresponse(); first=response.read(16)
-        assert time.monotonic()-started < .3, 'first chunk was buffered'
-        body=first+response.read(); conn.close()
+        started = time.monotonic()
+        try:
+            conn.request('POST', '/__test/stream', json.dumps({'mode':'normal'}), {'Content-Type':'application/json'})
+            response = conn.getresponse()
+            first = response.read(16)
+            assert first == b'data: {"delta":"', first
+            upstream.first_read.set()
+            print('First stream chunk in %.1f ms' % ((time.monotonic() - started) * 1000))
+            body = first + response.read()
+        finally:
+            conn.close()
         assert response.status==200 and body==b'data: {"delta":"'+ '你'.encode()+b'"}\r\n\r\ndata: [DONE]\n\n',body
         assert response.headers['Transfer-Encoding']=='chunked'
         assert request(args.port,'POST','/__test/stream',{'mode':'before'})[0]==401
