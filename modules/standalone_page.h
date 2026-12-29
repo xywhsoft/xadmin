@@ -117,9 +117,9 @@ static bool Standalone_BuildIndex(StandaloneIndex* staged)
 		page->next = staged->pages;
 		staged->pages = page;
 		page->header = xrtStrDup(header[0] ? header : HTTP_CT_HTML);
-		page->content = xrtStrDup(content);
+		page->size = (size_t)sqlite3_column_bytes(stmt, 2);
+		page->content = xrtStrDupN(content, page->size);
 		if (!page->header || !page->content) goto done;
-		page->size = strlen(page->content);
 		if (!Standalone_IndexUris(staged->byUri, uris, page)) goto done;
 	}
 	ok = rc == SQLITE_DONE;

@@ -46,11 +46,15 @@ static xvalue* Standalone_RowToValue(sqlite3_stmt* stmt, bool summary)
 		ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 1)) &&
 		ValueSetText(row, "status", (const char*)sqlite3_column_text(stmt, 2)) &&
 		ValueSetText(row, "uris", (const char*)sqlite3_column_text(stmt, 3));
-	if (!summary) ok = ok && ValueSetText(row, "header", (const char*)sqlite3_column_text(stmt, 4)) &&
-		ValueSetInt(row, "useTemplate", sqlite3_column_int(stmt, 5)) &&
-		ValueSetText(row, "content", (const char*)sqlite3_column_text(stmt, 6)) &&
-		ValueSetInt(row, "cacheSeconds", sqlite3_column_int64(stmt, 7)) &&
-		ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 8), TIME_TEXT_DATETIME));
+	if (ok && !summary) {
+		const char* content = (const char*)sqlite3_column_text(stmt, 6);
+		ok = (content || sqlite3_column_type(stmt, 6) == SQLITE_NULL) &&
+			ValueSetText(row, "header", (const char*)sqlite3_column_text(stmt, 4)) &&
+			ValueSetInt(row, "useTemplate", sqlite3_column_int(stmt, 5)) &&
+			ValueSetOwn(row, "content", xrtValueString(xrtStrViewN(content ? content : "", sqlite3_column_bytes(stmt, 6)))) &&
+			ValueSetInt(row, "cacheSeconds", sqlite3_column_int64(stmt, 7)) &&
+			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 8), TIME_TEXT_DATETIME));
+	}
 	if (ok && ValueSetOwnedText(row, "updateTime", TimeText(sqlite3_column_int64(stmt, summary ? 4 : 9), TIME_TEXT_DATETIME)))
 		return row;
 	xrtValueRelease(row);
@@ -115,7 +119,8 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 {
 	xvalue* body = NULL;
 	int64 id;
-	str title, status, uris, header, content;
+	str title, status, uris, header;
+	xstrview content = {0};
 	str normalizedHeader = NULL;
 	int64 useTemplate, cacheSeconds;
 	sqlite3_stmt* stmt = NULL;
@@ -139,7 +144,7 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 	status = ValueText(body, "status");
 	uris = ValueText(body, "uris");
 	header = ValueText(body, "header");
-	content = ValueText(body, "content");
+	if (!xrtValueGetString(ValueGet(body, "content"), &content)) content = xrtStrView("");
 	useTemplate = ValueInt(body, "useTemplate");
 	cacheSeconds = ValueInt(body, "cacheSeconds");
 
@@ -171,7 +176,8 @@ void Request_Content_Page_Save(XS_ServerObject s, XS_HostObject h, XS_RequestObj
 		sqlite3_bind_text(stmt, 3, uris ? uris : "", -1, SQLITE_TRANSIENT) != SQLITE_OK ||
 		sqlite3_bind_text(stmt, 4, normalizedHeader, -1, SQLITE_TRANSIENT) != SQLITE_OK ||
 		(ValueHas(body, "useTemplate") && sqlite3_bind_int(stmt, 5, useTemplate ? 1 : 0) != SQLITE_OK) ||
-		sqlite3_bind_text(stmt, 6, content ? content : "", -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+		/* body 持有正文直到 finalize，显式长度保留内嵌的 NUL。 */
+		content.Size > INT_MAX || sqlite3_bind_text(stmt, 6, content.Data ? content.Data : "", (int)content.Size, SQLITE_STATIC) != SQLITE_OK ||
 		(ValueHas(body, "cacheSeconds") && sqlite3_bind_int64(stmt, 7, cacheSeconds > 0 ? cacheSeconds : 0) != SQLITE_OK) ||
 		sqlite3_bind_int64(stmt, 8, now) != SQLITE_OK ||
 		sqlite3_bind_int64(stmt, 9, id > 0 ? id : now) != SQLITE_OK ||

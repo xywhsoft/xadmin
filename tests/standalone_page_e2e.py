@@ -16,7 +16,8 @@ DELETE = PAGE + '/delete'
 PRIMARY = '/standalone-test/page'
 ALIAS = '/standalone-test/alias'
 NEW = '/standalone-test/updated'
-RAW = 'Standalone raw {{ unchanged }} 页面'
+RAW = 'Standalone raw {{ unchanged }}\x00 页面'
+EDITED = '\x00Saved as raw 页面\x00'
 
 
 def checks(site, port):
@@ -97,7 +98,7 @@ def checks(site, port):
         # Keep an overlapping binding in the DB across restart. The admin
         # route must retain its own permission settings and still win.
         edited = {'id': page_id, 'title': 'Edited', 'status': 'enabled', 'uris': NEW + '\n' + PAGES,
-                  'content': 'Saved as raw'}
+                  'content': EDITED}
         permissions = sql('SELECT isBackend, needAuth FROM uris WHERE uri=?', (PAGES,))
         assert permissions == [(1, 1)]
         # A rejected write must not publish anything.
@@ -121,15 +122,16 @@ def checks(site, port):
         api('POST', SAVE, edited)
         detail = api('GET', f'{PAGE}?id={page_id}')
         assert (detail['useTemplate'], detail['cacheSeconds']) == (1, 120)
-        check_page(NEW, 'Saved as raw')
+        assert detail['content'] == EDITED
+        check_page(NEW, EDITED)
         assert request(port, 'GET', ALIAS)[0] == 404
         assert sql('SELECT isBackend, needAuth FROM uris WHERE uri=?', (PAGES,)) == permissions
 
     with start(site, port):
         assert request(port, 'GET', PAGES)[0] == 302
-        check_page(NEW + '?preview=1', 'Saved as raw')
+        check_page(NEW + '?preview=1', EDITED)
         status, headers, body = request(port, 'HEAD', NEW)
-        assert status == 200 and not body and headers.get('Content-Length') == str(len('Saved as raw'))
+        assert status == 200 and not body and headers.get('Content-Length') == str(len(EDITED.encode()))
         assert request(port, 'GET', PRIMARY)[0] == 404  # draft and deleted only
         cookie = login()
         api('POST', DELETE, {'id': page_id})
