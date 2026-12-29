@@ -284,11 +284,17 @@ void Request_Attachment_Stats(XS_ServerObject objServer, XS_HostObject objHost, 
 	sqlite3_stmt* stmt = stmt_attachment_stats;
 	xvalue *data = ValueObject(), *total = ValueObject(), *models = ValueArray(), *exts = ValueArray();
 	int64 count = 0, bytes = 0;
+	size_t remaining = Http_JsonConfig(objResp).MaxOutputBytes;
 	int rc = SQLITE_ERROR;
 	bool ok = stmt && data && total && models && exts;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		bool model = sqlite3_column_int(stmt, 3) == 0;
-		const char* key = (const char*)sqlite3_column_text(stmt, 0);
+		xstrview key = DB_TextOrEmpty(stmt, 0);
+		/* Reserve the minimum framing and the repeated title. The writer checks escapes. */
+		size_t extra = model ? sizeof("{\"modelName\":\"\",\"title\":\"\",\"count\":0,\"size\":0}") - 1 + key.Size
+			: sizeof("{\"ext\":\"\",\"count\":0,\"size\":0}") - 1;
+		if (!key.Data || extra >= remaining) break;
+		remaining -= extra;
 		int64 n = sqlite3_column_int64(stmt, 1), size = sqlite3_column_int64(stmt, 2);
 		if (model) {
 			if (size < 0 || size > INT64_MAX - bytes) break;
@@ -296,8 +302,9 @@ void Request_Attachment_Stats(XS_ServerObject objServer, XS_HostObject objHost, 
 			bytes += size;
 		}
 		xvalue* item = ValueObject();
-		ok = item && ValueSetText(item, model ? "modelName" : "ext", key) &&
-			(!model || ValueSetText(item, "title", key && *key ? key : "全局附件")) &&
+		ok = item && DB_SetTextView(item, model ? "modelName" : "ext", key, &remaining) &&
+			(!model || (key.Size ? ValueSetRef(item, "title", ValueGet(item, "modelName"))
+				: ValueSetText(item, "title", "全局附件"))) &&
 			ValueSetInt(item, "count", n) && ValueSetInt(item, "size", size) &&
 			ValueArrayRef(model ? models : exts, item);
 		xrtValueRelease(item);

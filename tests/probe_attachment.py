@@ -153,6 +153,20 @@ def main():
                 elif isinstance(data, dict):
                     assert row['remark'] == '备注\0tail' and row['allowHotlink'] is True
 
+        # Statistics must use the complete grouping keys, even when two groups share a C prefix.
+        for model in ('x' * 33000, 'probe\0历史'):
+            with db_transaction(target / 'data/db/main.db') as db:
+                db.execute("UPDATE attachment SET modelName=?,ext=? WHERE xid=?", (model, 'zip\0old', key))
+            status, body = req(PORT, 'GET', '/admin/attachment/stats', cookie=ck)
+            result = json.loads(body)
+            if len(model) > 100:
+                assert status == 500 and result['result'] is False and 'data' not in result
+            else:
+                assert status == 200 and result['result']
+                labels = {row['modelName']: row['title'] for row in result['data']['byModel']}
+                assert labels[model] == model and labels['probe'] == 'probe'
+                assert {'zip', 'zip\0old'} <= {row['ext'] for row in result['data']['byExt']}
+
         # 后台删除 → 文件与记录消失
         s, b = req(PORT, 'DELETE', '/admin/attachment/delete?xid=' + admin_xid, cookie=ck)
         assert json.loads(b)['result'], b
