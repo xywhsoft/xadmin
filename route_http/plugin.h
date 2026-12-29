@@ -1,19 +1,10 @@
 /* 插件管理路由（v1 契约照搬；import/export 为 P3 批次占位）。 */
-static void PluginRoute_SendJson(XS_ResponseObject objResp, xvalue* tblRet)
-{
-	size_t iSize = 0;
-	char* sJson = Http_JsonBody(objResp, tblRet, &iSize);
-	if (sJson) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sJson, iSize);
-	else xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"code\":1,\"message\":\"响应编码失败\"}", 0);
-	xrtFree(sJson);
-}
-
 static void PluginRoute_SendResult(XS_ResponseObject objResp, bool bResult, const char* sMessage)
 {
 	xvalue* tblRet = ValueObject();
 	bool ok = tblRet && ValueSetBool(tblRet, "result", bResult) && ValueSetText(tblRet, "message", sMessage);
-	PluginRoute_SendJson(objResp, ok ? tblRet : NULL);
-	xrtValueRelease(tblRet);
+	if (!ok) { xrtValueRelease(tblRet); tblRet = NULL; }
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 static xvalue* PluginRoute_Manifest(PluginInstance* inst)
@@ -74,8 +65,7 @@ void Request_Plugin_List(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	ValueSetText(tblRet, "msg", rc == SQLITE_DONE ? "" : "读取插件状态失败");
 	ValueSetInt(tblRet, "count", ValueCount(arrList));
 	ValueSetOwn(tblRet, "data", arrList);
-	PluginRoute_SendJson(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 void Request_Plugin_Get(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -103,8 +93,7 @@ void Request_Plugin_Get(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	tblRet = ValueObject();
 	ValueSetBool(tblRet, "result", true);
 	ValueSetOwn(tblRet, "data", tblData);
-	PluginRoute_SendJson(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 static PluginInstance* PluginRoute_Target(XS_RequestObject req, XS_ResponseObject resp)
@@ -198,8 +187,7 @@ void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, X
 			xvalue* tblData = inst->config ? xrtValueClone(inst->config) : Plugin_LoadConfig(inst);
 			ValueSetBool(tblRet, "result", true);
 			ValueSetOwn(tblRet, "config", tblData);
-			PluginRoute_SendJson(objResp, tblRet);
-			xrtValueRelease(tblRet);
+			Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 		}
 		return;
 	}

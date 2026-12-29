@@ -1,14 +1,6 @@
 /* v1 配置工具路由。本批仅接入后台入口候选地址生成（global.json 中 cp_url
  * 的「自动生成」按钮后端）；Option_GenerateAdminEntryPath 已随配置模块迁入。
  * test-smtp 依赖 SMTP 发送能力，与邮件批次一起接入，其 uris 权限行保留。 */
-static void OptionToolReplyJSON(XS_ResponseObject objResp, xvalue* tblRet)
-{
-	size_t iRetSize = 0;
-	char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-	xrtFree(sRet);
-}
-
 void Request_Option_AdminEntryGenerate(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblRet;
@@ -32,9 +24,6 @@ void Request_Option_AdminEntryGenerate(XS_ServerObject objServer, XS_HostObject 
 	ValueSetText(tblRet, "message", "ok");
 	ValueSetText(tblData, "path", sPath ? sPath : (str)"");
 	ValueSetOwn(tblRet, "data", tblData);
-	OptionToolReplyJSON(objResp, tblRet);
-	if ( sPath ) {
-		xrtFree(sPath);
-	}
-	xrtValueRelease(tblRet);
+	xrtFree(sPath);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }

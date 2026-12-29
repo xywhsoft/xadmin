@@ -261,6 +261,17 @@ static void XAdmin_FinishFile(XAdminRequest* req)
 	xrtFree(req->response_file_headers);
 }
 
+/* Consume the result even on failure. Release the tree before queuing a copy. */
+static void Http_ReplyJsonOwn(XS_ResponseObject resp, const char* headers, xvalue* result)
+{
+	size_t size = 0;
+	char* json = Http_JsonBody(resp, result, &size);
+	xrtValueRelease(result);
+	if (json) xsHttpReplyAuto(resp, 200, headers, json, size);
+	else xsHttpReplyAuto(resp, 500, headers, "{\"result\":false,\"code\":1,\"message\":\"响应编码失败\"}", 0);
+	xrtFree(json);
+}
+
 static int xsHttpReplyFormat(XS_ResponseObject req, int code, const char* headers, const char* format, ...)
 {
 	va_list args; int count; char* text; int result;

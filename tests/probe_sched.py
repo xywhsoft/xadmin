@@ -58,6 +58,16 @@ def check_recovery(site, port):
                 body = smoke.request(port, 'POST', f'/admin/sched/task/run?id={task}', cookie=cookie)[2]
                 assert not json.loads(body)['result'] and b'load task configuration' in body, body
                 assert db.execute(state).fetchall() == [(0, 'interrupted', 'interrupted')]
+                detail = f'/admin/sched/task?id={task}'
+                for text in (b'\xff', b'\t' * 1100):
+                    with db:
+                        db.execute('UPDATE sched_task SET customText=CAST(? AS TEXT) WHERE id=?', (text, task))
+                    code, _, body = smoke.request(port, 'GET', detail, cookie=cookie)
+                    assert code == 500 and not json.loads(body)['result']
+                with db:
+                    db.execute("UPDATE sched_task SET customText='' WHERE id=?", (task,))
+                code, _, body = smoke.request(port, 'GET', detail, cookie=cookie)
+                assert code == 200 and json.loads(body)['data']['codeText'] == 'echo lost'
                 # Fail while reading the older row or while escaping it. Never publish a prefix.
                 export = '/admin/sched/logs/export'
                 with db:

@@ -1,12 +1,3 @@
-
-static void BrandReplyJSON(XS_ResponseObject objResp, xvalue* tblRet)
-{
-	size_t iRetSize = 0;
-	char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-	xsHttpReplyAuto(objResp, 200, "Content-Type: application/json\r\nCache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\nExpires: 0\r\n", sRet, iRetSize);
-	xrtFree(sRet);
-}
-
 void Request_Admin_Brand(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblRet;
@@ -28,6 +19,5 @@ void Request_Admin_Brand(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	ValueSetText(tblData, "adminTitle", Option_GetGlobalText("adminTitle", "xAdmin"));
 	ValueSetText(tblData, "siteTitle", Option_GetGlobalText("siteTitle", "xAdmin"));
 	ValueSetOwn(tblRet, "data", tblData);
-	BrandReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, "Content-Type: application/json\r\nCache-Control: no-store, no-cache, must-revalidate\r\nPragma: no-cache\r\nExpires: 0\r\n", tblRet);
 }

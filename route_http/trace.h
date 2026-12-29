@@ -1,12 +1,5 @@
 /* 调试跟踪接口，纯 JSON 输出。会话诊断仅返回前后台缓存的存在状态与数量；
  * 权限筛选参数沿用 v1，路由诊断包含动态 pattern 条目。 */
-static void TraceReplyJSON(XS_ResponseObject objResp, xvalue* tblRet)
-{
-	size_t iRetSize = 0;
-	char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-	xrtFree(sRet);
-}
 static bool TraceMethodGet(XS_RequestObject objReq)
 {
 	return xsReqMethodID(objReq) == XHTTP_METHOD_GET;
@@ -177,8 +170,7 @@ void Request_Trace_Overview(XS_ServerObject objServer, XS_HostObject objHost, XS
 	ValueSetBool(tblData, "installed", G_Ready);
 
 	ValueSetOwn(tblRet, "data", tblData);
-	TraceReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 // 获取前后台 Session 缓存摘要
@@ -199,8 +191,7 @@ void Request_Trace_Session(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	ValueSetOwn(tblData, "admin", Trace_SessionSummary(G_AdminSessions));
 	ValueSetOwn(tblData, "member", Trace_SessionSummary(G_MemberSessions));
 	ValueSetOwn(tblRet, "data", tblData);
-	TraceReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 // 获取 Option 缓存数据
@@ -228,8 +219,7 @@ void Request_Trace_Option(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 			ValueSetOwn(tblRet, "data", optionSnap ? optionSnap : ValueObject());
 		}
 	}
-	TraceReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 // 获取权限相关缓存数据
@@ -318,8 +308,7 @@ void Request_Trace_Auth(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	if (roles) ValueSetRef(tblData, "role", G_AdminRoles.choices);
 
 	ValueSetOwn(tblRet, "data", tblData);
-	TraceReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 // 路由表遍历回调函数
@@ -369,6 +358,5 @@ void Request_Trace_Route(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		}
 		ValueSetOwn(tblRet, "data", arrRoutes);
 	}
-	TraceReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }

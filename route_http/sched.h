@@ -1,22 +1,13 @@
 /* 计划任务管理路由：任务 CRUD/批量/启停/立即运行/复制/示例/预览、
  * 仪表盘、运行日志（查询/清空/导出）、任务导入导出 + 视图页。 */
 
-static void Sched_Reply(XS_ResponseObject objResp, xvalue* ret)
-{
-	size_t size = 0;
-	char* json = xrtJsonStringify(ret, false, &size);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, 0);
-	xrtFree(json);
-	xrtValueRelease(ret);
-}
-
 static void Sched_ReplyTask(XS_ResponseObject objResp, bool ok, str message, int64 taskId)
 {
 	xvalue* ret = xrtValueObject();
 	ValueSetBool(ret, "result", ok);
 	ValueSetText(ret, "message", message ? message : "");
 	if (ok && taskId > 0) ValueSetInt(ret, "id", taskId);
-	Sched_Reply(objResp, ret);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, ret);
 	xrtFree(message);
 }
 
@@ -224,7 +215,7 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 	xvalue* ret = ValueObject();
 	ValueSetBool(ret, "result", true);
 	ValueSetOwn(ret, "data", row);
-	Sched_Reply(objResp, ret);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, ret);
 }
 #undef SCHED_CONFIG_COLUMNS
 #undef SCHED_NAME_FILTER
@@ -407,7 +398,7 @@ void Request_Sched_Preview(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	xvalue* ret = ValueObject();
 	ValueSetBool(ret, "result", true);
 	ValueSetOwn(ret, "data", list);
-	Sched_Reply(objResp, ret);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, ret);
 }
 
 #define SCHED_LOG_COLUMNS "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,message"
@@ -724,7 +715,7 @@ void Request_Sched_Import(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 	ValueSetInt(ret, "failed", failed);
 	ValueSetOwnedText(ret, "message", xrtFormat("导入 %lld，跳过 %lld，失败 %lld",
 		(long long)imported, (long long)skipped, (long long)failed));
-	Sched_Reply(objResp, ret);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, ret);
 }
 
 // ---- 视图页 ----

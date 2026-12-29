@@ -5,14 +5,14 @@ static void Content_SendData(XS_ResponseObject objResp, bool result, const char*
 	bool ok = ret && ValueSetBool(ret, "result", result) && (!message || ValueSetText(ret, "message", message));
 	if (data) ok = ValueSetOwn(ret, "data", data) && ok;
 	else if (result) ok = false;
-	PluginRoute_SendJson(objResp, ok ? ret : NULL);
-	xrtValueRelease(ret);
+	if (!ok) { xrtValueRelease(ret); ret = NULL; }
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, ret);
 }
 
 /* An exhausted output budget is an encoding failure, separate from a failed query. */
 static void Content_SendList(XS_ResponseObject resp, xvalue* data, size_t remaining, const char* error)
 {
-	if (!data && !remaining) PluginRoute_SendJson(resp, NULL);
+	if (!data && !remaining) Http_ReplyJsonOwn(resp, HTTP_CT_JSON, NULL);
 	else Content_SendData(resp, data != NULL, data ? NULL : error, data);
 }
 

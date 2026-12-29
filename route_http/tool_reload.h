@@ -1,14 +1,6 @@
 /* v1 重载工具页面与四个动作。页面与 JSON 契约原样保留（fetch 只消费 message/展示整包）。
  * Submit 契约换成 xs3 期望状态协调器：id 非零即已受理，终态可用 xsReloadQuery 查询；
  * data.id 为新增字段，code/queued/reloadCount 维持 v1 形状。 */
-static void ToolReloadReplyJSON(XS_ResponseObject objResp, xvalue* tblRet)
-{
-	size_t iRetSize = 0;
-	char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-	xrtFree(sRet);
-}
-
 /* v1 动作同时接受 GET/POST（页面按钮走 POST）。 */
 static bool ToolReloadActionAllowed(XS_RequestObject objReq)
 {
@@ -29,8 +21,7 @@ static void ToolReloadReplySubmit(XS_ResponseObject objResp, XS_ReloadId id, con
 		ValueSetInt(tblData, "reloadCount", 0);
 	}
 	ValueSetOwn(tblRet, "data", tblData);
-	ToolReloadReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 void Request_View_Tool_Reload(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -69,8 +60,7 @@ void Request_Tool_Reload_Template(XS_ServerObject objServer, XS_HostObject objHo
 	ValueSetInt(tblData, "failed", (int64)iFailed);
 	ValueSetInt(tblData, "total", (int64)(iLoaded + iFailed));
 	ValueSetOwn(tblRet, "data", tblData);
-	ToolReloadReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 /* 新宿主启动会清理未批准的镜像，不能与旧宿主的候选编译交叠。 */

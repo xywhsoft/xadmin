@@ -2,21 +2,12 @@
  * 模块层 Option_ListFiles/SaveDefinition/DeleteFile 已随配置模块迁入；
  * 本文件是路由接线与菜单联动。v1 的逐请求调试 printf 不随迁移。
  * 菜单写入复用菜单编辑器的绑定和校验。 */
-static void OptionFile_ReplyJSON(XS_ResponseObject objResp, xvalue* tblRet)
-{
-	size_t iRetSize = 0;
-	char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-	xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-	xrtFree(sRet);
-}
-
 static void OptionFile_ReplyMessage(XS_ResponseObject objResp, bool bResult, str sMessage)
 {
 	xvalue* tblRet = ValueObject();
 	ValueSetBool(tblRet, "result", bResult);
 	ValueSetText(tblRet, "message", sMessage ? sMessage : (bResult ? (str)"操作成功" : (str)"操作失败"));
-	OptionFile_ReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 static void OptionFile_ReplyData(XS_ResponseObject objResp, xvalue* objData, str sMessage)
@@ -25,8 +16,7 @@ static void OptionFile_ReplyData(XS_ResponseObject objResp, xvalue* objData, str
 	ValueSetBool(tblRet, "result", true);
 	ValueSetText(tblRet, "message", sMessage ? sMessage : (str)"获取成功");
 	ValueSetOwn(tblRet, "data", objData);
-	OptionFile_ReplyJSON(objResp, tblRet);
-	xrtValueRelease(tblRet);
+	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
 /* 列表行附带菜单挂载信息（href = /admin/view/option?file=xxx）。 */

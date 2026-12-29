@@ -189,11 +189,7 @@ void Request_Auth_User(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		xvalue* dataRet = ValueObject();
 		ValueSetInt(dataRet, "id", newId);
 		ValueSetOwn(tblRet, "data", dataRet);
-		size_t iRetSize = 0;
-		char* sRet = xrtJsonStringify(tblRet, false, &iRetSize);
-		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-		xrtFree(sRet);
-		xrtValueRelease(tblRet);
+		Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 		
 	} else if ( (xsReqMethodID(objReq) == XHTTP_METHOD_PUT) ) {
 		
