@@ -59,7 +59,7 @@
     "source": "dev/v1/hosts/xadmin/data/page/attachment/upload.html",
     "target": "page/attachment/upload.html",
     "sha256": "03f37ebb955d2a478d0e0676ab535100e136323431914648fb40919435e52bd5",
-    "target_sha256": "02c28bed9f650259a7cd57ca3c72c80d0d9e2929eaceafdb30261cb4f73fb384"
+    "target_sha256": "c4647753d89b00e6fb64a31da2d90bd5fe9fc73676b43b2c98b43721088ce502"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/auth/auth.html",
@@ -123,7 +123,7 @@
     "source": "dev/v1/hosts/xadmin/data/page/member/mail_task.html",
     "target": "page/member/mail_task.html",
     "sha256": "9b54a95176b219aade44c3986da00a91c3c78bb84a299e957181bcb15b0f0654",
-    "target_sha256": "e7c04b52bafe0c91a6312965b00b664b1a15138f059fec36f73d72dc5eda34bc"
+    "target_sha256": "b94faf60ad5f7a5eaf955096c44b2ea5247ee99d6902e8ca99ccd06e4e0a65f1"
   },
   {
     "source": "dev/v1/hosts/xadmin/data/page/member/notify.html",
