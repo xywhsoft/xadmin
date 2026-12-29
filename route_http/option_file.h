@@ -208,11 +208,11 @@ void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		char local[128], *file = Table_Filter(objReq, "file", local, sizeof(local));
 		if (!file || !*file) OptionFile_ReplyMessage(objResp, false, "缺少 file 参数");
 		else if (!Option_IsValidFileName(file)) OptionFile_ReplyMessage(objResp, false, "非法的文件名");
-		else if (!OptionFile_CheckAuthLevel(objReq, objSession, file)) OptionFile_ReplyMessage(objResp, false, "权限不足");
 		else if (method == XHTTP_METHOD_GET) {
-			xvalue* config = Option_LoadFile(file);
+			xvalue* config = Form_LoadOption(file, objSession, objResp);
 			if (config) OptionFile_ReplyData(objResp, config, "设置文件获取成功");
-			else OptionFile_ReplyMessage(objResp, false, "配置文件不存在或解析失败");
+		} else if (!OptionFile_CheckAuthLevel(objReq, objSession, file)) {
+			OptionFile_ReplyMessage(objResp, false, "权限不足");
 		} else {
 			str error = NULL;
 			bool ok = Option_DeleteFile(file, &error);
