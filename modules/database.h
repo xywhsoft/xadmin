@@ -140,15 +140,27 @@ static bool DB_EnsurePluginResourceIndex(void)
 	return sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_plugin_resource_lookup ON plugin_resource(xid, generation, status);", NULL, NULL, NULL) == SQLITE_OK;
 }
 
+/* 可空列沿用空串，SQLite 转换失败仍然报错。视图仅在当前行有效。 */
+static xstrview DB_TextOrEmpty(sqlite3_stmt* stmt, int col)
+{
+	const char* text = (const char*)sqlite3_column_text(stmt, col);
+	if (!text && sqlite3_column_type(stmt, col) == SQLITE_NULL) text = "";
+	return xrtStrViewN(text, sqlite3_column_bytes(stmt, col));
+}
+
 /* Use SQLite byte lengths to stop oversized pages early. The JSON writer checks escapes and framing. */
+static bool DB_SetTextView(xvalue* row, const char* key, xstrview text, size_t* remaining)
+{
+	if (!text.Data) return false;
+	if (text.Size >= *remaining) { *remaining = 0; return false; }
+	*remaining -= text.Size;
+	return ValueSetOwn(row, key, xrtValueString(text));
+}
+
 static bool DB_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
 {
 	const char* text = (const char*)sqlite3_column_text(stmt, col);
-	size_t size = sqlite3_column_bytes(stmt, col);
-	if (!text) return false;
-	if (size >= *remaining) { *remaining = 0; return false; }
-	*remaining -= size;
-	return ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text, size)));
+	return DB_SetTextView(row, key, xrtStrViewN(text, sqlite3_column_bytes(stmt, col)), remaining);
 }
 
 /* 显示数据库中的 Unix 微秒。按该时刻的本地偏移格式化，系统不支持的日期沿用空文本。 */

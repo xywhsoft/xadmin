@@ -24,8 +24,8 @@ static bool Notify_FillAdminRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaini
 {
 	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
 		Notify_SetHtml(row, "title", stmt, 1, remaining) &&
-		ValueSetText(row, "type", (const char*)sqlite3_column_text(stmt, 2)) &&
-		ValueSetText(row, "sendType", (const char*)sqlite3_column_text(stmt, 3)) &&
+		Table_SetText(row, "type", stmt, 2, remaining) &&
+		Table_SetText(row, "sendType", stmt, 3, remaining) &&
 		ValueSetInt(row, "recipientCount", sqlite3_column_int64(stmt, 5)) &&
 		DB_SetTimeText(row, "createTime", sqlite3_column_int64(stmt, 4));
 }
@@ -83,6 +83,11 @@ void Request_Member_Notify(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 // ---- 前台会员接口 ----
 
+static bool Notify_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
+{
+	return Notify_FillMessage(row, stmt, remaining, Notify_ActionUrl(stmt));
+}
+
 void API_Notify_List(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer; (void)objHost;
@@ -97,7 +102,7 @@ void API_Notify_List(XS_ServerObject objServer, XS_HostObject objHost, XS_Reques
 	query.maxLimit = INT64_MAX;
 	TablePage page = {0};
 	if (!Table_Read(objReq, &query, &page)) {
-		XA_Reply(objResp, 500, "Inbox query failed", NULL, NULL);
+		XA_Reply(objResp, 500, page.overLimit ? "Inbox reply failed" : "Inbox query failed", NULL, NULL);
 		return;
 	}
 	xvalue* result = ValueObject();

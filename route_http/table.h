@@ -36,11 +36,9 @@ typedef struct TableQuery {
 /* 在复制前扣除字段占用的输出字节。日志字段允许非 UTF-8，按带补位的 Base64 长度计算。 */
 static bool Table_ReadText(sqlite3_stmt* stmt, int col, size_t* remaining, xstrview* raw, size_t* base64Size)
 {
-	const char* text = (const char*)sqlite3_column_text(stmt, col);
-	if (!text && sqlite3_column_type(stmt, col) != SQLITE_NULL) return false;
-	*raw = xrtStrViewN(text ? text : "", sqlite3_column_bytes(stmt, col));
+	*raw = DB_TextOrEmpty(stmt, col);
 	size_t bytes = raw->Size;
-	if (bytes >= *remaining) return false;
+	if (!raw->Data || bytes >= *remaining) return false;
 	if (base64Size) *base64Size = 0;
 	if (base64Size && !xrtUtf8Valid(*raw, NULL)) {
 		if (!xrtBase64Encode(raw->Data, raw->Size, NULL, 0, &bytes, NULL) || bytes >= *remaining) return false;
@@ -52,8 +50,7 @@ static bool Table_ReadText(sqlite3_stmt* stmt, int col, size_t* remaining, xstrv
 
 static bool Table_SetText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
 {
-	xstrview value;
-	return Table_ReadText(stmt, col, remaining, &value, NULL) && ValueSetOwn(row, key, xrtValueString(value));
+	return DB_SetTextView(row, key, DB_TextOrEmpty(stmt, col), remaining);
 }
 
 static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
@@ -350,7 +347,7 @@ static int64 Table_Offset(XS_RequestObject req, int64 count, int defaultLimit, i
 	return count && page - 1 <= (count - 1) / limit ? (page - 1) * limit : -1;
 }
 
-static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 limit, int64 offset)
+static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 limit, int64 offset, bool* overLimit)
 {
 	xvalue* data = xrtValueArray();
 	sqlite3_stmt* stmt = Table_Prepare(query, limit, offset);
@@ -363,6 +360,7 @@ static xvalue* Table_Rows(XS_RequestObject req, const TableQuery* query, int64 l
 		} else {
 			row = xrtValueObject();
 			if (!row || !query->readLargeRow || !query->readLargeRow(row, stmt, &remaining)) {
+				if (overLimit) *overLimit = !remaining;
 				xrtValueRelease(row);
 				break;
 			}
@@ -380,6 +378,7 @@ typedef struct {
 	xptrarray rows; /* 固定列快照 */
 	size_t bytes;   /* 已扣除的字段和行结构预算 */
 	xvalue* data;   /* 需要业务计算的列表 */
+	bool overLimit;
 } TablePage;
 
 static bool Table_Read(XS_RequestObject req, const TableQuery* query, TablePage* page)
@@ -391,7 +390,7 @@ static bool Table_Read(XS_RequestObject req, const TableQuery* query, TablePage*
 		page->count = sqlite3_column_int64(total, 0);
 		int64 limit, offset = Table_Offset(req, page->count, query->defaultLimit, query->maxLimit, &limit);
 		if (!query->format.fields) {
-			page->data = offset < 0 ? xrtValueArray() : Table_Rows(req, query, limit, offset);
+			page->data = offset < 0 ? xrtValueArray() : Table_Rows(req, query, limit, offset, &page->overLimit);
 			ok = page->data != NULL;
 		} else if (offset >= 0) {
 			TableQuery ordered = *query;

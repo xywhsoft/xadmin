@@ -379,6 +379,20 @@ def main(tls=False):
         # Conversion failures must not publish an incomplete row or a successful null detail.
         detail = f'/api/v1/notify/detail?id={rid}'
         message = (lst['data'][0]['messageId'],)
+        # Legacy metadata may contain NULL or embedded zeros. A URL must be valid in full.
+        for kind, send, url, expected in (('公告\0新版', '组\0一', '/x\0y', ''), (None, None, None, ''),
+                                          ('manual', 'users', '//' + 'x' * 65536, ''), ('manual', 'users', '/x', '/x')):
+            sql('UPDATE notify_message SET type=?,sendType=?,actionUrl=? WHERE id=?', (kind, send, url, *message))
+            row = json.loads(r(port, 'GET', detail, extra_headers=bearer)[2])['data']
+            assert row == json.loads(r(port, 'GET', '/api/v1/notify/list', extra_headers=bearer)[2])['data'][0]
+            assert row['type'] == (kind or '') and row['actionUrl'] == expected
+            admin = json.loads(r(port, 'GET', '/admin/member/notify', cookie=ck)[2])['data'][0]
+            assert admin['type'] == row['type'] and admin['sendType'] == (send or '')
+        sql('UPDATE notify_message SET type=?,actionUrl=? WHERE id=?', ('t' * 35000, '/' + 'x' * 35000, *message))
+        for path, msg in ((detail, 'Could not encode response'), ('/api/v1/notify/list', 'Inbox reply failed')):
+            s, _, b = r(port, 'GET', path, extra_headers=bearer)
+            assert s == 500 and json.loads(b) == {'code': 500, 'msg': msg, 'data': None}
+        sql("UPDATE notify_message SET type='manual',actionUrl='/x' WHERE id=?", message)
         # Both a raw oversize title and one expanded by escaping return the same JSON error.
         for title in ('x' * 65536, '&' * 14000):
             sql('UPDATE notify_message SET title=? WHERE id=?', (title, *message))

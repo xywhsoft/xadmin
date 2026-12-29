@@ -10,10 +10,8 @@ static const char* Notify_StrOrEmpty(const char* text)
  * （layui/外部 App）直接渲染都不执行脚本（攻击评审 NOT-8 裁定）。 */
 static bool Notify_SetHtml(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
 {
-	const char* text = (const char*)sqlite3_column_text(stmt, col);
-	if (!text && sqlite3_column_type(stmt, col) != SQLITE_NULL) return false;
-	xstrview raw = xrtStrViewN(Notify_StrOrEmpty(text), sqlite3_column_bytes(stmt, col));
-	if (raw.Size >= *remaining) return false;
+	xstrview raw = DB_TextOrEmpty(stmt, col);
+	if (!raw.Data || raw.Size >= *remaining) return false;
 	if (!strpbrk(raw.Data, "&<>\"'") && !memchr(raw.Data, 0, raw.Size)) {
 		*remaining -= raw.Size;
 		return ValueSetOwn(row, key, xrtValueString(raw));
@@ -164,7 +162,14 @@ cleanup:
 	return ok;
 }
 
-static bool Notify_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
+static xstrview Notify_ActionUrl(sqlite3_stmt* stmt)
+{
+	xstrview url = DB_TextOrEmpty(stmt, 7);
+	if (url.Data && (!*Notify_SafeActionUrl(url.Data) || memchr(url.Data, 0, url.Size))) return xrtStrView("");
+	return url;
+}
+
+static bool Notify_FillMessage(xvalue* row, sqlite3_stmt* stmt, size_t* remaining, xstrview url)
 {
 	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
 		ValueSetInt(row, "messageId", sqlite3_column_int64(stmt, 1)) &&
@@ -172,8 +177,8 @@ static bool Notify_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
 		ValueSetInt(row, "readTime", sqlite3_column_int64(stmt, 3)) &&
 		Notify_SetHtml(row, "title", stmt, 4, remaining) &&
 		Notify_SetHtml(row, "content", stmt, 5, remaining) &&
-		ValueSetText(row, "type", (const char*)sqlite3_column_text(stmt, 6)) &&
-		ValueSetText(row, "actionUrl", Notify_SafeActionUrl((const char*)sqlite3_column_text(stmt, 7))) &&
+		DB_SetTextView(row, "type", DB_TextOrEmpty(stmt, 6), remaining) &&
+		DB_SetTextView(row, "actionUrl", url, remaining) &&
 		ValueSetInt(row, "createTime", sqlite3_column_int64(stmt, 8));
 }
 
@@ -209,12 +214,13 @@ static const char* Notify_MemberDetail(int64 memberId, int64 recipientId, size_t
 	if (rc == SQLITE_ROW) {
 		xjsonwriteconfig config;
 		xrtJsonWriteConfigInit(&config);
-		/* Raw title and body already give a lower bound before HTML/JSON escaping.
-		 * Keep the existing distinction between row and transport limits. */
+		/* 标题和正文沿用行上限。只有实际返回的链接参与 HTTP 预算。 */
+		xstrview url = Notify_ActionUrl(stmt);
 		size_t bytes = (size_t)sqlite3_column_bytes(stmt, 4) + sqlite3_column_bytes(stmt, 5);
-		if (bytes < limit) {
+		if (bytes + sqlite3_column_bytes(stmt, 6) + url.Size < limit) {
 			*row = ValueObject();
-			if (*row && Notify_FillRow(*row, stmt, &config.MaxOutputBytes)) error = NULL;
+			if (*row && Notify_FillMessage(*row, stmt, &config.MaxOutputBytes, url)) error = NULL;
+			else if (!config.MaxOutputBytes) error = "Could not encode response";
 		} else if (bytes < config.MaxOutputBytes) error = "Could not encode response";
 	}
 	sqlite3_finalize(stmt);

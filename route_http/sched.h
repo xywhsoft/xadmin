@@ -419,8 +419,8 @@ void Request_Sched_Dashboard(XS_ServerObject objServer, XS_HostObject objHost, X
 		ok = ValueSetInt(stats, sqlite3_column_name(stmt, i), count) &&
 			(i >= (int)(sizeof(flat)/sizeof(flat[0])) || ValueSetInt(data, flat[i], count));
 	}
-	ok = ok && Sched_DashboardRuns(data, stats) && ValueSetOwn(data, "upcoming", Table_Rows(objReq, &upcoming, 6, 0)) &&
-		ValueSetOwn(data, "recentRuns", Table_Rows(objReq, &logs, 8, 0));
+	ok = ok && Sched_DashboardRuns(data, stats) && ValueSetOwn(data, "upcoming", Table_Rows(objReq, &upcoming, 6, 0, NULL)) &&
+		ValueSetOwn(data, "recentRuns", Table_Rows(objReq, &logs, 8, 0, NULL));
 	sqlite3_finalize(stmt);
 	ok = ValueSetOwn(data, "stats", stats) && ok;
 	Table_ReplyData(objResp, ok ? data : NULL, "{\"result\":false,\"message\":\"仪表盘读取失败\"}");
