@@ -8,7 +8,8 @@ void Member_Init()
 	if (sqlite3_exec(db,
 		"CREATE INDEX IF NOT EXISTS idx_member_group ON member(groupId,isDelete);"
 		"CREATE INDEX IF NOT EXISTS idx_member_balance_owner ON memberBalanceLog(memberId);"
-		"CREATE INDEX IF NOT EXISTS idx_member_removed ON member(isDelete) WHERE isDelete IS NOT 0;",
+		"CREATE INDEX IF NOT EXISTS idx_member_removed ON member(isDelete) WHERE isDelete IS NOT 0;"
+		"CREATE INDEX IF NOT EXISTS idx_member_visible ON member(id) WHERE isDelete IS 0;",
 		NULL, NULL, NULL) != SQLITE_OK)
 		printf("[member] list indexes: %s\n", sqlite3_errmsg(db));
 
@@ -17,11 +18,15 @@ void Member_Init()
 	"SELECT id,username,groupId,authLevel,balance,nickname,email,phone,status,createTime,phone_verified_at,email_verified_at," \
 	"EXISTS(SELECT 1 FROM member_security_question WHERE member_id=member.id)," \
 	"EXISTS(SELECT 1 FROM member_security_recovery WHERE member_id=member.id AND closed_at=0 AND expires_at>unixepoch()) "
-#define MEMBER_LIST_FROM "FROM member WHERE isDelete=0"
+/* 多数会员有效，避免按组跳查再排序。有效行稀少时仍可选用部分索引。 */
+#define MEMBER_LIST_FROM "FROM member WHERE likely(isDelete IS 0)"
 #define MEMBER_LIST_FILTER " AND (username LIKE ?1 OR nickname LIKE ?1 OR email LIKE ?1)"
 #define MEMBER_LIST_ORDER " ORDER BY id DESC LIMIT ? OFFSET ?"
-	sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS MEMBER_LIST_FROM MEMBER_LIST_ORDER,
-		-1, SQL_PREPARE_DEFAULT, &stmt_member_all, NULL);
+	/* 无搜索条件时，沿有效 ID 跳过前页，不读整行。索引不可用时仍可查询。 */
+	if (sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS "FROM member INDEXED BY idx_member_visible WHERE isDelete IS 0" MEMBER_LIST_ORDER,
+		-1, SQL_PREPARE_DEFAULT, &stmt_member_all, NULL) != SQLITE_OK)
+		sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS MEMBER_LIST_FROM MEMBER_LIST_ORDER,
+			-1, SQL_PREPARE_DEFAULT, &stmt_member_all, NULL);
 	sqlite3_prepare_v3(db, MEMBER_LIST_COLUMNS MEMBER_LIST_FROM MEMBER_LIST_FILTER MEMBER_LIST_ORDER,
 		-1, SQL_PREPARE_DEFAULT, &stmt_member_sel, NULL);
 	/* 总数用 SQLite 的整表计数，只遍历不可见记录的部分索引。IS NOT 0 也排除旧库的 NULL。 */
