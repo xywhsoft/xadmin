@@ -325,7 +325,7 @@ void Request_Sched_Task_Example(XS_ServerObject objServer, XS_HostObject objHost
 void Request_Sched_Task_Batch(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* form;
-	str op, message = NULL;
+	str message = NULL;
 	bool ok = false;
 
 	(void)objServer; (void)objHost; (void)objSession;
@@ -339,7 +339,7 @@ void Request_Sched_Task_Batch(XS_ServerObject objServer, XS_HostObject objHost, 
 		Sched_ReplyMessage(objResp, false, xrtStrDup("无效的请求数据"));
 		return;
 	}
-	op = ValueText(form, "op");
+	const char* op = XA_Text(form, "op", INT_MAX);
 	xvalue* ids = ValueGet(form, "ids");
 	if (!op && ValueHas(form, "op")) op = "";
 	if (!strcmp(objReq->path, "/admin/sched/task/batch_run") && (!op || !strcmp(op, "run"))) {
@@ -694,7 +694,7 @@ void Request_Sched_Import(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 	bool object = form && xrtValueType(form) == XVALUE_OBJECT;
 	bool wrapper = object && ValueHas(form, "tasks");
 	xvalue* tasks = wrapper ? ValueGet(form, "tasks") : form;
-	const char* policy = object && ValueHas(form, "conflictPolicy") ? ValueText(form, "conflictPolicy") : "skip";
+	const char* policy = object && ValueHas(form, "conflictPolicy") ? XA_Text(form, "conflictPolicy", INT_MAX) : "skip";
 	bool single = object && !wrapper && ValueHas(form, "name");
 	if ((!single && (!tasks || xrtValueType(tasks) != XVALUE_ARRAY || !ValueCount(tasks))) ||
 		(!Sched_TextEquals(policy, "skip") && !Sched_TextEquals(policy, "overwrite") && !Sched_TextEquals(policy, "rename"))) {

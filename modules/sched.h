@@ -1149,14 +1149,16 @@ static bool Sched_EnsureLogCleanupTask(bool enabled, int hour)
 static bool Sched_ScheduleValid(const SchedTaskSnapshot* task, str* message)
 {
 	const char* error = NULL;
-	if (Sched_TextEquals(task->sScheduleType, "once")) {
+	if (!task->sScheduleType || !task->sCronExpr || !task->sIntervalUnit)
+		error = "调度字段无效";
+	else if (Sched_TextEquals(task->sScheduleType, "once")) {
 		if (task->onceAt <= 0) error = "单次任务必须指定触发时间";
 	} else if (Sched_TextEquals(task->sScheduleType, "interval")) {
 		if (Sched_IntervalSeconds(task->intervalValue, task->sIntervalUnit) <= 0) error = "间隔任务的间隔值/单位无效";
 		else if (task->startAt < 0) error = "间隔任务的起始时间无效";
 	} else if (Sched_TextEquals(task->sScheduleType, "cron")) {
 		SchedCronExpr cron;
-		if (!task->sCronExpr || !task->sCronExpr[0]) error = "cron 任务缺少表达式";
+		if (!task->sCronExpr[0]) error = "cron 任务缺少表达式";
 		else if (!Sched_ParseCronExpr(task->sCronExpr, &cron)) error = "cron 表达式无效";
 	} else error = "调度类型必须是 once/interval/cron";
 	if (error && message) *message = xrtStrDup(error);
@@ -1170,6 +1172,10 @@ static bool Sched_TaskIsValidForSave(SchedTaskSnapshot* task, str* outMessage)
 		return false;
 	}
 	if (!Sched_ScheduleValid(task, outMessage)) return false;
+	if (!task->sShellType || !task->sCustomText || !task->sOverlapPolicy || !task->sMisfirePolicy || !task->sWorkDir) {
+		if (outMessage) *outMessage = xrtStrDup("任务字段无效");
+		return false;
+	}
 	if (!Sched_TextEquals(task->sExecType, "shell") && !Sched_TextEquals(task->sExecType, "c")) {
 		if (outMessage) *outMessage = xrtStrDup("执行类型必须是 shell/c");
 		return false;
@@ -1204,20 +1210,22 @@ static int64 Sched_LocalTime(const char* text)
 	return xrtTimeFromLocal(&date, XTIME_FOLD_EARLIER, &time) ? xrtTimeUnix(time) * 1000000 : -1;
 }
 
+/* 表单字符串借用到语句解除绑定。缺省值沿用原规则，内嵌 NUL 的字符串不能按前缀保存或执行。 */
+static str Sched_Field(xvalue* body, const char* key, str fallback)
+{
+	xstrview text;
+	if (!xrtValueGetString(ValueGet(body, key), &text)) return fallback;
+	return memchr(text.Data, 0, text.Size) ? NULL : (str)text.Data;
+}
+
 static int64 Sched_ReadTime(xvalue* body, const char* numeric, const char* textKey)
 {
 	if (ValueHas(body, numeric)) {
 		int64 value;
 		return xrtValueGetInt(ValueGet(body, numeric), &value) ? value : -1;
 	}
-	return Sched_LocalTime(ValueText(body, textKey));
-}
-
-/* 表单和预览中的文本借用请求对象，写入语句必须先解除绑定再释放表单。 */
-static str Sched_Field(xvalue* body, const char* key, str fallback)
-{
-	str value = ValueText(body, key);
-	return value ? value : fallback;
+	const char* text = Sched_Field(body, textKey, "");
+	return text ? Sched_LocalTime(text) : -1;
 }
 
 static void Sched_BorrowSchedule(xvalue* body, SchedTaskSnapshot* task)

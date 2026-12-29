@@ -327,6 +327,7 @@ def main():
         assert len(times) == 5 and all(b - a == 13_000_000 for a, b in zip(times, times[1:]))
         for invalid in (dict(interval, startAtText='bad'), dict(interval, intervalValue=0), {'scheduleType': 'cron'}):
             admin('POST', preview, invalid, False)
+        admin('POST', preview, dict(task, onceAtText=when + '\0bad'), False)
         admin('POST', '/admin/sched/task/save', interval, False)
         once = admin('POST', '/admin/sched/task/save', task)['id']
         padded = f'{once:023d}'
@@ -348,6 +349,14 @@ def main():
         other = admin('POST', '/admin/sched/task/save', dict(task, enabled=0, name='other'))['id']
 
         save = '/admin/sched/task/save'
+        # No C string prefix may replace the original task or choose a batch action.
+        fields = dict(task, customText='data', workDir='.', overlapPolicy='skip', misfirePolicy='skip',
+                      cronExpr='0 */5 * * * *', intervalUnit='second')
+        for key, value in fields.items():
+            if isinstance(value, str):
+                admin('PUT', save, dict(fields, id=other, **{key: value + '\0bad'}), False)
+        admin('POST', '/admin/sched/task/batch_enable', {'ids': [other], 'op': 'enable\0bad'}, False)
+        assert sql('SELECT name,enabled,configRevision FROM sched_task WHERE id=?', (other,)) == [('other', 0, 0)]
         copy = f'/admin/sched/task/copy?id={once}'
         for timing, action in (('BEFORE', 'IGNORE'), ('AFTER', "FAIL,'test'")):
             sql(f"CREATE TRIGGER reject_task {timing} INSERT ON sched_task BEGIN SELECT RAISE({action}); END")
@@ -530,6 +539,10 @@ def main():
         # The browser wraps the exported array and chooses a conflict policy.
         transfer = '/admin/sched/import'
         record = dict(task, name='other', id=once, enabled=0)
+        admin('POST', transfer, dict(record, conflictPolicy='overwrite\0bad'), False)
+        invalid = admin('POST', transfer, dict(record, codeText='changed\0bad', conflictPolicy='overwrite'), False)
+        assert (invalid['count'], invalid['failed']) == (0, 1)
+        assert sql('SELECT codeText FROM sched_task WHERE id=?', (other,)) == [(task['codeText'],)]
         assert admin('POST', transfer, [record])['skipped'] == 1
         renamed = admin('POST', transfer, dict(tasks=[record, record], conflictPolicy='rename'))
         assert renamed['count'] == 2 and exported(query='?search=other') == [
