@@ -1208,46 +1208,44 @@ saved:
 	return data;
 }
 
-static xvalue* Content_ListRevisions(int64 modelId)
+static bool Content_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col)
 {
-	sqlite3_stmt* stmt = NULL;
-	xvalue* rows = ValueArray();
-	if (modelId <= 0) return rows;
-	if (sqlite3_prepare_v2(G_DB, "SELECT revision,note,generator_version,create_time FROM content_model_revision WHERE model_id=? ORDER BY revision DESC", -1, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, modelId);
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			xvalue* row = ValueObject();
-			ValueSetInt(row, "revision", sqlite3_column_int(stmt, 0));
-			ValueSetText(row, "note", (const char*)sqlite3_column_text(stmt, 1));
-			ValueSetText(row, "generatorVersion", (const char*)sqlite3_column_text(stmt, 2));
-			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 3), TIME_TEXT_DATETIME));
-			ValueArrayOwn(rows, row);
-		}
-		sqlite3_finalize(stmt);
-	}
-	return rows;
+	const char* text = (const char*)sqlite3_column_text(stmt, col);
+	return text && ValueSetText(row, key, text);
 }
 
-static xvalue* Content_ListGenerations(int64 modelId)
+static bool Content_SetColumnTime(xvalue* row, const char* key, sqlite3_stmt* stmt, int col)
 {
-	sqlite3_stmt* stmt = NULL;
+	char* time = TimeText(sqlite3_column_int64(stmt, col), TIME_TEXT_DATETIME);
+	return time && ValueSetOwnedText(row, key, time);
+}
+
+static xvalue* Content_ListHistory(int64 modelId, bool generations)
+{
+	sqlite3_stmt* stmt = XA_SQL(generations ?
+		"SELECT target_revision,plugin_xid,status,output_json,error_message,create_time,finish_time "
+		"FROM content_generation WHERE model_id=? ORDER BY create_time DESC,id DESC LIMIT 20" :
+		"SELECT revision,note,generator_version,create_time FROM content_model_revision WHERE model_id=? ORDER BY revision DESC");
 	xvalue* rows = ValueArray();
-	if (modelId <= 0) return rows;
-	if (sqlite3_prepare_v2(G_DB, "SELECT target_revision,plugin_xid,status,output_json,error_message,create_time,finish_time FROM content_generation WHERE model_id=? ORDER BY create_time DESC,id DESC LIMIT 20", -1, &stmt, NULL) == SQLITE_OK) {
-		sqlite3_bind_int64(stmt, 1, modelId);
-		while (sqlite3_step(stmt) == SQLITE_ROW) {
-			xvalue* row = ValueObject();
-			ValueSetInt(row, "targetRevision", sqlite3_column_int(stmt, 0));
-			ValueSetText(row, "pluginXid", (const char*)sqlite3_column_text(stmt, 1));
-			ValueSetText(row, "status", (const char*)sqlite3_column_text(stmt, 2));
-			ValueSetText(row, "outputJson", (const char*)sqlite3_column_text(stmt, 3));
-			ValueSetText(row, "errorMessage", (const char*)sqlite3_column_text(stmt, 4));
-			ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 5), TIME_TEXT_DATETIME));
-			ValueSetOwnedText(row, "finishTime", TimeText(sqlite3_column_int64(stmt, 6), TIME_TEXT_DATETIME));
-			ValueArrayOwn(rows, row);
+	bool ok = rows && stmt && sqlite3_bind_int64(stmt, 1, modelId) == SQLITE_OK;
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		xvalue* row = ValueObject();
+		if (generations) {
+			ok = row && ValueSetInt(row, "targetRevision", sqlite3_column_int(stmt, 0)) &&
+				Content_SetColumnText(row, "pluginXid", stmt, 1) && Content_SetColumnText(row, "status", stmt, 2) &&
+				Content_SetColumnText(row, "outputJson", stmt, 3) && Content_SetColumnText(row, "errorMessage", stmt, 4) &&
+				Content_SetColumnTime(row, "createTime", stmt, 5) && Content_SetColumnTime(row, "finishTime", stmt, 6);
+		} else {
+			ok = row && ValueSetInt(row, "revision", sqlite3_column_int(stmt, 0)) &&
+				Content_SetColumnText(row, "note", stmt, 1) && Content_SetColumnText(row, "generatorVersion", stmt, 2) &&
+				Content_SetColumnTime(row, "createTime", stmt, 3);
 		}
-		sqlite3_finalize(stmt);
+		if (ok) ok = ValueArrayOwn(rows, row);
+		else xrtValueRelease(row);
 	}
+	sqlite3_finalize(stmt);
+	if (!ok || rc != SQLITE_DONE) { xrtValueRelease(rows); return NULL; }
 	return rows;
 }
 

@@ -147,9 +147,9 @@ void Request_Content_Revisions(XS_ServerObject objServer, XS_HostObject objHost,
 		return;
 	}
 	int64 requested;
-	xvalue* result = XA_ReadQueryInteger(objReq, "revision", &requested) ?
-		Content_RevisionSpec(xid, requested, false) : Content_ListRevisions(modelId);
-	Content_SendData(objResp, result != NULL, result ? NULL : "找不到指定修订", result);
+	bool single = XA_ReadQueryInteger(objReq, "revision", &requested);
+	xvalue* result = single ? Content_RevisionSpec(xid, requested, false) : Content_ListHistory(modelId, false);
+	Content_SendData(objResp, result != NULL, result ? NULL : single ? "找不到指定修订" : "读取修订历史失败", result);
 }
 
 void Request_Content_Generations(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -163,7 +163,8 @@ void Request_Content_Generations(XS_ServerObject objServer, XS_HostObject objHos
 		PluginRoute_SendResult(objResp, false, "模型不存在");
 		return;
 	}
-	Content_SendData(objResp, true, NULL, Content_ListGenerations(modelId));
+	xvalue* rows = Content_ListHistory(modelId, true);
+	Content_SendData(objResp, rows != NULL, rows ? NULL : "读取生成记录失败", rows);
 }
 
 void Request_Content_Advisor(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

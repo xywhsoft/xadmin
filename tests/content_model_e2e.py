@@ -116,6 +116,7 @@ def main():
         ignored_write('INSERT ON content_model', spec)
         saved = call('content/save', dict(spec=spec, expectedRevision=0))
         assert saved['revision'] == 1 and saved['id'] == model_id
+        assert call('content/generations?xid=' + xid) == []
         listing = call('content/types?limit=1')
         assert listing['count'] == 1 and listing['items'] == [call('content/type?xid=' + xid)]
 
@@ -175,8 +176,24 @@ def main():
         restored = call('content/type?xid=' + xid)
         assert restored['title'] == 'Library' and restored['appliedRevision'] == 4
         assert restored['id'] == model_id
-        assert [r['revision'] for r in call('content/revisions?xid=' + xid)] == [5, 4, 3, 2, 1]
-        assert [g['targetRevision'] for g in call('content/generations?xid=' + xid)] == [4, 3, 2]
+        for name, table, key, expected in (
+            ('revisions', 'content_model_revision', 'revision', [5, 4, 3, 2, 1]),
+            ('generations', 'content_generation', 'targetRevision', [4, 3, 2]),
+        ):
+            path = f'content/{name}?xid={xid}'
+            rows = call(path)
+            assert [row[key] for row in rows] == expected
+            sql(f'ALTER TABLE {table} RENAME TO saved_history')
+            try:
+                assert call(path, ok=False) is None
+                # Fail while stepping the oldest row, after newer rows have been read.
+                sql(f'CREATE VIEW {table} AS SELECT * FROM saved_history WHERE '
+                    'CASE WHEN id=(SELECT min(id) FROM saved_history) THEN abs(-9223372036854775808) ELSE 1 END')
+                assert call(path, ok=False) is None
+            finally:
+                sql(f'DROP VIEW IF EXISTS {table}')
+                sql(f'ALTER TABLE saved_history RENAME TO {table}')
+            assert call(path) == rows
         for table in ('content_model_revision', 'content_model_pack', 'content_generation'):
             assert sql(f'SELECT DISTINCT model_id FROM {table}') == [(model_id,)]
         call('content/delete', {'xid': xid}, False)
