@@ -1280,49 +1280,28 @@ static xvalue* Content_CreateCapabilityAcceptanceItem(const char* packId, const 
 	return item;
 }
 
-static char* Content_CopyAbilityManifestText(const char* packId, const char* key)
-{
-	xvalue* pack = NULL;
-	str manifestJson;
-	xvalue* manifest = NULL;
-	str value = NULL;
-	char* ret = NULL;
-	if (!packId || !key) return NULL;
-	pack = ContentPack_GetDetail(packId);
-	if (!pack) return NULL;
-	manifestJson = ValueText(pack, "manifestJson");
-	if (manifestJson && manifestJson[0]) {
-		manifest = xrtJsonParse(xrtStrView(manifestJson));
-		if (manifest && xrtValueType(manifest) == XVALUE_OBJECT) {
-			value = ValueText(manifest, key);
-			if (value && value[0]) ret = xrtStrDup(value);
-		}
-	}
-	xrtValueRelease(manifest);
-	xrtValueRelease(pack);
-	return ret;
-}
-
 static void Content_AppendCapabilityAdvisorItems(xvalue* items, xvalue* capabilities)
 {
-	uint32 i;
-	if (!items || !capabilities || xrtValueType(capabilities) != XVALUE_ARRAY) return;
-	for (i = 0; i < ValueCount(capabilities); i++) {
+	sqlite3_stmt* stmt = XA_SQL("SELECT manifest_json FROM content_pack WHERE pack_id=?");
+	for (size_t i = 0; i < ValueCount(capabilities); i++) {
 		xvalue* cap = xrtValueArrayGet(capabilities, i);
-		const char* packId = (cap && xrtValueType(cap) == XVALUE_OBJECT) ? ValueText(cap, "key") : NULL;
-		const char* normalized = ContentPack_NormalizeId(packId);
-		char* manifestMessage = Content_CopyAbilityManifestText(normalized, "advisorMessage");
-		char* manifestApiPath = Content_CopyAbilityManifestText(normalized, "acceptanceApiPath");
-		char* manifestViewPath = Content_CopyAbilityManifestText(normalized, "acceptanceViewPath");
-		const char* message = manifestMessage ? manifestMessage : "能力包已启用：生产发布前请检查生成路由、数据结构、权限和运行成本。";
-		const char* apiPath = manifestApiPath ? manifestApiPath : "/admin/api/plugin/{pluginXid}/contracts";
-		const char* viewPath = manifestViewPath ? manifestViewPath : "/admin/view/plugin/{pluginXid}";
-		ValueArrayOwn(items, Content_CreateAdvisorItem("warning", message, normalized));
-		ValueArrayOwn(items, Content_CreateCapabilityAcceptanceItem(normalized, apiPath, viewPath));
-		xrtFree(manifestMessage);
-		xrtFree(manifestApiPath);
-		xrtFree(manifestViewPath);
+		const char* id = ContentPack_NormalizeId(ValueText(cap, "key"));
+		xvalue* manifest = NULL;
+		if (stmt && id && *id && sqlite3_bind_text(stmt, 1, id, -1, SQLITE_STATIC) == SQLITE_OK &&
+			sqlite3_step(stmt) == SQLITE_ROW) {
+			const char* text = (const char*)sqlite3_column_text(stmt, 0);
+			manifest = JsonParseN(text, sqlite3_column_bytes(stmt, 0));
+		}
+		if (stmt) sqlite3_reset(stmt);
+		const char* message = ContentPack_TextOr(ValueText(manifest, "advisorMessage"),
+			"能力包已启用：生产发布前请检查生成路由、数据结构、权限和运行成本。");
+		const char* apiPath = ContentPack_TextOr(ValueText(manifest, "acceptanceApiPath"), "/admin/api/plugin/{pluginXid}/contracts");
+		const char* viewPath = ContentPack_TextOr(ValueText(manifest, "acceptanceViewPath"), "/admin/view/plugin/{pluginXid}");
+		ValueArrayOwn(items, Content_CreateAdvisorItem("warning", message, id));
+		ValueArrayOwn(items, Content_CreateCapabilityAcceptanceItem(id, apiPath, viewPath));
+		xrtValueRelease(manifest);
 	}
+	sqlite3_finalize(stmt);
 }
 
 static xvalue* Content_BuildAdvisor(xvalue* spec)

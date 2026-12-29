@@ -121,6 +121,18 @@ with server(target, PORT) as log_path:
     check('advisor ok status', advisor.get('status') == 'ok' and advisor.get('errorCount') == 0, body[:200])
     check('advisor has pack warning + acceptance', any(i.get('level') == 'warning' for i in advisor.get('items', []))
           and any(i.get('kind') == 'acceptance' for i in advisor.get('items', [])), body[:300])
+    mixed = dict(SPEC, capabilities=[{'key': 'comment'}, {'key': 'missing'}, {'key': 'content.category'}])
+    st, _, body = smoke.request(PORT, 'POST', '/admin/content/advisor', mixed, cookie=cookie)
+    items = json.loads(body)['data']['items']
+    paths = [item for item in items if item.get('kind') == 'acceptance']
+    warnings = {item.get('field'): item['message'] for item in items if item['level'] == 'warning'}
+    assert [item['packId'] for item in paths] == ['content.comment', 'missing', 'content.category']
+    assert paths[1]['apiPath'] == '/admin/api/plugin/{pluginXid}/contracts'
+    assert paths[1]['viewPath'] == '/admin/view/plugin/{pluginXid}'
+    for item in (paths[0], paths[2]):
+        manifest = json.loads((target / 'content/capability-pack' / item['packId'] / 'pack.json').read_bytes())
+        assert warnings[item['packId']] == manifest['advisorMessage']
+        assert (item['apiPath'], item['viewPath']) == (manifest['acceptanceApiPath'], manifest['acceptanceViewPath'])
     st, _, body = smoke.request(PORT, 'POST', '/admin/content/advisor', {'xid': 'x!', 'fields': []}, cookie=cookie)
     advisor = json.loads(body).get('data') or {}
     check('advisor errors on bad spec', advisor.get('status') == 'error' and advisor.get('errorCount', 0) >= 2, body[:200])
