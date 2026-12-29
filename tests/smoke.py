@@ -569,6 +569,18 @@ def checks(port, target, protected=False, functional_only=False):
                               {'file': 'smoke_opt.json', 'data': definition}, cookie=cookie)
     result = json.loads(body)
     assert result['result'] is False and '已存在' in result['message'], result
+    if os.name == 'nt':
+        # A reader may block reads while allowing rename (FILE_SHARE_DELETE).
+        import _winapi
+        saved = target / 'data/options/smoke_opt.json'
+        before = saved.read_bytes()
+        handle = _winapi.CreateFile(str(saved), _winapi.GENERIC_READ, 4, 0, _winapi.OPEN_EXISTING, 0, 0)
+        try:
+            payload = {'file': saved.name, 'data': dict(definition, title='replacement')}
+            status, _, body = request(port, 'POST', api, payload, cookie)
+        finally:
+            _winapi.CloseHandle(handle)
+        assert status == 200 and not json.loads(body)['result'] and saved.read_bytes() == before
     status, _, body = request(port, 'POST', '/admin/option/file',
                               {'file': 'smoke_opt2.json', 'data': definition}, cookie=cookie)
     result = json.loads(body)

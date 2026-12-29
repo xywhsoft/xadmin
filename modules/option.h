@@ -470,29 +470,6 @@ static const char* Option_JsonName(const char* path)
 		xrtStrCaseEqual(parts.Ext, XRT_STR_LITERAL(".json")) ? parts.Name.Data : NULL;
 }
 
-bool Option_FileExists(str sFileName)
-{
-	str sFilePath;
-	str sText;
-	bool bExists = false;
-
-	if ( !Option_IsValidFileName(sFileName) ) {
-		return false;
-	}
-
-	sFilePath = Option_BuildFilePath(sFileName);
-	sText = xrtFileReadAll(sFilePath, NULL);
-	if ( sText != NULL ) {
-		bExists = true;
-		xrtFree(sText);
-	}
-	xrtFree(sFilePath);
-
-	return bExists;
-}
-
-
-
 int Option_CountFields(xvalue* tblConfig)
 {
 	int iCount = 0;
@@ -829,58 +806,73 @@ done:
 	return ok && Option_RebuildCache(error);
 }
 
-bool Option_SaveDefinition(str sFileName, xvalue* tblConfig, bool bCreate, str* psError)
+static bool Option_CanAccess(xvalue* config, xvalue* session)
 {
-	str sFilePath;
-	int iRet;
-
-	if ( !Option_IsValidFileName(sFileName) ) {
-		if ( psError ) *psError = xrtStrDup("文件名只能包含字母、数字、下划线或中划线，并以 .json 结尾");
-		return false;
-	}
-
-	if ( bCreate ) {
-		if ( Option_FileExists(sFileName) ) {
-			if ( psError ) *psError = xrtStrDup("配置文件已存在");
-			return false;
-		}
-	} else {
-		if ( !Option_FileExists(sFileName) ) {
-			if ( psError ) *psError = xrtStrDup("配置文件不存在");
-			return false;
-		}
-	}
-
-	if ( !bCreate ) {
-		xvalue* tblOldConfig = Option_LoadFile(sFileName);
-		if ( tblOldConfig == NULL ) {
-			if ( psError ) *psError = xrtStrDup("配置文件不存在或解析失败");
-			return false;
-		}
-		if ( Option_IsLockedConfig(tblOldConfig) ) {
-			xrtValueRelease(tblOldConfig);
-			if ( psError ) *psError = xrtStrDup("该配置文件已锁定，不允许修改结构");
-			return false;
-		}
-		xrtValueRelease(tblOldConfig);
-	}
-
-	if ( !Option_ValidateConfig(sFileName, tblConfig, psError) ) {
-		return false;
-	}
-
-	sFilePath = Option_BuildFilePath(sFileName);
-	iRet = JsonWriteFile(sFilePath, tblConfig, true);
-	xrtFree(sFilePath);
-	if ( !iRet ) {
-		if ( psError ) *psError = xrtStrDup("写入配置文件失败");
-		return false;
-	}
-
-	return Option_RebuildCache(psError);
+	int64 required = ValueInt(config, "authLevel");
+	int64 level = session && xrtValueType(session) == XVALUE_OBJECT ? ValueInt(session, "authLevel") : 0;
+	return required <= 0 || level >= required;
 }
 
+typedef enum { OPTION_CREATE, OPTION_EDIT, OPTION_DELETE } OptionAction;
 
+/* 结构操作只读一次旧定义。读失败不代表文件不存在，创建必须确认路径缺失。 */
+static char* Option_DefinitionPath(str file, xvalue* session, OptionAction action, str* error)
+{
+	char* path = Option_BuildFilePath(file);
+	xvalue* config = path ? JsonParseFile(path) : NULL;
+	const char* reason = NULL;
+	if (!config) {
+		xfileinfo info;
+		bool exists = path && xrtPathStat(path, false, &info);
+		bool missing = path && !exists && xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND;
+		if (missing && action == OPTION_CREATE) return path;
+		if (exists && action == OPTION_CREATE) reason = "配置文件已存在";
+		else reason = missing ? "配置文件不存在" : "配置文件不存在或解析失败";
+	} else if (!Option_CanAccess(config, session)) reason = "权限不足";
+	else if (action == OPTION_CREATE) reason = "配置文件已存在";
+	else if (Option_IsLockedConfig(config)) reason = action == OPTION_DELETE ?
+		"该配置文件已锁定，不允许删除" : "该配置文件已锁定，不允许修改结构";
+	xrtValueRelease(config);
+	if (!reason) return path;
+	if (error) *error = xrtStrDup(reason);
+	xrtFree(path);
+	return NULL;
+}
+
+/* 与正常保存相同的默认文件权限及刷盘顺序，但发布时不得替换并发创建的文件。 */
+static bool Option_CreateDefinition(const char* path, xvalue* config)
+{
+	uint64 id;
+	if (!xrtSecureRandom(&id, sizeof(id))) return false;
+	size_t size = 0;
+	char* text = xrtJsonStringify(config, true, &size);
+	char* temp = text ? xrtFormat("%s/.option-%016llx.tmp", OptionPath, (unsigned long long)id) : NULL;
+	xfileoptions options;
+	xrtFileOptionsInit(&options);
+	options.Flags = XFILE_WRITE | XFILE_CREATE | XFILE_EXCLUSIVE;
+	xfile out = temp ? xrtFileOpen(temp, &options) : NULL;
+	bool ok = out && xrtWriteFull(out, text, size, NULL) && xrtFlush(out);
+	if (out) {
+		ok = xrtClose(out) && ok && xrtPathRename(temp, path, false);
+		if (!ok && !xrtFileDelete(temp)) printf("[option] cannot remove %s\n", temp);
+	}
+	xrtFree(temp);
+	xrtFree(text);
+	return ok;
+}
+
+static bool Option_SaveDefinition(str file, xvalue* config, bool create, xvalue* session, str* error)
+{
+	char* path = Option_DefinitionPath(file, session, create ? OPTION_CREATE : OPTION_EDIT, error);
+	if (!path) return false;
+	bool ok = Option_ValidateConfig(file, config, error);
+	if (ok) {
+		ok = create ? Option_CreateDefinition(path, config) : JsonWriteFile(path, config, true);
+		if (!ok && error) *error = xrtStrDup("写入配置文件失败");
+	}
+	xrtFree(path);
+	return ok && Option_RebuildCache(error);
+}
 
 static int Option_MenuLinked(const char* href)
 {
@@ -892,35 +884,14 @@ static int Option_MenuLinked(const char* href)
 	return rc == SQLITE_ROW ? 1 : rc == SQLITE_DONE ? 0 : -1;
 }
 
-bool Option_DeleteFile(str sFileName, str* psError)
+static bool Option_DeleteFile(str sFileName, xvalue* session, str* psError)
 {
-	xvalue* tblConfig;
-
-	if ( !Option_IsValidFileName(sFileName) ) {
-		if ( psError ) *psError = xrtStrDup("非法的文件名");
-		return false;
-	}
-	if ( !Option_FileExists(sFileName) ) {
-		if ( psError ) *psError = xrtStrDup("配置文件不存在");
-		return false;
-	}
-
-	tblConfig = Option_LoadFile(sFileName);
-	if ( tblConfig == NULL ) {
-		if ( psError ) *psError = xrtStrDup("配置文件不存在或解析失败");
-		return false;
-	}
-	if ( Option_IsLockedConfig(tblConfig) ) {
-		xrtValueRelease(tblConfig);
-		if ( psError ) *psError = xrtStrDup("该配置文件已锁定，不允许删除");
-		return false;
-	}
-	xrtValueRelease(tblConfig);
+	char* path = Option_DefinitionPath(sFileName, session, OPTION_DELETE, psError);
+	if (!path) return false;
 
 	/* 按链接一次清理全部挂载。提交前只改名，数据库忙或拒写时保留原文件。 */
 	char* href = Option_BuildViewHref(sFileName);
-	char* path = Option_BuildFilePath(sFileName);
-	char* staged = path ? xrtFormat("%s.deleting", path) : NULL;
+	char* staged = xrtFormat("%s.deleting", path);
 	bool ok = false;
 	if (href && staged && DB_BeginWrite()) {
 		sqlite3_stmt* stmt = NULL;

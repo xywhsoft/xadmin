@@ -19,9 +19,7 @@ static xvalue* Form_LoadOption(str file, xvalue* session, XS_ResponseObject resp
 		Form_ReplyError(resp, "配置文件不存在或解析失败");
 		return NULL;
 	}
-	int64 required = ValueInt(config, "authLevel");
-	int64 level = session && xrtValueType(session) == XVALUE_OBJECT ? ValueInt(session, "authLevel") : 0;
-	if (required > 0 && level < required) {
+	if (!Option_CanAccess(config, session)) {
 		xrtValueRelease(config);
 		Form_ReplyError(resp, "权限不足");
 		return NULL;

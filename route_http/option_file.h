@@ -178,23 +178,6 @@ void Request_Option_Files(XS_ServerObject objServer, XS_HostObject objHost, XS_R
 }
 
 // 设置文件 CRUD 接口
-/* authLevel 门槛（H2）：/admin/option 的 Request_Option 一直有此校验，本结构化
- * 接口此前漏配——低权"设置管理"可读改高权配置（global.json 含 cp_url/口令）。 */
-static bool OptionFile_CheckAuthLevel(XS_RequestObject objReq, xvalue* objSession, const char* sFileName)
-{
-	xvalue* tblConfig;
-	int64 iRequired = 0, iUser = 0;
-	(void)objReq;
-	tblConfig = Option_LoadFile((str)sFileName);
-	if ( tblConfig == NULL ) return true; /* 不存在交给后续保存流程判定 */
-	iRequired = ValueInt(tblConfig, "authLevel");
-	xrtValueRelease(tblConfig);
-	if ( (objSession != NULL) && (xrtValueType(objSession) == XVALUE_OBJECT) ) {
-		iUser = ValueInt(objSession, "authLevel");
-	}
-	return !((iRequired > 0) && (iUser < iRequired));
-}
-
 void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	(void)objServer;
@@ -208,11 +191,9 @@ void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 		else if (method == XHTTP_METHOD_GET) {
 			xvalue* config = Form_LoadOption(file, objSession, objResp);
 			if (config) OptionFile_ReplyData(objResp, config, "设置文件获取成功");
-		} else if (!OptionFile_CheckAuthLevel(objReq, objSession, file)) {
-			OptionFile_ReplyMessage(objResp, false, "权限不足");
 		} else {
 			str error = NULL;
-			bool ok = Option_DeleteFile(file, &error);
+			bool ok = Option_DeleteFile(file, objSession, &error);
 			OptionFile_ReplyMessage(objResp, ok, ok ? "设置文件删除成功" : error ? error : "删除失败");
 			xrtFree(error);
 		}
@@ -251,13 +232,7 @@ void Request_Option_File(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 			OptionFile_ReplyMessage(objResp, false, "非法的文件名");
 			return;
 		}
-		if ( !OptionFile_CheckAuthLevel(objReq, objSession, sFileName) ) {
-			xrtValueRelease(tblBody);
-			OptionFile_ReplyMessage(objResp, false, "权限不足");
-			return;
-		}
-
-		bOK = Option_SaveDefinition(sFileName, tblData, bCreate, &sError);
+		bOK = Option_SaveDefinition(sFileName, tblData, bCreate, objSession, &sError);
 		xrtValueRelease(tblBody);
 		if ( !bOK ) {
 			OptionFile_ReplyMessage(objResp, false, sError ? sError : (str)"保存失败");
