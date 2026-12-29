@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """attachment 家族功能探针：后台/会员 multipart 上传、列表/详情/保存/删除/统计、
 访问控制（登录/付费/级别）、购买事务与防盗链。"""
-import sys, json, time, uuid, subprocess
+import sys, json, uuid
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import smoke
+from write_regression import db_transaction
 
-PORT = 19302
 
 def multipart(fields, fileField, filename, content):
     b = uuid.uuid4().hex[:16]
@@ -28,19 +28,11 @@ def req(port, method, path, data=None, cookie=None, extra=None):
     return status, body
 
 def main():
+    # The recovery suite imports the multipart helpers above.
+    from mainline_recovery_e2e import server, spare_port
+    PORT = spare_port()
     target = smoke.fixture(PORT)
-    log = open(target / 'att-probe.log', 'wb')
-    proc = subprocess.Popen([str(smoke.ROOT / 'xs.exe'), str(target / 'xs.json')], cwd=smoke.ROOT,
-                            stdout=log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
-    try:
-        for _ in range(60):
-            if proc.poll() is not None:
-                raise RuntimeError('server died: ' + open(target / 'att-probe.log', errors='replace').read()[-2000:])
-            try:
-                if smoke.request(PORT, 'GET', '/admin/login')[0] == 200: break
-            except OSError: pass
-            time.sleep(0.2)
-
+    with server(target, PORT):
         r = smoke.request
         s, h, b = r(PORT, 'POST', '/admin/login', {'username': smoke.USER,
             'password': smoke.client_hash(smoke.USER, smoke.PASSWORD)})
@@ -104,11 +96,9 @@ def main():
         # 买家余额不足（新会员 0 余额）→ 拒绝
         s, b = req(PORT, 'POST', '/api/v1/attachment/purchase', {'xid': paid_xid}, cookie=bck)
         assert not json.loads(b)['result'], b
-        # 充值（直改库模拟），卖家分成为 90%
-        import sqlite3
-        with sqlite3.connect(target / 'data/db/main.db') as db:
+        # 充值（直改库模拟）
+        with db_transaction(target / 'data/db/main.db') as db:
             db.execute('UPDATE member SET balance = 100 WHERE username = ?', (buyer,))
-            db.commit()
             seller_id = db.execute('SELECT id FROM member WHERE username = ?', (seller,)).fetchone()[0]
             buyer_id = db.execute('SELECT id FROM member WHERE username = ?', (buyer,)).fetchone()[0]
         # 未购买访问付费附件 → 402
@@ -117,7 +107,7 @@ def main():
         # 购买 → 成功，余额 90，卖家 +9
         s, b = req(PORT, 'POST', '/api/v1/attachment/purchase', {'xid': paid_xid}, cookie=bck)
         assert json.loads(b)['result'], b
-        with sqlite3.connect(target / 'data/db/main.db') as db:
+        with db_transaction(target / 'data/db/main.db') as db:
             bal = db.execute('SELECT balance FROM member WHERE id = ?', (buyer_id,)).fetchone()[0]
             sbal = db.execute('SELECT balance FROM member WHERE id = ?', (seller_id,)).fetchone()[0]
             orders = db.execute('SELECT COUNT(*) FROM attachmentOrder WHERE attachmentXid = ?', (paid_xid,)).fetchone()[0]
@@ -149,11 +139,7 @@ def main():
         for p in ('/admin/view/attachment', '/admin/view/attachment/upload', '/admin/view/attachment/edit', '/admin/view/attachment/stats'):
             assert req(PORT, 'GET', p, cookie=ck)[0] == 200, p
         print('ATTACHMENT PROBE PASS')
-    finally:
-        proc.terminate()
-        try: proc.wait(timeout=10)
-        except Exception: proc.kill()
-        print('fixture:', target)
+
 
 if __name__ == '__main__':
     main()
