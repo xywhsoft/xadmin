@@ -423,6 +423,15 @@ def main():
         sql("INSERT INTO sched_run_log(taskId,status,startTime,stderrText) VALUES(?,'success',?,'50%_ok'),"
             "(?,'success',?,'500OK')", (once, stamp + 1000000, once, stamp))
         filters = dict(taskId=once, status='success', startFrom=start, startTo=start, keyword='50%_ok')
+        # A newer ID can have an earlier timestamp. Paginate and export by descending ID.
+        window = dict(startFrom=start, startTo=start, status='success')
+        expected = [row[0] for row in sql("SELECT id FROM sched_run_log WHERE status='success' "
+                                        "AND startTime BETWEEN ? AND ? ORDER BY id DESC", (stamp, stamp+999999))]
+        assert len(expected) == 3
+        page = admin('GET', logs + '?limit=1&page=2&' + urlencode(window))
+        assert page['count'] == 3 and [row['id'] for row in page['data']] == expected[1:2]
+        code, _, raw = request(port, 'GET', logs + '/export?' + urlencode(window), cookie=cookie)
+        assert code == 200 and [row['id'] for row in json.loads(raw)] == expected
         query = urlencode(filters)
         found = admin('GET', logs + '?' + query)
         assert found['count'] == 2 and len(found['data']) == 2

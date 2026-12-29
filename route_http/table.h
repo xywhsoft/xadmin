@@ -11,6 +11,7 @@ typedef struct TableQuery {
 	const char* message;
 	bool (*extra)(xvalue*);
 	int64 maxLimit; /* 省略时按后台列表的 100 条上限处理。 */
+	const char* lookupTable; /* 可选，先分页取 ID，再按主键读取大字段。 */
 } TableQuery;
 
 /* 请求体和进程输出按字节保存。仅非 UTF-8 值改用 Base64，并在同一行标明编码。 */
@@ -93,8 +94,15 @@ static bool Table_Bind(sqlite3_stmt* stmt, const TableQuery* query, int64 limit,
 
 static sqlite3_stmt* Table_Prepare(const TableQuery* query, int64 limit, int64 offset)
 {
-	sqlite3_stmt* stmt = query->prepared ? (limit ? query->prepared->rows : query->prepared->total) :
-		DB_PageSQL(limit ? query->columns : "COUNT(*)", query->source, "", limit ? query->order : NULL, 0);
+	sqlite3_stmt* stmt;
+	if (query->prepared) stmt = limit ? query->prepared->rows : query->prepared->total;
+	else if (limit && query->lookupTable) {
+		char sql[1024];
+		int n = snprintf(sql, sizeof(sql),
+			"SELECT %s FROM %s WHERE id IN (SELECT id FROM %s ORDER BY %s LIMIT ? OFFSET ?) ORDER BY %s",
+			query->columns, query->lookupTable, query->source, query->order, query->order);
+		stmt = n > 0 && n < (int)sizeof(sql) ? XA_SQL(sql) : NULL;
+	} else stmt = DB_PageSQL(limit ? query->columns : "COUNT(*)", query->source, "", limit ? query->order : NULL, 0);
 	if (!stmt) return NULL;
 	if (Table_Bind(stmt, query, limit, offset)) return stmt;
 	Table_Close(query, stmt);

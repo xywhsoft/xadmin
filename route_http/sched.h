@@ -583,6 +583,9 @@ static bool Sched_LogQuery(XS_RequestObject req, SchedLogFilter* f, bool clear, 
 	q->filters[4] = f->logId;
 	q->order = "id DESC";
 	q->source = "sched_run_log";
+	/* 双边时间范围可在 (startTime,status) 索引中完成筛选，只排序 ID。 */
+	if (*f->from && *f->to && q->id <= 0 && !*f->keyword && !*f->logId)
+		q->lookupTable = q->source;
 	if (q->id <= 0 && !*f->status && !*f->from && !*f->to && !*f->keyword && !*f->logId) return true;
 	int size = snprintf(f->source, sizeof(f->source), "sched_run_log WHERE 1%s%s%s%s%s%s",
 		q->id > 0 ? " AND taskId=?" : "", *f->status ? " AND status=?" : "",
