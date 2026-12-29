@@ -325,7 +325,7 @@ def main(tls=False):
             assert not sql("SELECT 1 FROM sqlite_master WHERE name='mail_template'")
             assert not sql("SELECT 1 FROM menu WHERE href='/admin/view/member/mail'")
         sql(f'DROP TABLE {name}')
-    with server(target, port):
+    with smoke.limited_json(target, 65536), server(target, port):
         indexes = {row[1] for row in sql('PRAGMA index_list(notify_recipient)')}
         assert 'idx_notify_inbox' in indexes and 'idx_notify_recipient_member' not in indexes
         assert 'idx_notify_recipient_message' in indexes
@@ -379,6 +379,12 @@ def main(tls=False):
         # Conversion failures must not publish an incomplete row or a successful null detail.
         detail = f'/api/v1/notify/detail?id={rid}'
         message = (lst['data'][0]['messageId'],)
+        # Both a raw oversize title and one expanded by escaping return the same JSON error.
+        for title in ('x' * 65536, '&' * 14000):
+            sql('UPDATE notify_message SET title=? WHERE id=?', (title, *message))
+            s, h, b = r(port, 'GET', detail, extra_headers=bearer)
+            assert s == 500 and h['Cache-Control'] == 'no-store'
+            assert json.loads(b) == {'code': 500, 'msg': 'Could not encode response', 'data': None}
         for invalid in ('FF', '26FF'):  # ordinary text and the HTML escaping path
             sql(f"UPDATE notify_message SET title=CAST(X'{invalid}' AS TEXT) WHERE id=?", message)
             for path in (detail, '/api/v1/notify/list', '/admin/member/notify'):

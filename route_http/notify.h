@@ -144,8 +144,9 @@ void API_Notify_Detail(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"code\":400,\"msg\":\"缺少有效的消息 ID\"}", 0);
 		return;
 	}
-	if (!Notify_MemberDetail(ValueInt(objSession, "id"), id, &row)) {
-		XA_Reply(objResp, 500, "Inbox query failed", NULL, NULL);
+	const char* error = Notify_MemberDetail(ValueInt(objSession, "id"), id, Http_JsonConfig(objResp).MaxOutputBytes, &row);
+	if (error) {
+		XA_Reply(objResp, 500, error, NULL, NULL);
 	} else if (!row) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"code\":404,\"msg\":\"消息不存在\"}", 0);
 	} else if (!XA_Reply(objResp, 200, "success", row, NULL) && !objResp->replied) {

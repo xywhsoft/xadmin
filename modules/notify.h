@@ -196,7 +196,7 @@ static int64 Notify_UnreadCount(int64 memberId)
 	return count;
 }
 
-static bool Notify_MemberDetail(int64 memberId, int64 recipientId, xvalue** row)
+static const char* Notify_MemberDetail(int64 memberId, int64 recipientId, size_t limit, xvalue** row)
 {
 	sqlite3_stmt* stmt = XA_SQL(
 		"SELECT r.id, r.messageId, r.isRead, r.readTime, m.title, m.content, m.type, m.actionUrl, m.createTime "
@@ -205,15 +205,20 @@ static bool Notify_MemberDetail(int64 memberId, int64 recipientId, xvalue** row)
 	*row = NULL;
 	int rc = stmt && sqlite3_bind_int64(stmt, 1, recipientId) == SQLITE_OK &&
 		sqlite3_bind_int64(stmt, 2, memberId) == SQLITE_OK ? sqlite3_step(stmt) : SQLITE_ERROR;
-	bool ok = rc == SQLITE_DONE;
+	const char* error = rc == SQLITE_DONE ? NULL : "Inbox query failed";
 	if (rc == SQLITE_ROW) {
 		xjsonwriteconfig config;
 		xrtJsonWriteConfigInit(&config);
-		*row = ValueObject();
-		ok = *row && Notify_FillRow(*row, stmt, &config.MaxOutputBytes);
+		/* Raw title and body already give a lower bound before HTML/JSON escaping.
+		 * Keep the existing distinction between row and transport limits. */
+		size_t bytes = (size_t)sqlite3_column_bytes(stmt, 4) + sqlite3_column_bytes(stmt, 5);
+		if (bytes < limit) {
+			*row = ValueObject();
+			if (*row && Notify_FillRow(*row, stmt, &config.MaxOutputBytes)) error = NULL;
+		} else if (bytes < config.MaxOutputBytes) error = "Could not encode response";
 	}
 	sqlite3_finalize(stmt);
-	return ok;
+	return error;
 }
 
 static bool Notify_BindTargets(sqlite3_stmt* stmt, int64 memberId, const char* json, size_t size)
