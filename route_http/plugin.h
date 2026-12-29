@@ -68,16 +68,20 @@ void Request_Plugin_List(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	Http_ReplyJsonOwn(objResp, HTTP_CT_JSON, tblRet);
 }
 
+static PluginInstance* PluginRoute_Query(XS_RequestObject req)
+{
+	char name[PLUGIN_NAME_MAX + 1]; /* 多读一个字节，避免把长名称截成有效 xid。 */
+	int size = xsReqQueryValue(req, "name", name, sizeof(name));
+	return size > 0 && size < PLUGIN_NAME_MAX ? Plugin_Find(name) : NULL;
+}
+
 void Request_Plugin_Get(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char sName[PLUGIN_NAME_MAX] = {0};
-	PluginInstance* inst;
+	PluginInstance* inst = PluginRoute_Query(objReq);
 	xvalue* tblData;
 	xvalue* tblRet;
 	(void)objServer; (void)objHost; (void)objSession;
 
-	xsReqQueryValue(objReq, "name", sName, sizeof(sName));
-	inst = Plugin_Find(sName);
 	if (!inst) {
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Plugin not found\"}", 0);
 		return;
@@ -102,12 +106,13 @@ static PluginInstance* PluginRoute_Target(XS_RequestObject req, XS_ResponseObjec
 		PluginRoute_SendResult(resp, false, "请求方法不允许");
 		return NULL;
 	}
-	char query[PLUGIN_NAME_MAX + 1] = {0}; /* 保留超长标识的第一个越界字符以拒绝截断。 */
-	xsReqQueryValue(req, "name", query, sizeof(query));
-	xvalue* body = query[0] ? NULL : JsonParseN((str)xsReqBody(req), xsReqBodyLen(req));
-	const char* name = query[0] ? query : ValueText(body, "name");
+	/* 只有省略或留空的查询参数才允许回退到正文。 */
+	char local[PLUGIN_NAME_MAX], *query = Table_Filter(req, "name", local, sizeof(local));
+	xvalue* body = query && !*query ? JsonParseN((str)xsReqBody(req), xsReqBodyLen(req)) : NULL;
+	const char* name = body ? XA_Text(body, "name", PLUGIN_NAME_MAX - 1) : query;
 	bool valid = Plugin_XidValid(name);
 	PluginInstance* inst = valid ? Plugin_Find(name) : NULL;
+	if (query != local) xrtFree(query);
 	xrtValueRelease(body);
 	if (inst && !inst->compiling) return inst;
 	PluginRoute_SendResult(resp, false, !valid ? "缺少插件 xid" :
@@ -171,16 +176,13 @@ void Request_Plugin_Reload(XS_ServerObject objServer, XS_HostObject objHost, XS_
 
 void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char sName[PLUGIN_NAME_MAX] = {0};
 	xvalue* tblBody;
-	str sNameValue;
 	PluginInstance* inst;
 	(void)objServer; (void)objHost; (void)objSession;
 
 	if (xsReqMethodID(objReq) == XHTTP_METHOD_GET) {
 		/* v1 契约补齐：返回当前生效配置 */
-		xsReqQueryValue(objReq, "name", sName, sizeof(sName));
-		inst = sName[0] ? Plugin_Find(sName) : NULL;
+		inst = PluginRoute_Query(objReq);
 		if (!inst) { PluginRoute_SendResult(objResp, false, "插件不存在"); return; }
 		{
 			xvalue* tblRet = ValueObject();
@@ -201,9 +203,8 @@ void Request_Plugin_Settings(XS_ServerObject objServer, XS_HostObject objHost, X
 		xrtValueRelease(tblBody);
 		return;
 	}
-	sNameValue = ValueText(tblBody, "name");
-	inst = Plugin_Find(sNameValue);
-	if (!inst || !sNameValue || !Plugin_XidValid(sNameValue)) {
+	inst = Plugin_Find(XA_Text(tblBody, "name", PLUGIN_NAME_MAX - 1));
+	if (!inst) {
 		PluginRoute_SendResult(objResp, false, "插件不存在");
 		xrtValueRelease(tblBody);
 		return;

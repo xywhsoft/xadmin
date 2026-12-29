@@ -87,7 +87,7 @@ def main():
         (legacy, legacy, str(site / 'plugin_data' / legacy), str(site / 'db/plugin' / legacy / 'plugin.db')))
 
     # Skip one runtime insert without an SQL error. Its package must roll back independently.
-    retry = 'catalog-retry'
+    retry = 'catalog-retry'.ljust(63, 'x')
     manifest = site / 'plugin' / xid / 'plugin.json'
     candidate = site / 'plugin' / retry
     candidate.mkdir()
@@ -120,6 +120,11 @@ def main():
 
         original = listing()
         assert retry not in original
+        bad = xid + '\0suffix'
+        submit('/admin/plugin/settings', {'name': bad, 'config': {'welcomeMessage': 'wrong plugin'}}, False)
+        submit('/admin/plugin/enable', {'name': bad}, False)
+        submit('/admin/plugin/enable?name=invalid%00suffix', {'name': xid}, False)
+        assert not path.exists() and listing()[xid] == original[xid]
         status = 'pending-' + 'x' * 36
         sql('UPDATE plugin_runtime SET status=?,active_generation=3000000000 WHERE xid=?', (status, xid))
         assert listing()[xid] == dict(original[xid], status=status, generation=3000000000)
@@ -240,6 +245,12 @@ def main():
         assert request(port, 'GET', fallback, cookie=cookie)[0] == 403
         refreshed = listing()
         assert refreshed[retry]['status'] == 'discovered'
+        for endpoint in ('get', 'settings'):
+            for suffix in ('', 'extra', '%61'):
+                name = retry if suffix == 'extra' else retry.replace('x', '%78')
+                url = '/admin/plugin/' + endpoint + '?name=' + name + suffix
+                status, _, raw = request(port, 'GET', url, cookie=cookie)
+                assert status == 200 and json.loads(raw)['result'] is (not suffix)
         assert sql('SELECT manifest_json FROM plugin_package WHERE xid=?', (xid,)) == [(manifest.read_text(encoding='utf-8'),)]
         row = refreshed[xid]
         assert row['title'] == title
