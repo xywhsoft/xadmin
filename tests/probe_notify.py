@@ -524,16 +524,19 @@ def main(tls=False):
 
         for table in ('notify_message', 'notify_recipient', 'mail_task'):
             condition = '' if table == 'notify_message' else 'WHEN NEW.memberId=9101'
-            for action in ('IGNORE', "ABORT,'fixture'"):
+            for action in ('IGNORE', "ABORT,'fixture'", "FAIL,'fixture'"):
                 before = counts()
                 sql(f'CREATE TRIGGER skip BEFORE INSERT ON {table} {condition} BEGIN SELECT RAISE({action}); END')
                 send('users', f'{mid},9101', mail=table == 'mail_task', ok=False)
                 if table == 'notify_recipient':
+                    send('single', '9101', ok=False)
+                    send('groups', f'{group},2,2', ok=False)
                     send('all', ok=False)
                 assert counts() == before
                 sql('DROP TRIGGER skip')
         sql('UPDATE member SET status=0')
         before = counts()
+        send('groups', f'{group},2', ok=False)
         send('all', ok=False)
         assert counts() == before
         print('PASS notification lifecycle, ordered unique recipients, isolated mail queue, send and batch update rollback')

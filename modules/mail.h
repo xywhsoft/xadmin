@@ -623,7 +623,7 @@ static bool Mail_CreateTasks(const char* sendType, const char* memberIds, const 
 		if (outMessage) *outMessage = xrtStrDup("邮件主题和内容不能为空");
 		return false;
 	}
-	recipients = Notify_OpenRecipients(sendType, memberIds, groupIds);
+	recipients = Notify_OpenRecipients(sendType, memberIds, groupIds, NULL);
 	if (!recipients || !DB_BeginWrite()) {
 		sqlite3_finalize(recipients);
 		if (outMessage) *outMessage = xrtStrDup("收件人构建失败");
