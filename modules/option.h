@@ -1,9 +1,4 @@
 
-typedef struct OptionNamespaceCheckContext {
-	str sNamespace;
-	str sExcludeFileName;
-} OptionNamespaceCheckContext;
-
 static str Option_StrOrEmpty(str sText)
 {
 	return sText ? sText : (str)"";
@@ -370,49 +365,6 @@ static const char* Option_JsonName(const char* path)
 		xrtStrCaseEqual(parts.Ext, XRT_STR_LITERAL(".json")) ? parts.Name.Data : NULL;
 }
 
-int Option_CountFields(xvalue* tblConfig)
-{
-	int iCount = 0;
-	xvalue* arrClassList = ValueGet(tblConfig, "classList");
-
-	if ( (arrClassList == NULL) || (xrtValueType(arrClassList) != XVALUE_ARRAY) ) {
-		return 0;
-	}
-
-	for ( uint32 i = 0; i < ValueCount(arrClassList); i++ ) {
-		xvalue* tblClass = xrtValueArrayGet(arrClassList, i);
-		xvalue* arrOptions;
-
-		if ( (tblClass == NULL) || (xrtValueType(tblClass) != XVALUE_OBJECT) ) {
-			continue;
-		}
-
-		arrOptions = ValueGet(tblClass, "options");
-		if ( (arrOptions == NULL) || (xrtValueType(arrOptions) != XVALUE_ARRAY) ) {
-			continue;
-		}
-
-		iCount += (int)ValueCount(arrOptions);
-	}
-
-	return iCount;
-}
-
-
-
-int Option_CountGroups(xvalue* tblConfig)
-{
-	xvalue* arrClassList = ValueGet(tblConfig, "classList");
-
-	if ( (arrClassList == NULL) || (xrtValueType(arrClassList) != XVALUE_ARRAY) ) {
-		return 0;
-	}
-
-	return (int)ValueCount(arrClassList);
-}
-
-
-
 bool Option_IsLockedConfig(xvalue* tblConfig)
 {
 	if ( (tblConfig == NULL) || (xrtValueType(tblConfig) != XVALUE_OBJECT) ) {
@@ -454,16 +406,49 @@ static bool Option_MergeValues(xvalue* cache, const char* ns, xvalue* values)
 		ValueSetOwn(cache, ns, xrtValueClone(values));
 }
 
-/* 即便大小、修改时间都没变也要比较内容。仅在本轮原文预算内复用解析结果。 */
+static xvalue* Option_FileInfo(const char* file, xvalue* config)
+{
+	xvalue* classes = config ? ValueGet(config, "classList") : NULL;
+	size_t groups = xrtValueType(classes) == XVALUE_ARRAY ? ValueCount(classes) : 0;
+	size_t fields = 0;
+	for (size_t i = 0; i < groups; ++i) {
+		xvalue* group = xrtValueArrayGet(classes, i);
+		if (xrtValueType(group) != XVALUE_OBJECT) continue;
+		xvalue* options = ValueGet(group, "options");
+		if (xrtValueType(options) == XVALUE_ARRAY) fields += ValueCount(options);
+	}
+	const char* title = config ? ValueText(config, "title") : NULL;
+	bool locked = Option_IsLockedConfig(config);
+	xvalue* row = ValueObject();
+	bool ok = row && ValueSetText(row, "file", file) &&
+		ValueSetBool(row, "locked", locked) && ValueSetBool(row, "canDelete", !locked) &&
+		ValueSetBool(row, "canEditDefinition", !locked) && ValueSetText(row, "title", title ? title : file) &&
+		ValueSetText(row, "namespace", config ? ValueText(config, "namespace") : "") &&
+		ValueSetText(row, "desc", config ? ValueText(config, "desc") : "配置文件解析失败") &&
+		ValueSetInt(row, "authLevel", config ? ValueInt(config, "authLevel") : 0) &&
+		ValueSetInt(row, "groupCount", groups) && ValueSetInt(row, "fieldCount", fields);
+	if (ok) return row;
+	xrtValueRelease(row);
+	return NULL;
+}
+
+/* 即便大小、修改时间都没变也要比较内容。匹配到的缓存项为借用引用。 */
+static xvalue* Option_MatchSource(const char* name, const void* text, size_t size)
+{
+	xvalue* item = G_OptionSources ? ValueGet(G_OptionSources, name) : NULL;
+	xbytesview old;
+	return item && xrtValueGetBytes(ValueGet(item, "source"), &old) &&
+		size == old.Size && !memcmp(text, old.Data, size) ? item : NULL;
+}
+
 static bool Option_CacheFile(xvalue* cache, xvalue* sources, size_t* remaining, const char* name, const char* path)
 {
 	size_t size = 0;
 	bytes text = xrtFileReadAll(path, &size);
 	if (!text) return false;
 	bool keep = size <= *remaining;
-	xvalue* item = keep && G_OptionSources ? ValueGet(G_OptionSources, name) : NULL;
-	xbytesview old;
-	if (item && xrtValueGetBytes(ValueGet(item, "source"), &old) && size == old.Size && !memcmp(text, old.Data, size)) {
+	xvalue* item = keep ? Option_MatchSource(name, text, size) : NULL;
+	if (item) {
 		xrtFree(text);
 		*remaining -= size;
 		return ValueSetRef(sources, name, item) &&
@@ -486,6 +471,11 @@ static bool Option_CacheFile(xvalue* cache, xvalue* sources, size_t* remaining, 
 			item = ValueObject();
 			ok = item && ValueSetOwn(sources, name, item) && ValueSetText(item, "namespace", ns) &&
 				ValueSetOwn(item, "source", xrtValueBytesTake(&text, size)) && ValueSetRef(item, "values", values);
+			/* 只为较大的定义保留列表行。分配失败时仍可在列举时从原文重建。 */
+			if (ok && size >= 1024) {
+				xvalue* info = Option_FileInfo(name, config);
+				if (info) ValueSetOwn(item, "info", info);
+			}
 		}
 		ok = ok && Option_CacheValues(values, config) && Option_MergeValues(cache, ns, values);
 		xrtValueRelease(values);
@@ -515,61 +505,53 @@ static bool Option_BuildCache(xvalue* cache, xvalue* sources)
 	return rc == XDIR_NEXT_END;
 }
 
-/* 格式损坏的旧定义仍可出现在列表里。文件不可读时不能断言命名空间可用。 */
-static bool Option_ReadDefinitionFile(const char* path, xvalue** config)
+typedef struct {
+	xvalue* files;
+	const char* exclude;
+	const char* ns;
+} OptionScan;
+
+/* 列表的菜单信息每次重查，只缓存文件自身的字段。命名空间检查无须构建列表项。 */
+static int Option_ScanFile(const char* path, size_t length, bool directory, void* context)
 {
+	(void)length;
+	OptionScan* scan = context;
+	const char* file = directory ? NULL : Option_JsonName(path);
+	if (!file || (scan->exclude && !strcmp(file, scan->exclude))) return 0;
 	size_t size = 0;
 	bytes text = xrtFileReadAll(path, &size);
-	if (!text) return false;
-	*config = xrtJsonParse(xrtStrViewN((char*)text, size));
-	bool ok = *config || xrtErrorKind(xrtGetError()) != XERR_MEMORY;
+	if (!text) return -1;
+	xvalue* item = Option_MatchSource(file, text, size);
+	xvalue* info = item ? ValueGet(item, "info") : NULL;
+	if (item && (!scan->files || info)) {
+		xrtFree(text);
+		if (!scan->files) return !strcmp(ValueText(item, "namespace"), scan->ns);
+		xvalue* row = xrtValueClone(info);
+		return row && ValueArrayOwn(scan->files, row) ? 0 : -1;
+	}
+
+	/* 格式损坏的旧定义仍可列出。文件不可读时不能断言命名空间可用。 */
+	xvalue* config = xrtJsonParse(xrtStrViewN((char*)text, size));
+	bool failed = !config && xrtErrorKind(xrtGetError()) == XERR_MEMORY;
 	xrtFree(text);
-	return ok;
-}
-
-static int Option_CheckNamespaceProc(const char* path, size_t size, bool directory, void* context)
-{
-	(void)size;
-	OptionNamespaceCheckContext* check = context;
-	const char* file = directory ? NULL : Option_JsonName(path);
-	if (!file || (check->sExcludeFileName && !strcmp(file, check->sExcludeFileName))) return false;
-	xvalue* config;
-	if (!Option_ReadDefinitionFile(path, &config)) return -1;
-	const char* ns = config ? ValueText(config, "namespace") : NULL;
-	bool found = ns && !strcmp(ns, check->sNamespace);
+	if (failed) return -1;
+	int rc;
+	if (scan->files) {
+		xvalue* row = Option_FileInfo(file, config);
+		rc = row && ValueArrayOwn(scan->files, row) ? 0 : -1;
+	} else {
+		const char* ns = config ? ValueText(config, "namespace") : NULL;
+		rc = ns && !strcmp(ns, scan->ns);
+	}
 	xrtValueRelease(config);
-	return found;
-}
-
-static int Option_ListFilesProc(const char* path, size_t size, bool directory, void* context)
-{
-	(void)size;
-	const char* file = directory ? NULL : Option_JsonName(path);
-	if (!file) return false;
-	xvalue* config;
-	if (!Option_ReadDefinitionFile(path, &config)) return -1;
-	const char* title = config ? ValueText(config, "title") : NULL;
-	bool locked = Option_IsLockedConfig(config);
-	xvalue* row = ValueObject();
-	bool ok = row && ValueSetText(row, "file", file) &&
-		ValueSetBool(row, "locked", locked) && ValueSetBool(row, "canDelete", !locked) &&
-		ValueSetBool(row, "canEditDefinition", !locked) && ValueSetText(row, "title", title ? title : file) &&
-		ValueSetText(row, "namespace", config ? ValueText(config, "namespace") : "") &&
-		ValueSetText(row, "desc", config ? ValueText(config, "desc") : "配置文件解析失败") &&
-		ValueSetInt(row, "authLevel", config ? ValueInt(config, "authLevel") : 0) &&
-		ValueSetInt(row, "groupCount", config ? Option_CountGroups(config) : 0) &&
-		ValueSetInt(row, "fieldCount", config ? Option_CountFields(config) : 0);
-	xrtValueRelease(config);
-	if (ok) ok = ValueArrayOwn(context, row);
-	else xrtValueRelease(row);
-	return ok ? 0 : -1;
+	return rc;
 }
 
 xvalue* Option_ListFiles()
 {
-	xvalue* files = ValueArray();
-	if (files && !DirScanChecked(OptionPath, false, Option_ListFilesProc, files)) return files;
-	xrtValueRelease(files);
+	OptionScan scan = {.files=ValueArray()};
+	if (scan.files && !DirScanChecked(OptionPath, false, Option_ScanFile, &scan)) return scan.files;
+	xrtValueRelease(scan.files);
 	return NULL;
 }
 
@@ -589,8 +571,8 @@ bool Option_ValidateConfig(str sFileName, xvalue* tblConfig, str* psError)
 		if ( psError ) *psError = xrtStrDup("namespace 不能为空");
 		return false;
 	}
-	OptionNamespaceCheckContext check = {sNamespace, sFileName};
-	int rc = DirScanChecked(OptionPath, false, Option_CheckNamespaceProc, &check);
+	OptionScan check = {.ns=sNamespace, .exclude=sFileName};
+	int rc = DirScanChecked(OptionPath, false, Option_ScanFile, &check);
 	if (rc) {
 		if (psError) *psError = xrtStrDup(rc < 0 ? "读取配置文件失败，无法检查 namespace" : "namespace 已被其他配置文件占用");
 		return false;

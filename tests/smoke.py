@@ -621,13 +621,21 @@ def checks(port, target, protected=False, functional_only=False):
     stamp = time.time_ns()
     for char in ('a', 'b'):
         value = [None, {'v': char + '\0b'}]
-        sample = {'namespace': 'nested', 'classList': [{'options': [{'name': 'data', 'value': value}]}]}
+        sample = {'namespace': 'nested', 'title': char, 'desc': 'x' * 1100,
+                  'classList': [{'options': [{'name': 'data', 'value': value}]}]}
         source.write_text(json.dumps(sample), encoding='utf-8')
         os.utime(source, ns=(stamp, stamp))
+        listed = json.loads(request(port, 'GET', '/admin/option/files', cookie=cookie)[2])['data']
+        assert next(x for x in listed if x['file'] == source.name)['title'] == char
         change = {'file': 'example.json', 'data': example_values}
         assert json.loads(request(port, 'POST', '/admin/option', change, cookie)[2])['result']
         cache = json.loads(request(port, 'GET', '/admin/trace/option', cookie=cookie)[2])['data']
         assert cache['nested']['data'] == value
+    source.write_text(json.dumps(dict(sample, namespace='edited')), encoding='utf-8')
+    os.utime(source, ns=(stamp, stamp))
+    conflict = {'file': 'unused.json', 'data': dict(definition, namespace='edited')}
+    assert not json.loads(request(port, 'POST', api, conflict, cookie)[2])['result']
+    assert not (source.parent / 'unused.json').exists()
     source.unlink()
     status, _, body = request(port, 'POST', '/admin/option/file',
                               {'file': 'smoke_opt2.json', 'data': definition}, cookie=cookie)
