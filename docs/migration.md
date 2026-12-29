@@ -276,7 +276,7 @@ UnregisterRoute 的 DictRemove 后使用悬垂 Path 指针（UAF，本地指针�
 
 **关键决策与落点**：
 - **值/时间/杂项方言**（~2400 调用点）：`tests/native_convert.py` 机械变换 + 语义点手改。表访问走新的 `modules/value_util.h`（原生语义薄包装：无 keylen、无 take 双义、Get 借用/SetOwn 消费），时间走 `TimeText`（xrtTimeLocal+xrtDateTimeFormat 本地格式化），令牌/十六进制/解析走 `modules/util.h`
-- **DB 时间单位**：v1"公元零年本地日历秒"→ xtime（Unix 微秒）。`DB_MigrateTimeUnits()` 首次启动一次性换算全部时间列（PRAGMA user_version=2 幂等防重，v1 值域区间 WHERE 双保险）；历史行本地时差按当前时区近似（≤1h）。输出侧原本就全部经 TimeText 格式化为字符串，前端无感知
+- **DB 时间单位**　`DB_MigrateTimeUnits()` 将 v1 的本地日历秒换算为 Unix 微秒，历史时差按升级时的本地时差近似。主库 `PRAGMA user_version=3` 补转 `notify_recipient.createTime`、`mail_task.updateTime/sendTime` 以及 `mail_template`、`standalone_page` 的创建和更新时间。版本 2 仅检查这七列，更早的库同时执行原有转换。只更新大于 62167219200 且小于 64000000000 的旧值。升级前请备份主库并为一次性扫描和写事务预留时间及磁盘空间。数据与版本号一起提交，失败后可重试。
 - **会话单位**：_expireTime/_activeTime 改微秒（Create/Extend 内 ×1000000）；guard 冷却与注册间隔（R2）同改；旧会话自然失效（一次性重登）
 - **dict → xrtMap**：XA_Dict* → xrtMap*(xbytesview 键)；遍历回调协议 (Dict_Key*,void*,void*) → (xbytesview,void*,void*)，宿主 MapWalk/ValueWalk 为原生迭代器薄包装；目录扫描 v1 五参回调 → DirScan 四参（util.h）
 - **SDK 收敛**：plugin_sdk/xs_plugin.h 317→215 行，纯 ABI v4 + 9 个应用级请求/回复原语；注入表 108→31 项（27 ABI + HttpReplyFormat/LoadPage/xsHttpReplyAuto/Format/xsReqMethodID/xsReqQueryValue/XAdmin_PluginReqHeader/XAdmin_ReqBody/Len）。全部 xrt 原生符号由 xsCreateTCC 预置提供，不再重复注册

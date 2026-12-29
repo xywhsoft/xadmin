@@ -230,7 +230,42 @@ def route_recovery():
     print('PASS route synchronization rollback, legacy rows and restart')
 
 
+def time_recovery():
+    # v2 converted mail creation times, but left the send time in local calendar seconds.
+    for version in (0, 2):
+        port = spare_port()
+        site = fixture(port)
+        now = 1767225600
+        legacy = now + 62167219200 + int(datetime.now().astimezone().utcoffset().total_seconds())
+        us = now * 1000000
+        with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+            db.executescript(f"""
+                PRAGMA user_version={version};
+                INSERT INTO mail_task(status,createTime,updateTime,sendTime)
+                    VALUES('success',{us if version else legacy},{legacy+1},{legacy+2});
+                INSERT INTO notify_recipient(createTime,readTime) VALUES({legacy},0);
+                INSERT INTO standalone_page(createTime,updateTime) VALUES({legacy},{us+123});
+                CREATE TABLE mail_template(id INTEGER PRIMARY KEY,createTime INTEGER,updateTime INTEGER);
+                INSERT INTO mail_template(createTime,updateTime) VALUES({legacy},0);
+                CREATE TRIGGER stop_conversion BEFORE UPDATE OF createTime ON standalone_page
+                    BEGIN SELECT RAISE({"IGNORE" if version else "ABORT,'fixture'"}); END;
+            """)
+            with server(site, port, ready_status=503):
+                assert db.execute('PRAGMA user_version').fetchone() == (version,)
+                assert db.execute('SELECT updateTime,sendTime FROM mail_task').fetchone() == (legacy+1, legacy+2)
+            db.execute('DROP TRIGGER stop_conversion')
+            with server(site, port):
+                assert db.execute('PRAGMA user_version').fetchone() == (3,)
+                assert db.execute('SELECT createTime,updateTime,sendTime FROM mail_task').fetchone() == (
+                    us, us+1000000, us+2000000)
+                assert db.execute('SELECT createTime,readTime FROM notify_recipient').fetchone() == (us, 0)
+                assert db.execute('SELECT createTime,updateTime FROM mail_template').fetchone() == (us, 0)
+                assert db.execute('SELECT createTime,updateTime FROM standalone_page').fetchone() == (us, us+123)
+    print('PASS time migration from legacy and v2, rollback, mixed units and unset fields')
+
+
 def main():
+    time_recovery()
     route_recovery()
     install_recovery()
     install_recovery(legacy_empty=True)

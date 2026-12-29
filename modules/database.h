@@ -20,16 +20,11 @@ static void DB_Unit(void)
 	printf("        DB_Unit close=%d\n", rc);
 }
 
-/* 攻击评审 F2：v1 库的 uris 表没有 maskBody 列，首次启动幂等补列。
- * 列仅作记录（新路由 INSERT 写入初始值），运行时以注册参数为权威。 */
-
-/* 时间单位迁移：v1 库以"公元零年起算的本地日历秒"记录时间；原生应用统一
- * 使用 xtime（Unix 微秒）。首次启动一次性换算全部时间列，以 PRAGMA
- * user_version=2 为记号保证只执行一次；v1 值域约 6.2e10，换算后约 1.7e15，
- * WHERE 区间同时防止对已换算行重复执行。历史行的本地时差按当前时区近似。 */
+/* 旧库的本地日历秒按当前时差近似换算为 Unix 微秒。版本 3 只补版本 2 遗漏的列，
+ * 同列中已换算的值和 0 均保留。版本号与数据一起提交。 */
 static bool DB_MigrateTimeUnits(void)
 {
-	static const struct { const char* table; const char* columns[8]; } tables[] = {
+	static const struct { const char* table; const char* columns[8]; bool added; } tables[] = {
 		{"attachment", {"createTime", NULL}},
 		{"attachmentOrder", {"createTime", NULL}},
 		{"auth", {"createTime", "updateTime", NULL}},
@@ -57,51 +52,58 @@ static bool DB_MigrateTimeUnits(void)
 		{"member_notify_setting", {"updateTime", NULL}},
 		{"mail_task", {"nextRetryAt", "createTime", NULL}},
 		{"mail_log", {"createTime", NULL}},
+		{"notify_recipient", {"createTime", NULL}, true},
+		{"mail_task", {"updateTime", "sendTime", NULL}, true},
+		{"mail_template", {"createTime", "updateTime", NULL}, true},
+		{"standalone_page", {"createTime", "updateTime", NULL}, true},
 	};
 	xdatetime local;
-	int64 offset = 0;
-	char sql[512];
-	size_t i, c;
-	int version = 0;
+	char sql[512], filter[128];
 	sqlite3_stmt* stmt = NULL;
 
-	if (sqlite3_prepare_v2(G_DB, "PRAGMA user_version;", -1, &stmt, NULL) == SQLITE_OK) {
-		if (sqlite3_step(stmt) == SQLITE_ROW) version = sqlite3_column_int(stmt, 0);
-		sqlite3_finalize(stmt);
-	}
-	if (version >= 2) return true;
-	if (xrtTimeLocal(xrtNow(), &local)) offset = (int64)local.Offset;
-	if (sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) return false;
-	for (i = 0; i < sizeof(tables) / sizeof(tables[0]); i++) {
-		/* 运行时自装表（notify/mail/sched 等）在全新库上尚不存在，缺表跳过 */
-		snprintf(sql, sizeof(sql), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='%s';", tables[i].table);
-		if (sqlite3_prepare_v2(G_DB, sql, -1, &stmt, NULL) == SQLITE_OK) {
-			bool exists = sqlite3_step(stmt) == SQLITE_ROW;
-			sqlite3_finalize(stmt);
-			if (!exists) continue;
-		}
-		for (c = 0; c < 8 && tables[i].columns[c]; c++) {
-			snprintf(sql, sizeof(sql),
-				"UPDATE %s SET %s = (%s - 62167219200 - %lld) * 1000000 "
-				"WHERE %s > 62167219200 AND %s < 64000000000;",
-				tables[i].table, tables[i].columns[c], tables[i].columns[c],
-				(long long)offset, tables[i].columns[c], tables[i].columns[c]);
-			if (sqlite3_exec(G_DB, sql, NULL, NULL, NULL) != SQLITE_OK) {
-				sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
-				return false;
+	if (sqlite3_prepare_v2(G_DB, "PRAGMA user_version", -1, &stmt, NULL) != SQLITE_OK) return false;
+	int rc = sqlite3_step(stmt);
+	int version = rc == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : 0;
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_ROW) return false;
+	if (version >= 3) return true;
+	if (!xrtTimeLocal(xrtNow(), &local) || sqlite3_exec(G_DB, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK)
+		return false;
+	/* 自装表可能尚未创建。只有确实缺表才跳过，查询失败不能推进版本。 */
+	bool ok = sqlite3_prepare_v2(G_DB,
+		"SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name=?1 COLLATE NOCASE) "
+		"FROM sqlite_schema WHERE type='table' AND name=?1 COLLATE NOCASE",
+		-1, &stmt, NULL) == SQLITE_OK;
+	for (size_t i = 0; ok && i < sizeof(tables) / sizeof(tables[0]); i++) {
+		if (version == 2 && !tables[i].added) continue;
+		rc = sqlite3_bind_text(stmt, 1, tables[i].table, -1, SQLITE_STATIC);
+		if (rc == SQLITE_OK) rc = sqlite3_step(stmt);
+		bool triggers = rc == SQLITE_ROW && sqlite3_column_int(stmt, 0);
+		sqlite3_reset(stmt);
+		if (rc == SQLITE_DONE) continue;
+		ok = rc == SQLITE_ROW;
+		for (size_t c = 0; ok && c < 8 && tables[i].columns[c]; c++) {
+			const char* column = tables[i].columns[c];
+			snprintf(filter, sizeof(filter), "%s > 62167219200 AND %s < 64000000000", column, column);
+			snprintf(sql, sizeof(sql), "UPDATE %s SET %s = (%s - 62167219200 - %lld) * 1000000 WHERE %s",
+				tables[i].table, column, column, (long long)local.Offset, filter);
+			ok = sqlite3_exec(G_DB, sql, NULL, NULL, NULL) == SQLITE_OK;
+			/* RAISE(IGNORE) 不报错。仅在有触发器时复查，避免常规升级重复扫描。 */
+			if (ok && triggers) {
+				sqlite3_stmt* check = NULL;
+				snprintf(sql, sizeof(sql), "SELECT 1 FROM %s WHERE %s LIMIT 1", tables[i].table, filter);
+				ok = sqlite3_prepare_v2(G_DB, sql, -1, &check, NULL) == SQLITE_OK && sqlite3_step(check) == SQLITE_DONE;
+				sqlite3_finalize(check);
 			}
 		}
 	}
-	snprintf(sql, sizeof(sql), "PRAGMA user_version = 2;");
-	if (sqlite3_exec(G_DB, sql, NULL, NULL, NULL) != SQLITE_OK) {
-		sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
-		return false;
-	}
-	if (sqlite3_exec(G_DB, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) return true;
+	sqlite3_finalize(stmt);
+	if (ok && sqlite3_exec(G_DB, "PRAGMA user_version=3; COMMIT", NULL, NULL, NULL) == SQLITE_OK) return true;
 	sqlite3_exec(G_DB, "ROLLBACK", NULL, NULL, NULL);
 	return false;
 }
 
+/* v1 库的 uris 表没有 maskBody 列，首次启动幂等补列。运行时以注册参数为权威。 */
 static bool DB_EnsureUrisColumns(void)
 {
 	static const struct { const char* name; const char* add; } columns[] = {
