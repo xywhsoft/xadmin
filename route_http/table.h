@@ -17,6 +17,8 @@ typedef struct {
 	const char* message;
 	bool (*extra)(xjsonwriter*);
 	bool api; /* 使用 code、msg、count 和 data 的前台分页格式。 */
+	/* 在锁内取得的附加数值，编码时不再访问共享状态。 */
+	struct { const char* key; int64 value; } number;
 } TableFormat;
 
 #define TABLE_FIELDS(columns) columns, TABLE_COLUMN_COUNT(columns)
@@ -285,7 +287,10 @@ static char* Table_Encode(XS_ResponseObject resp, const TableFormat* format, xpt
 		xrtFree(row);
 	}
 	xrtPtrArrayUnit(rows);
-	ok = ok && xrtJsonWriterEnd(writer) && (!format->extra || format->extra(writer)) && (!envelope || xrtJsonWriterEnd(writer));
+	ok = ok && xrtJsonWriterEnd(writer);
+	if (ok && format->number.key)
+		ok = xrtJsonWriterName(writer, xrtStrView(format->number.key)) && xrtJsonWriterInt(writer, format->number.value);
+	ok = ok && (!format->extra || format->extra(writer)) && (!envelope || xrtJsonWriterEnd(writer));
 	char* json = ok && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, size) : NULL;
 	xrtJsonWriterFree(writer);
 	return json;

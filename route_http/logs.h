@@ -24,17 +24,13 @@ static const TableColumn Logs_Columns[] = {
 	{"method", TABLE_LOG}, {"param", TABLE_LOG}, {"body", TABLE_LOG}, {"createTime", TABLE_TIME}
 };
 
-static bool Logs_ListInfo(xjsonwriter* writer)
-{
-	return xrtJsonWriterName(writer, xrtStrView("retentionDays")) && xrtJsonWriterInt(writer, Global_Int("admin_log_retention_days"));
-}
-
 // logs 主接口
 void Request_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
 		Table_List(objReq, objResp, &logList, (TableQuery){
-			.format={TABLE_FIELDS(Logs_Columns), "日志数据获取成功！", Logs_ListInfo}});
+			.format={TABLE_FIELDS(Logs_Columns), "日志数据获取成功！",
+				.number={"retentionDays", Global_Int("admin_log_retention_days")}}});
 	} else {
 		
 		// 其他请求方法返回 404 页面

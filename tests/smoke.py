@@ -877,10 +877,14 @@ def checks(port, target, protected=False, functional_only=False):
             db.execute("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<20000) "
                        'INSERT INTO role(name,desc,authList,authLevel,createTime,updateTime,isDelete) '
                        "SELECT 'perf_seed_'||x,'','[]',0,?,?,0 FROM c", (legacy_now(), legacy_now()))
-        # Interleave large pages on both prepared statements, checking the full reply after cursor reuse.
+            db.executemany("INSERT INTO logs(uri,body,createTime) VALUES('/smoke-log-page',?,?)",
+                           [(str(i) + '文' * 256, i) for i in range(200)])
+        # Interleave large pages and check the entire reply after cursor reuse.
         pages = [f'/admin/auth/role?limit=100&page={i}' + suffix
                  for i in (1, 2) for suffix in ('', '&search=perf_seed_1%25')]
+        pages.extend(f'/admin/logs?search=/smoke-log-page&limit=100&page={i}' for i in (1, 2))
         expected = list(map(read_page, pages))
+        assert all(json.loads(body)['retentionDays'] == 7 for body in expected[-2:])
         assert all(len(json.loads(body)['data']) == 100 for body in expected)
         with ThreadPoolExecutor(max_workers=8) as pool:
             assert list(pool.map(read_page, pages * 8)) == expected * 8
