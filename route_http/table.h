@@ -16,16 +16,22 @@ typedef struct TableQuery {
 } TableQuery;
 
 /* 请求体和进程输出按字节保存。仅非 UTF-8 值改用 Base64，并在同一行标明编码。 */
-static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col)
+static bool Table_LogText(xvalue* row, const char* key, sqlite3_stmt* stmt, int col, size_t* remaining)
 {
 	const char* text = (const char*)sqlite3_column_text(stmt, col);
 	if (!text && sqlite3_column_type(stmt, col) != SQLITE_NULL) return false;
 	xstrview raw = xrtStrViewN(text ? text : "", sqlite3_column_bytes(stmt, col));
-	if (xrtUtf8Valid(raw, NULL)) return ValueSetOwn(row, key, xrtValueString(raw));
+	if (raw.Size >= *remaining) return false;
+	bool utf8 = xrtUtf8Valid(raw, NULL);
+	size_t bytes = raw.Size;
+	/* Base64 长度含补位。UTF-8 转义的额外开销仍由 JSON 编码器检查。 */
+	if (!utf8 && (!xrtBase64Encode(raw.Data, raw.Size, NULL, 0, &bytes, NULL) || bytes >= *remaining)) return false;
+	*remaining -= bytes;
+	if (utf8) return ValueSetOwn(row, key, xrtValueString(raw));
 	char* encoded = xrtBase64EncodeNew(raw.Data, raw.Size, NULL);
 	char* field = xrtFormat("%sEncoding", key);
 	bool ok = encoded && field && ValueSetText(row, field, "base64") &&
-		ValueSetOwn(row, key, xrtValueStringTakeTerminated(&encoded, strlen(encoded)));
+		ValueSetOwn(row, key, xrtValueStringTakeTerminated(&encoded, bytes));
 	xrtFree(field);
 	xrtFree(encoded);
 	return ok;

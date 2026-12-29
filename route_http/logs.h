@@ -21,17 +21,13 @@ void Request_View_Logs(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 
 static bool Logs_FillRow(xvalue* row, sqlite3_stmt* stmt, size_t* remaining)
 {
-	/* 转义或 Base64 只会增加正文长度，实际输出上限仍由 JSON 编码器检查。 */
-	size_t bytes = sqlite3_column_bytes(stmt, 6);
-	if (bytes >= *remaining) return false;
-	*remaining -= bytes;
 	return ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
 		ValueSetText(row, "user", (str)sqlite3_column_text(stmt, 1)) &&
 		ValueSetText(row, "ip", (str)sqlite3_column_text(stmt, 2)) &&
 		ValueSetText(row, "uri", (str)sqlite3_column_text(stmt, 3)) &&
 		ValueSetText(row, "method", (str)sqlite3_column_text(stmt, 4)) &&
 		ValueSetText(row, "param", (str)sqlite3_column_text(stmt, 5)) &&
-		Table_LogText(row, "body", stmt, 6) &&
+		Table_LogText(row, "body", stmt, 6, remaining) &&
 		ValueSetOwnedText(row, "createTime", TimeText(sqlite3_column_int64(stmt, 7), TIME_TEXT_DATETIME));
 }
 

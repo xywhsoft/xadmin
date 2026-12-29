@@ -30,8 +30,13 @@ static void Sched_ReplyMessage(XS_ResponseObject resp, bool ok, str message)
 	"name,scheduleType,execType,shellType,codeText,customText,cronExpr,onceAt,intervalValue," \
 	"intervalUnit,startAt,timeoutSec,overlapPolicy,misfirePolicy,workDir,parallelLimit,retryCount,retryDelaySec"
 #define SCHED_NAME_FILTER " AND name LIKE '%' || ? || '%'"
-static xvalue* Sched_ConfigRow(sqlite3_stmt* stmt)
+static xvalue* Sched_ConfigRow(sqlite3_stmt* stmt, size_t* remaining)
 {
+	if (remaining) {
+		size_t bytes = (size_t)sqlite3_column_bytes(stmt, 4) + sqlite3_column_bytes(stmt, 5);
+		if (bytes > *remaining) return NULL;
+		*remaining -= bytes;
+	}
 	xvalue* row = ValueObject();
 	bool ok = row &&
 		ValueSetText(row, "name", Sched_SQLiteTextOrEmpty(stmt, 0)) &&
@@ -65,7 +70,7 @@ static bool Sched_ReadSearch(XS_RequestObject req, char* text, size_t capacity)
 
 /* 先读完快照并释放游标，避免 JSON 编码阻塞写入。编码逐行释放，失败时不发送残缺附件。 */
 static void Sched_SendExport(XS_ResponseObject resp, sqlite3_stmt* stmt, const char* headers,
-	xvalue* (*readRow)(sqlite3_stmt*), int textCol)
+	xvalue* (*readRow)(sqlite3_stmt*, size_t*))
 {
 	xjsonwriteconfig config;
 	xrtJsonWriteConfigInit(&config);
@@ -74,11 +79,7 @@ static void Sched_SendExport(XS_ResponseObject resp, sqlite3_stmt* stmt, const c
 	bool ok = stmt && xrtPtrArrayInit(&rows);
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		/* 脚本与自定义文本、标准输出与错误输出各占相邻两列。原文已超限时无需读取余下的行。 */
-		size_t bytes = (size_t)sqlite3_column_bytes(stmt, textCol) + sqlite3_column_bytes(stmt, textCol + 1);
-		if (bytes > remaining) break;
-		remaining -= bytes;
-		xvalue* row = readRow(stmt);
+		xvalue* row = readRow(stmt, &remaining);
 		ok = row && xrtPtrArrayPush(&rows, row);
 		if (!ok) xrtValueRelease(row);
 	}
@@ -128,7 +129,7 @@ static void Sched_ExportCommon(XS_RequestObject req, XS_ResponseObject resp, boo
 	else if (ok && *search) ok = sqlite3_bind_text(stmt, 1, search, -1, SQLITE_STATIC) == SQLITE_OK;
 	if (!ok) { sqlite3_finalize(stmt); Table_Error(resp); return; }
 	Sched_SendExport(resp, stmt, "Content-Type: application/json; charset=utf-8\r\n"
-		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", Sched_ConfigRow, 4);
+		"Content-Disposition: attachment; filename=\"sched_tasks.json\"\r\n", Sched_ConfigRow);
 }
 
 static void Sched_SetTimeText(xvalue* row, const char* key, int64 us)
@@ -215,7 +216,7 @@ void Request_Sched_Task(XS_ServerObject objServer, XS_HostObject objHost, XS_Req
 		Sched_ReplyMessage(objResp, false, xrtStrDup("任务不存在"));
 		return;
 	}
-	row = Sched_ConfigRow(stmt);
+	row = Sched_ConfigRow(stmt, NULL);
 	bool ok = row && ValueSetInt(row, "id", id) && ValueSetBool(row, "enabled", sqlite3_column_int(stmt, 18) != 0);
 	sqlite3_finalize(stmt);
 	if (!ok) { xrtValueRelease(row); Table_Error(objResp); return; }
@@ -648,21 +649,21 @@ void Request_Sched_Logs_Clear(XS_ServerObject objServer, XS_HostObject objHost, 
 	Sched_ReplyMessage(objResp, ok, ok ? xrtFormat("已清空 %d 条运行日志", affected) : xrtStrDup("清空失败"));
 }
 
-static xvalue* Sched_ExportLogRow(sqlite3_stmt* stmt)
+static xvalue* Sched_ExportLogRow(sqlite3_stmt* stmt, size_t* remaining)
 {
 	xvalue* row = ValueObject();
 	if (row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
 		ValueSetInt(row, "taskId", sqlite3_column_int64(stmt, 1)) &&
-		Table_LogText(row, "taskName", stmt, 2) &&
-		Table_LogText(row, "triggerSource", stmt, 3) &&
+		Table_LogText(row, "taskName", stmt, 2, remaining) &&
+		Table_LogText(row, "triggerSource", stmt, 3, remaining) &&
 		ValueSetInt(row, "startTime", sqlite3_column_int64(stmt, 4)) &&
 		ValueSetInt(row, "finishTime", sqlite3_column_int64(stmt, 5)) &&
 		ValueSetInt(row, "durationMs", sqlite3_column_int64(stmt, 6)) &&
-		Table_LogText(row, "status", stmt, 7) &&
+		Table_LogText(row, "status", stmt, 7, remaining) &&
 		ValueSetInt(row, "exitCode", sqlite3_column_int(stmt, 8)) &&
-		Table_LogText(row, "stdout", stmt, 9) &&
-		Table_LogText(row, "stderr", stmt, 10) &&
-		Table_LogText(row, "message", stmt, 11)) return row;
+		Table_LogText(row, "stdout", stmt, 9, remaining) &&
+		Table_LogText(row, "stderr", stmt, 10, remaining) &&
+		Table_LogText(row, "message", stmt, 11, remaining)) return row;
 	xrtValueRelease(row);
 	return NULL;
 }
@@ -678,7 +679,7 @@ void Request_Sched_Logs_Export(XS_ServerObject objServer, XS_HostObject objHost,
 	}
 	f.query.columns = "id,taskId,taskName,triggerSource,startTime,finishTime,durationMs,status,exitCode,stdoutText,stderrText,message";
 	Sched_SendExport(objResp, Table_Prepare(&f.query, 5000, 0), "Content-Type: application/json; charset=utf-8\r\n"
-		"Content-Disposition: attachment; filename=\"sched_logs.json\"\r\n", Sched_ExportLogRow, 9);
+		"Content-Disposition: attachment; filename=\"sched_logs.json\"\r\n", Sched_ExportLogRow);
 }
 
 // 任务导出（全量 JSON 附件）
