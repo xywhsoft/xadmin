@@ -239,6 +239,18 @@ def main():
         call('content/save', dict(spec=dict(spec, xid='qa.control', title='Overflow'), expectedRevision=2147483647), False)
         assert sql("SELECT current_revision FROM content_model WHERE xid='qa.control'") == [(2147483647,)]
         print('PASS saves recheck concurrent deletion and target changes, unchanged saves remain read-only')
+        # Logical names are case-sensitive, physical column keys are not.
+        key = 'A' * 96
+        fields = [dict(name='f' + str(i)) for i in range(128)]
+        fields[0]['storage'] = dict(key=key)
+        wide = dict(spec, xid='qa.fields', fields=fields + [dict(name='F0', storage=dict(key='f0'))])
+        assert call('content/save', wide)['fieldCount'] == 129
+        for last in (dict(name='f0', storage=dict(key='different')), dict(name=key.lower()),
+                     dict(name='end', storage=dict(key='F127')), dict(name='end', storage=dict(key=key + 'a'))):
+            conflict = dict(wide, fields=fields + [last])
+            call('content/save', conflict, False)
+            assert call('content/advisor', conflict)['status'] == 'error'
+        assert call('content/save', wide)['unchanged']
     print('PASS model preflight, revision conflicts, busy commit rollback, deletion atomicity and retry')
 
 

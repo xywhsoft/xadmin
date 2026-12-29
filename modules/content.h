@@ -481,12 +481,14 @@ static const char* ContentPack_NormalizeId(const char* packId)
 
 /* ==================== spec 校验与指纹（content_spec） ==================== */
 
+enum { CONTENT_IDENT_MAX = 96 };
+
 static bool Content_SpecIsValidIdent(const char* text, bool allowDot)
 {
 	size_t i, len;
 	if (!text || !text[0]) return false;
 	len = strlen(text);
-	if (len > 96) return false;
+	if (len > CONTENT_IDENT_MAX) return false;
 	for (i = 0; i < len; i++) {
 		char ch = text[i];
 		if (((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || ch == '_' || ch == '-' || (allowDot && ch == '.'))
@@ -505,6 +507,36 @@ static const char* Content_FieldStorageKey(xvalue* field)
 {
 	const char* key = ValueText(ValueGet(field, "storage"), "key");
 	return key && *key ? key : ValueText(field, "name");
+}
+
+/* 字段名区分大小写，SQLite 列名按 ASCII 折叠。调用前已检查标识符及长度。 */
+static bool Content_UniqueFieldKeys(xvalue* fields, str* error)
+{
+	size_t count = ValueCount(fields);
+	if (count < 2) return true;
+	xmap* names = xrtMapCreate(1);
+	xmap* columns = xrtMapCreate(1);
+	bool ok = names && columns && xrtMapReserve(names, count) && xrtMapReserve(columns, count);
+	for (size_t i = 0; ok && i < count; i++) {
+		xvalue* field = xrtValueArrayGet(fields, i);
+		const char* name = ValueText(field, "name");
+		char column[CONTENT_IDENT_MAX + 1];
+		bool added;
+		ok = xrtMapGetOrAdd(names, KeyView(name), &added) != NULL;
+		if (ok && !added) {
+			if (error) *error = xrtFormat("fields[%u].name: duplicate field name '%s'", (unsigned)i, name);
+			ok = false;
+		}
+		ok = ok && xrtStrLowerTo(xrtStrView(Content_FieldStorageKey(field)), column, sizeof(column)) &&
+			xrtMapGetOrAdd(columns, KeyView(column), &added);
+		if (ok && !added) {
+			if (error) *error = xrtFormat("fields[%u].storage.key: duplicate SQLite column key", (unsigned)i);
+			ok = false;
+		}
+	}
+	xrtMapDestroy(columns);
+	xrtMapDestroy(names);
+	return ok;
 }
 
 static bool Content_TargetAvailable(const char* xid, const char* pluginXid)
@@ -657,8 +689,7 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 		return false;
 	}
 	{
-		uint32 i, j;
-		for (i = 0; i < ValueCount(fields); i++) {
+		for (uint32 i = 0; i < ValueCount(fields); i++) {
 			xvalue* field = xrtValueArrayGet(fields, i);
 			str name;
 			if (!field || xrtValueType(field) != XVALUE_OBJECT) {
@@ -688,20 +719,8 @@ static bool Content_SpecValidate(xvalue* spec, str* error)
 				if (error) *error = xrtFormat("fields[%u].public: expected a boolean", i);
 				return false;
 			}
-			for (j = i + 1; j < ValueCount(fields); j++) {
-				xvalue* other = xrtValueArrayGet(fields, j);
-				str otherName = (other && xrtValueType(other) == XVALUE_OBJECT) ? ValueText(other, "name") : NULL;
-				if (otherName && !strcmp(name, otherName)) {
-					if (error) *error = xrtFormat("fields[%u].name: duplicate field name '%s'", j, name);
-					return false;
-				}
-				if (otherName && xrtStrCaseEqual(xrtStrView(Content_FieldStorageKey(field)),
-					xrtStrView(Content_FieldStorageKey(other)))) {
-					if (error) *error = xrtFormat("fields[%u].storage.key: duplicate SQLite column key", j);
-					return false;
-				}
-			}
 		}
+		if (!Content_UniqueFieldKeys(fields, error)) return false;
 	}
 	if (hasPrivate && hasLegacyRule) {
 		if (error) *error = xrtStrDup("私有字段与兼容校验规则无法同时使用");
@@ -1331,7 +1350,8 @@ static xvalue* Content_BuildAdvisor(xvalue* spec)
 		capabilities = ValueGet(spec, "capabilities");
 	}
 	str issueText = NULL;
-	if (!Content_SpecValidate(spec, &issueText)) {
+	bool valid = Content_SpecValidate(spec, &issueText);
+	if (!valid) {
 		ValueArrayOwn(items, Content_CreateAdvisorItem("error", issueText ? issueText : "模型校验失败", NULL));
 		xrtFree(issueText);
 		errorCount++;
@@ -1377,6 +1397,7 @@ static xvalue* Content_BuildAdvisor(xvalue* spec)
 				xrtFree(message);
 			}
 			privateFields |= ValueHas(field, "public") && !ValueBool(field, "public");
+			if (valid) continue; /* 校验已确认字段名唯一。 */
 			for (j = i + 1; j < ValueCount(fields); j++) {
 				xvalue* other = xrtValueArrayGet(fields, j);
 				str otherName = (other && xrtValueType(other) == XVALUE_OBJECT) ? ValueText(other, "name") : NULL;
