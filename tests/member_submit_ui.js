@@ -32,5 +32,7 @@ async function check(path, field) {
 
 (async () => {
   await check('template/member/user_balance.html', {type: '1', amount: '1.25'});
+  await check('page/member/notify_send.html', {title: 'QA', content: 'test', memberIds: '7'});
+  await check('page/member/mail_send.html', {subject: 'QA', content: 'test', memberIds: '7'});
   console.log('PASS member form duplicate submission and retry after rejection');
 })().catch(e => { console.error(e); process.exitCode = 1; });
