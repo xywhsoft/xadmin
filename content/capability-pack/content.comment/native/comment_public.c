@@ -250,7 +250,6 @@ void Comment_Create(XS_ServerObject server, XS_HostObject host, XS_RequestObject
 			member > 0 ? NULL : token, result);
 	}
 	xrtValueRelease(body);
-	if (error) { xrtValueRelease(result); result = NULL; }
 	Comment_Reply(resp, 200, result, error ? error : "comment submitted", !error);
 	xrtSecureZero(token, sizeof(token));
 }

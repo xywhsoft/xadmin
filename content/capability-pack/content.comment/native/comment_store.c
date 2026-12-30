@@ -173,6 +173,7 @@ int Comment_Limit(XS_RequestObject req, int max)
 
 void Comment_Reply(XS_ResponseObject resp, int status, xvalue* result, const char* message, bool success)
 {
+	if (!success) { xrtValueRelease(result); result = NULL; }
 	if (!result) result = ValueObject();
 	bool ok = result && ValueSetBool(result, "result", success) && (!message || ValueSetText(result, "message", message));
 	size_t size = 0;

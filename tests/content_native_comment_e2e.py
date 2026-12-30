@@ -206,6 +206,17 @@ def main():
                         rows = api('GET', path + query)['data']
                         assert [row['commentId'] for row in rows] == expected and rows[0]['id'] > rows[1]['id']
                     assert not api('GET', path + '&' + key + '=' + tie + 'x')['data']
+            # A deep imported chain can exceed the tree limit after the flat list was prepared.
+            imported = add('Imported replies')
+            start = 2**33
+            with closing(sqlite3.connect(database)) as db, db:
+                db.executemany('INSERT INTO comment_item(id,content_id,parent_id,status) VALUES(?,?,?,1)',
+                               [(start+i, imported, start+i-1 if i else 0) for i in range(128)])
+            status, _, raw = request(port, 'GET', comments + f'/list?contentId={imported}')
+            assert status == 500 and json.loads(raw) == dict(result=False, message='could not read comments')
+            recovered = read(f'{imported}&limit=2')
+            assert recovered['tree'][0]['children'][0]['id'] == start+1
+            assert all('children' not in item for item in recovered['data'])
     except Exception:
         log = site / 'mainline-recovery.log'
         if log.exists():
