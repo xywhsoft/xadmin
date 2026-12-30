@@ -223,14 +223,25 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
         assert end['nextOffset'] == export['totalCount'] and end['limit'] == 2
         assert json.loads(request(port, 'GET', transfer + f'/export/download?id={end["jobId"]}', cookie=cookie)[2]) == []
         assert 'hidden' not in api('GET', public + f'/detail?id={beta}', who=None)['data']['data']
-        baseline = [rows('SELECT COUNT(*) FROM ' + table) for table in
-                    ('content_item', 'content_import_job', 'content_export_job', 'content_import_payload', 'transfer_probe')]
+
+        def counts():
+            tables = ('content_item', 'content_import_job', 'content_export_job', 'content_import_payload',
+                      'content_background_task', 'transfer_probe')
+            return [rows('SELECT COUNT(*) FROM ' + table) for table in tables]
+
+        baseline = counts()
+        # Only an omitted field list or [] may select all fields.
+        for fields in (None, 'title', ['title', 7], ['title\0suffix']):
+            for path in ('field-plan', 'export/json', 'import/preview', 'import/commit'):
+                api('POST', transfer + '/' + path,
+                    {'fields': fields, 'items': [{'title': 'ignored'}], 'confirm': True}, ok=False)
+        assert api('POST', transfer + '/field-plan', {'fields': []})['data']['allFields']
+        assert counts() == baseline
         change("CREATE TRIGGER test_task BEFORE INSERT ON content_background_task BEGIN SELECT RAISE(ABORT,'test task'); END")
         batch([{'title': 'rolled back'}], ok=False)
         api('POST', transfer + '/import/stage', {'items': []}, ok=False)
         api('POST', transfer + '/export/json', {'fields': ['title']}, ok=False)
-        assert baseline == [rows('SELECT COUNT(*) FROM ' + table) for table in
-                            ('content_item', 'content_import_job', 'content_export_job', 'content_import_payload', 'transfer_probe')]
+        assert counts() == baseline
         assert search('rolled back') == []
         change('DROP TRIGGER test_task')
         change("CREATE TRIGGER test_abort_batch BEFORE INSERT ON content_item "

@@ -117,18 +117,21 @@ static bool Transfer_AppendName(xvalue* rows, const char* name)
 
 bool Transfer_SelectFields(TransferSelection* selection, const xvalue* fields)
 {
+	if (fields && xrtValueType(fields) != XVALUE_ARRAY) return false;
 	selection->plan = ValueObject();
 	selection->selected = xrtMalloc(FieldCount);
 	xvalue* available = ValueArray(), *requested = ValueArray(), *exported = ValueArray(), *ignored = ValueArray();
-	bool all = xrtValueType(fields) != XVALUE_ARRAY || ValueCount(fields) == 0;
+	bool all = !fields || ValueCount(fields) == 0;
 	bool ok = selection->plan && selection->selected && available && requested && exported && ignored;
 	if (ok) memset(selection->selected, all, FieldCount);
 	for (size_t i = 0; ok && i < FieldCount; i++) ok = Transfer_AppendName(available, Fields[i].name);
 	for (size_t i = 0; ok && !all && i < ValueCount(fields); i++) {
-		const char* name = ValueTextOf(xrtValueArrayGet(fields, i));
-		if (Transfer_Blank(name)) continue;
-		size_t field = Transfer_FindField(name);
-		ok = Transfer_AppendName(requested, name) && Transfer_AppendName(field == FieldCount ? ignored : exported, name);
+		const xvalue* item = xrtValueArrayGet(fields, i);
+		xstrview name;
+		if (!xrtValueGetString(item, &name) || memchr(name.Data, 0, name.Size)) { ok = false; break; }
+		if (Transfer_Blank(name.Data)) continue;
+		size_t field = Transfer_FindField(name.Data);
+		ok = ValueArrayRef(requested, item) && ValueArrayRef(field == FieldCount ? ignored : exported, item);
 		if (field != FieldCount) selection->selected[field] = 1;
 	}
 	ok = ok && ValueSetBool(selection->plan, "allFields", all) && ValueSetRef(selection->plan, "availableFields", available) &&
