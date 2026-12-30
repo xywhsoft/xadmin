@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import sqlite3
 import time
+from urllib.parse import urlencode
 
 from mainline_recovery_e2e import server, spare_port
 from probe_attachment import multipart, post
@@ -186,6 +187,9 @@ def main():
     with closing(sqlite3.connect(blog_db)) as db, db:
         db.executescript('DROP INDEX idx_content_background_task_feed; CREATE INDEX idx_content_background_task_recent '
                          'ON content_background_task(update_time DESC,id DESC);')
+        prefix = 'q' * 95
+        db.executemany("INSERT INTO content_background_task(task_type,target_type,status,target_id) VALUES(?,?,2,?)",
+                       [(prefix, prefix, 10), (prefix + '中', prefix + '文', 11)])
         db.executemany("INSERT INTO content_background_task(task_type,target_type,status,target_id,update_time) "
                        "VALUES('qa.archive',?,?,?,64000000000000)", [('x', 0, 1), ('x', 2, 2), ('y', 0, 3), ('x', 0, 4)])
 
@@ -199,6 +203,10 @@ def main():
         assert [r['targetId'] for r in pending] == [4, 1]
         assert pending[0]['updateTimeText'] and not pending[0]['finishTimeText']
         assert [r['targetId'] for r in call(history + '&limit=1')['data']] == [4]
+        for key, value in [('taskType', prefix + '中'), ('targetType', prefix + '文')]:
+            url = blog + '/task/list?' + urlencode({key: value})
+            assert [r['targetId'] for r in call(url)['data']] == [11]
+            assert not call(url + 'x')['data']
         stranded, = call(blog + f'/task/detail?id={cancel_id}')['rows']
         assert stranded['status'] == -2 and 'retry from the native capability' in stranded['error']
         call(blog + '/save', {'id': legacy_item, 'data': {'title': 'New job', 'slug': 'legacy-cancel'}})
