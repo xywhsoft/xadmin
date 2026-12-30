@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 import sqlite3
+from urllib.parse import urlencode
 
 from mainline_recovery_e2e import server, spare_port
 from smoke import CONTENT_COMPAT_PACK, PASSWORD, USER, client_hash, fixture, request
@@ -119,6 +120,21 @@ def main():
 
             call('POST', '/admin/plugin/reload', {'name': xid})
             assert call('GET', audit + f'/detail?id={legacy_row["id"]}')['data']['summary'] == 'Legacy record'
+
+            # An exact filter must not match a shorter prefix or parse a partial detail.
+            target, action = 't' * 63, 'a' * 95
+            raw = '{}\0suffix'
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('INSERT INTO content_audit_log(target_type,action) VALUES(?,?)', (target, action))
+                row = db.execute('INSERT INTO content_audit_log(target_type,action,detail_json) VALUES(?,?,?)',
+                                 (target + '中', action + '文', raw)).lastrowid
+            for key, value in [('targetType', target + '中'), ('action', action + '文')]:
+                url = audit + '/list?' + urlencode({key: value})
+                res = call('GET', url)
+                assert res[key] == value and [item['id'] for item in res['data']] == [row]
+                assert not call('GET', url + 'x')['data']
+            detail = call('GET', audit + f'/detail?id={row}')['data']
+            assert detail['detailJson'] == raw and 'detail' not in detail
     except Exception:
         print(log.read_text(encoding='utf-8', errors='replace')[-8500:])
         raise

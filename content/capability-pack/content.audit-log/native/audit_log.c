@@ -312,14 +312,14 @@ static xvalue* AuditRow(sqlite3_stmt* stmt)
 	xvalue* row = ValueObject();
 	int64 time = sqlite3_column_int64(stmt, 9);
 	bool ok = row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-		ValueSetText(row, "targetType", (const char*)sqlite3_column_text(stmt, 1)) &&
+		Core_ReadText(row, "targetType", stmt, 1) &&
 		ValueSetInt(row, "targetId", sqlite3_column_int64(stmt, 2)) &&
-		ValueSetText(row, "action", (const char*)sqlite3_column_text(stmt, 3)) &&
-		ValueSetText(row, "summary", (const char*)sqlite3_column_text(stmt, 4)) &&
-		ValueSetText(row, "detailJson", (const char*)sqlite3_column_text(stmt, 5)) &&
-		ValueSetText(row, "operatorType", (const char*)sqlite3_column_text(stmt, 6)) &&
+		Core_ReadText(row, "action", stmt, 3) &&
+		Core_ReadText(row, "summary", stmt, 4) &&
+		Core_ReadText(row, "detailJson", stmt, 5) &&
+		Core_ReadText(row, "operatorType", stmt, 6) &&
 		ValueSetInt(row, "operatorId", sqlite3_column_int64(stmt, 7)) &&
-		ValueSetText(row, "ip", (const char*)sqlite3_column_text(stmt, 8)) && ValueSetInt(row, "createTime", time) &&
+		Core_ReadText(row, "ip", stmt, 8) && ValueSetInt(row, "createTime", time) &&
 		AuditTimeText(row, "createTimeText", time);
 	if (ok) return row;
 	xrtValueRelease(row);
@@ -330,13 +330,13 @@ void AuditLog_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 {
 	(void)server; (void)host; (void)session;
 	if (!AuditAllow(req, resp, XHTTP_METHOD_GET)) return;
-	char target[64] = {0}, action[96] = {0};
-	xsReqQueryValue(req, "targetType", target, sizeof(target));
-	xsReqQueryValue(req, "action", action, sizeof(action));
+	char targetBuf[64], actionBuf[96];
+	char* target = Core_QueryText(req, "targetType", targetBuf, sizeof(targetBuf));
+	char* action = Core_QueryText(req, "action", actionBuf, sizeof(actionBuf));
 	int64 id = Core_QueryInteger(req, "targetId", 0), limit = AuditBound(Core_QueryInteger(req, "limit", 0), Audit.listRows, Audit.listRows);
 	xvalue* rows = ValueArray(), *result = ValueObject();
 	sqlite3_stmt* stmt = Audit.statements[AUDIT_LIST];
-	bool ok = rows && result && AuditText(stmt, 1, target) && AuditText(stmt, 2, action) &&
+	bool ok = target && action && rows && result && AuditText(stmt, 1, target) && AuditText(stmt, 2, action) &&
 		sqlite3_bind_int64(stmt, 3, id) == SQLITE_OK && sqlite3_bind_int64(stmt, 4, limit) == SQLITE_OK;
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
@@ -347,6 +347,8 @@ void AuditLog_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	ok = ok && rc == SQLITE_DONE && ValueSetInt(result, "limit", limit) && ValueSetInt(result, "maxListRows", Audit.listRows) &&
 		ValueSetText(result, "targetType", target) && ValueSetText(result, "action", action) && ValueSetInt(result, "targetId", id) &&
 		ValueSetRef(result, "data", rows);
+	if (target != targetBuf) xrtFree(target);
+	if (action != actionBuf) xrtFree(action);
 	xrtValueRelease(rows);
 	AuditReply(resp, 200, ok ? NULL : "could not read audit log", result);
 }
@@ -361,8 +363,8 @@ void AuditLog_Detail(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 	xvalue* row = sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW ? AuditRow(stmt) : NULL;
 	AuditReset(stmt);
 	if (!row) { AuditReply(resp, 200, "audit log not found", NULL); return; }
-	const char* json = ValueText(row, "detailJson");
-	xvalue* detail = json ? xrtJsonParse(xrtStrView(json)) : NULL;
+	xstrview json;
+	xvalue* detail = xrtValueGetString(ValueGet(row, "detailJson"), &json) ? xrtJsonParse(json) : NULL;
 	if (detail) ValueSetOwn(row, "detail", detail);
 	xvalue* result = ValueObject();
 	bool ok = result && ValueSetRef(result, "data", row);
@@ -379,7 +381,7 @@ static bool AuditGroupStats(xvalue* data, enum AuditStatement type, const char* 
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = ValueObject();
 		int64 time = sqlite3_column_int64(stmt, 3);
-		ok = row && ValueSetText(row, label, (const char*)sqlite3_column_text(stmt, 0)) &&
+		ok = row && Core_ReadText(row, label, stmt, 0) &&
 			(type != AUDIT_OPERATORS || ValueSetInt(row, "operatorId", sqlite3_column_int64(stmt, 1))) &&
 			ValueSetInt(row, "count", sqlite3_column_int64(stmt, 2)) && ValueSetInt(row, "lastTime", time) &&
 			AuditTimeText(row, "lastTimeText", time) && ValueArrayRef(rows, row);
