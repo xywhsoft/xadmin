@@ -37,8 +37,14 @@ try:
           'status=%d len=%d' % (st, len(body)))
     check('demo form json loaded (field content)', b'xform-tpl-group' in body and b'<input' in body, body[:0])
 
-    # The shipped settings include numeric and boolean choices. Two distinct decimals must not collapse.
+    (target / 'data/forms/precedence.json').write_text(json.dumps({
+        'groups': [{'fields': [{'name': 'qa_form_priority', 'default': 'fallback'}]}],
+        'demoData': {'qa_form_priority': 'from file'}}), encoding='utf-8')
     with (target / 'template/form/block_demo.html').open('a', encoding='utf-8') as page:
+        for override in ({}, {'data': {'qa_form_priority': 'from data'}},
+                         {'values': {'qa_form_priority': 'from values'}, 'data': {'qa_form_priority': 'ignored'}}):
+            page.write('{{#form}}' + json.dumps(dict(file='precedence.json', **override)) + '{{#end}}')
+        # The shipped settings include numeric and boolean choices. Two distinct decimals must not collapse.
         page.write('{{#form}}{"source":"option","file":"example.json"}{{#end}}')
         page.write('{{#form}}{"groups":[{"fields":[{"name":"precise","type":"radio","value":1.0000002,'
                    '"list":[{"value":1.0000001},{"value":1.0000002}]}]}]}{{#end}}')
@@ -59,6 +65,8 @@ try:
     # 3. rebuild 后渲染仍正常（缓存换代无回归）
     st, _, body = smoke.request(PORT, 'GET', '/admin/view/template/form_demo', cookie=cookie)
     check('render after rebuild', st == 200 and b'xform-tpl-block' in body, 'status=%d' % st)
+    check('file defaults and override order', body.count(b'name="qa_form_priority"') == 3 and all(
+        b'name="qa_form_priority" value="from ' + key + b'"' in body for key in (b'file', b'data', b'values')))
     check('full escaped title and long unescaped field', '中&amp;&lt;&gt;&quot;&#39;文'.encode() in body and
           b'name="plain">' + b'ab' * 8192 + b'</textarea>' in body)
     check('typed option and checkbox values', b'<option value="3.14" selected>' in body and

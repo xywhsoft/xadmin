@@ -386,11 +386,6 @@ void Form_Unit()
  * 渲染为带内嵌样式的静态表单 HTML；经模板扩展注册表（RAW_BLOCK）接入原生引擎。
  */
 
-typedef struct FormTemplateHtmlRenderResult {
-	xvalue* schema;
-	xvalue* values;
-} FormTemplateHtmlRenderResult;
-
 typedef struct FormHtml {
 	xstrbuf text;
 	bool failed;
@@ -748,71 +743,45 @@ static void Form_RenderTemplateGroups(FormHtml* buf, const xvalue* schema, const
 	}
 }
 
-static bool Form_ResolveTemplateRenderSpec(const xvalue* spec, FormTemplateHtmlRenderResult* out, str* error)
+/* The renderer only reads the schema. Hold it and any file defaults until rendering ends. */
+static xvalue* Form_TemplateSchema(const xvalue* spec, xvalue** defaults, str* error)
 {
-	const xvalue* loaded = NULL;
-	xvalue* values = NULL;
-	xvalue* schema = NULL;
-	const xvalue* override;
-	str file; str source;
-
-	if (!out) return false;
-	memset(out, 0, sizeof(*out));
-	if (!spec || xrtValueType(spec) != XVALUE_OBJECT) {
+	if (xrtValueType(spec) != XVALUE_OBJECT) {
 		if (error) *error = xrtStrDup("form block json must be an object");
-		return false;
+		return NULL;
 	}
-	file = ValueText(spec, "file");
-	source = ValueText(spec, "source");
-	if (Form_HasNonSpaceText(file)) {
-		if (source && !strcmp(source, "option")) {
-			loaded = Option_LoadFile((str)file);
-			if (!loaded) {
-				if (error) *error = xrtFormat("option file not found: %s", file);
-				return false;
-			}
-			schema = Form_CreateSchemaFromOptionConfig(loaded, &values);
-			xrtValueRelease((xvalue*)loaded);
-			if (!schema) {
-				if (error) *error = xrtFormat("option schema build failed: %s", file);
-				return false;
-			}
-		} else {
-			loaded = Form_LoadFile(file);
-			if (!loaded) {
-				if (error) *error = xrtFormat("form file not found: %s", file);
-				return false;
-			}
-			schema = xrtValueClone(loaded);
-			override = ValueGet(loaded, "demoData");
-			values = override ? xrtValueClone(override) : ValueObject();
-			xrtValueRelease((xvalue*)loaded);
-		}
-	} else {
-		schema = xrtValueClone(spec);
-		values = ValueObject();
+	str file = ValueText(spec, "file");
+	if (!Form_HasNonSpaceText(file)) return xrtValueRetain(spec);
+	const char* source = ValueText(spec, "source");
+	bool option = source && !strcmp(source, "option");
+	xvalue* loaded = option ? Option_LoadFile(file) : Form_LoadFile(file);
+	if (!loaded) {
+		if (error) *error = xrtFormat("%s file not found: %s", option ? "option" : "form", file);
+		return NULL;
 	}
-	/* 块内 values/data 覆盖示例值 */
-	override = ValueGet(spec, "values");
-	if (!override) override = ValueGet(spec, "data");
-	if (override && xrtValueType(override) == XVALUE_OBJECT) {
-		xrtValueRelease(values);
-		values = xrtValueClone(override);
+	if (!option) {
+		xvalue* demo = ValueGet(loaded, "demoData");
+		if (demo) *defaults = xrtValueRetain(demo);
+		return loaded;
 	}
-	out->schema = schema;
-	out->values = values;
-	return true;
+	xvalue* schema = Form_CreateSchemaFromOptionConfig(loaded, defaults);
+	xrtValueRelease(loaded);
+	if (!schema && error) *error = xrtFormat("option schema build failed: %s", file);
+	return schema;
 }
 
 static char* Form_RenderTemplateBlockHTML(const xvalue* spec, str* error)
 {
-	FormTemplateHtmlRenderResult resolved;
+	xvalue* defaults = NULL;
+	xvalue* schema = Form_TemplateSchema(spec, &defaults, error);
+	if (!schema) return NULL;
+	const xvalue* values = ValueGet(spec, "values");
+	if (!values) values = ValueGet(spec, "data");
+	if (xrtValueType(values) != XVALUE_OBJECT) values = defaults;
 	FormHtml output = {0}, *buf = &output;
-	str title; str desc;
-	if (!Form_ResolveTemplateRenderSpec(spec, &resolved, error)) return NULL;
 	Form_BufferAppendText(buf, "<div class=\"xform-tpl-block\"><style>.xform-tpl-block{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:20px;box-shadow:0 2px 12px rgba(15,23,42,.04)}.xform-tpl-title{font-size:22px;font-weight:700;color:#172554;margin-bottom:8px}.xform-tpl-desc{color:#667085;line-height:1.7;margin-bottom:18px}.xform-tpl-group{border:1px solid #eef2f7;border-radius:8px;margin-bottom:16px;overflow:hidden}.xform-tpl-group-title{padding:12px 16px;font-size:16px;font-weight:700;background:#f8fbff;border-bottom:1px solid #eef2f7}.xform-tpl-group-desc{padding:0 16px 12px;color:#667085;font-size:13px}.xform-tpl-group-fields{padding:16px}.xform-tpl-field{display:flex;gap:18px;margin-bottom:16px;align-items:flex-start}.xform-tpl-field:last-child{margin-bottom:0}.xform-tpl-label{width:180px;max-width:180px;font-weight:600;color:#344054;line-height:40px}.xform-tpl-control{flex:1}.xform-tpl-required{color:#ef4444;margin-left:4px}.xform-tpl-field-desc,.xform-tpl-group-desc{color:#98a2b3}.xform-tpl-input,.xform-tpl-select,.xform-tpl-textarea{width:100%;border:1px solid #d0d5dd;border-radius:8px;padding:10px 12px;font-size:14px;box-sizing:border-box;background:#fff}.xform-tpl-textarea{min-height:120px;line-height:1.7;resize:vertical}.xform-tpl-choice-list{display:flex;flex-wrap:wrap;gap:14px}.xform-tpl-choice{display:flex;align-items:center;gap:6px;color:#344054}.xform-tpl-switch{display:inline-flex;align-items:center;gap:8px;color:#344054}.xform-tpl-icon{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border:1px solid #d0d5dd;border-radius:8px;color:#344054;background:#fff;font-family:monospace}</style>");
-	title = ValueText(resolved.schema, "title");
-	desc = ValueText(resolved.schema, "desc");
+	const char* title = ValueText(schema, "title");
+	const char* desc = ValueText(schema, "desc");
 	if (Form_HasNonSpaceText(title)) {
 		Form_BufferAppendText(buf, "<div class=\"xform-tpl-title\">");
 		Form_BufferAppendEscaped(buf, title);
@@ -823,13 +792,13 @@ static char* Form_RenderTemplateBlockHTML(const xvalue* spec, str* error)
 		Form_BufferAppendEscaped(buf, desc);
 		Form_BufferAppendText(buf, "</div>");
 	}
-	Form_RenderTemplateGroups(buf, resolved.schema, resolved.values);
+	Form_RenderTemplateGroups(buf, schema, values);
 	Form_BufferAppendText(buf, "</div>");
 	char* result = buf->failed ? NULL : xrtStrBufTake(&buf->text);
 	xrtStrBufFree(&buf->text);
 	if (!result && error) *error = xrtStrDup("form HTML rendering failed");
-	xrtValueRelease(resolved.schema);
-	xrtValueRelease(resolved.values);
+	xrtValueRelease(schema);
+	xrtValueRelease(defaults);
 	return result;
 }
 
