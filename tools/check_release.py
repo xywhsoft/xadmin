@@ -79,11 +79,13 @@ def spare_port_pair():
     for _ in range(25):
         with socket.socket() as first, socket.socket() as second:
             first.bind(('127.0.0.1', 0))
-            port = first.getsockname()[1]
-            if port == 65535:
+            # Windows can assign the next ephemeral port to the readiness
+            # client, making a probe of port + 1 connect to itself before XS binds.
+            port = first.getsockname()[1] - 1
+            if port < 1024:
                 continue
             try:
-                second.bind(('127.0.0.1', port + 1))
+                second.bind(('127.0.0.1', port))
             except OSError:
                 continue
             return port
