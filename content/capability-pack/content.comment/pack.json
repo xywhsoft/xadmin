@@ -50,7 +50,8 @@
     "migrations": [
       {"version": 1, "file": "schema.sql"},
       {"version": 2, "file": "native/comment_data.sql"},
-      {"version": 3, "file": "native/comment_history.sql"}
+      {"version": 3, "file": "native/comment_history.sql"},
+      {"version": 4, "file": "native/comment_moderation.sql"}
     ],
     "parallelProjection": true,
     "readFields": [

@@ -37,9 +37,12 @@ static const char* const CommentSql[COMMENT_STATEMENT_COUNT] = {
 		"LEFT JOIN content_item i ON i.id=c.content_id WHERE c.status=0 AND c.delete_time=0 "
 		"AND (?1<=0 OR c.content_id=?1) AND (?2='' OR c.author_name=?2) AND (?3='' OR c.body LIKE '%'||?3||'%') "
 		"AND (?4='' OR c.ip LIKE '%'||?4||'%') ORDER BY c.create_time,c.id LIMIT ?5",
-	[COMMENT_STAT_TOTALS] = "SELECT sum(status=0 AND delete_time=0),sum(status=1 AND delete_time=0),sum(status=2 AND delete_time=0),"
-		"(SELECT count(DISTINCT comment_id) FROM comment_audit_log WHERE action='hide'),sum(delete_time>0),count(*),"
-		"sum(status=0 AND delete_time=0 AND create_time>=?1) FROM comment_item",
+	[COMMENT_STAT_TOTALS] = "SELECT (SELECT count(*) FROM comment_item WHERE status=0 AND delete_time=0),"
+		" (SELECT count(*) FROM comment_item WHERE status=1 AND delete_time=0),"
+		" (SELECT count(*) FROM comment_item WHERE status=2 AND delete_time=0),"
+		" (SELECT count(DISTINCT comment_id) FROM comment_audit_log WHERE action='hide'),"
+		" (SELECT count(*) FROM comment_item WHERE delete_time>0),(SELECT count(*) FROM comment_item),"
+		" (SELECT count(*) FROM comment_item WHERE status=0 AND delete_time=0 AND create_time>=?1)",
 	[COMMENT_STAT_RISK] = "SELECT body,user_agent FROM comment_item WHERE status=0 AND delete_time=0 ORDER BY create_time,id LIMIT ?1",
 	[COMMENT_AUDIT_LIST] = COMMENT_AUDIT_QUERY(""),
 	[COMMENT_AUDIT_ITEM] = COMMENT_AUDIT_QUERY("WHERE comment_id=?1 AND (?2='' OR action=?2)"),

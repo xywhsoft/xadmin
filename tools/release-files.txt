@@ -47,6 +47,7 @@ content/capability-pack/content.comment/native/comment_admin.c
 content/capability-pack/content.comment/native/comment_data.sql
 content/capability-pack/content.comment/native/comment_history.sql
 content/capability-pack/content.comment/native/comment_internal.h
+content/capability-pack/content.comment/native/comment_moderation.sql
 content/capability-pack/content.comment/native/comment_protection.c
 content/capability-pack/content.comment/native/comment_public.c
 content/capability-pack/content.comment/native/comment_store.c

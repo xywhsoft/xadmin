@@ -85,7 +85,8 @@ def main():
             model['capabilities'].pop()
             manifest = build('native-core')
             prefix = 'generated/packs/content.comment/native/'
-            for name in ('comment.h', 'detail.html.tpl', 'moderation.html.tpl', 'comment_data.sql', 'comment_history.sql'):
+            for name in ('comment.h', 'detail.html.tpl', 'moderation.html.tpl', 'comment_data.sql',
+                         'comment_history.sql', 'comment_moderation.sql'):
                 assert (folder / (prefix + name)).read_bytes() == (ROOT / 'content/capability-pack/content.comment/native' / name).read_bytes()
             assert prefix + 'comment_public.c' in manifest['build']['sources']
             entry = (folder / 'generated/main.c').read_text(encoding='utf-8')
@@ -154,6 +155,13 @@ def main():
                 db.execute('DROP TRIGGER reject_native_comment')
             api('POST', moderate + '/delete', {'id': cid})
             assert counts(article) == (2, 2)
+
+            # Count hidden IDs once, even after the same comment is deleted.
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("INSERT INTO comment_audit_log(comment_id,action) VALUES(?,'hide')", (cid,))
+            stats = api('GET', moderate + '/moderation-stats')['data']
+            assert (stats['pendingCount'], stats['approvedCount'], stats['rejectedCount']) == (0, 2, 0)
+            assert (stats['totalCount'], stats['hiddenCount'], stats['deletedCount']) == (3, 1, 1)
 
             member = 'native_comment_member'
             assert request(port, 'POST', '/api/v1/register', {'username': member, 'password': PASSWORD})[0] == 201
