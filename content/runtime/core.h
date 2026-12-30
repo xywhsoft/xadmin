@@ -149,7 +149,7 @@ static bool Core_HasValue(const xvalue* value)
 
 /* The SDK reports bytes copied, so retry a full buffer before comparing text.
  * Only long parameters need owned storage. */
-static char* Core_QueryText(XS_RequestObject req, const char* key, char* local, size_t size)
+char* Core_QueryText(XS_RequestObject req, const char* key, char* local, size_t size)
 {
 	if (xsReqQueryValue(req, key, local, size) < (int)size - 1) return local;
 	while (size <= INT_MAX / 2) {

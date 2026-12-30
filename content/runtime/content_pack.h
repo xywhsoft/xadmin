@@ -15,6 +15,9 @@ static inline int64 Content_QueryInteger(XS_RequestObject req, const char* key, 
 		xrtIntParse(xrtStrViewN(text, (size_t)n), 10, flags, &value) ? value : fallback;
 }
 
+/* A complete parameter or NULL on allocation failure. Free non-local results with xrtFree. */
+char* Core_QueryText(XS_RequestObject req, const char* key, char* local, size_t size);
+
 static inline int64 Core_QueryInteger(XS_RequestObject req, const char* key, int64 fallback)
 {
 	return Content_QueryInteger(req, key, fallback, 0);

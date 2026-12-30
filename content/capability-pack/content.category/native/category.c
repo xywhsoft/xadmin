@@ -335,10 +335,11 @@ static void Category_Detail(XS_RequestObject req, XS_ResponseObject resp, bool p
 {
 	if (!Category_Method(req, resp, XHTTP_METHOD_GET)) return;
 	int64 id = Core_QueryInteger(req, "id", 0);
-	char slug[256] = {0};
-	if (publicOnly && id <= 0) xsReqQueryValue(req, "slug", slug, sizeof(slug));
-	if (id <= 0 && !*slug) { Category_Reply(resp, 200, publicOnly ? "id or slug is required" : "id is required", NULL); return; }
+	char local[256];
+	char* slug = publicOnly && id <= 0 ? Core_QueryText(req, "slug", local, sizeof(local)) : NULL;
+	if (id <= 0 && (!slug || !*slug)) { Category_Reply(resp, 200, publicOnly ? "id or slug is required" : "id is required", NULL); return; }
 	xvalue* row = publicOnly ? Category_GetRow(id > 0 ? CAT_PUBLIC_GET : CAT_PUBLIC_SLUG, id, slug) : Category_GetAdminRow(id);
+	if (slug && slug != local) xrtFree(slug);
 	if (!row) { Category_Reply(resp, 200, "category not found", NULL); return; }
 	xvalue* result = ValueObject();
 	bool ok = result && ValueSetRef(result, "data", row);

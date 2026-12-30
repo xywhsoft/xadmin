@@ -233,12 +233,13 @@ void TAX_FUNCTION(Detail)(XS_ServerObject s, XS_HostObject h, XS_RequestObject r
 	(void)s; (void)h; (void)session;
 	if (!Pack_Method(req, resp, XHTTP_METHOD_GET)) return;
 	int64 id = Pack_Query(req, "id", 0);
-	char slug[512];
-	xsReqQueryValue(req, "slug", slug, sizeof(slug));
+	char local[512];
+	char* slug = id > 0 ? NULL : Core_QueryText(req, "slug", local, sizeof(local));
 	sqlite3_stmt* stmt = Tax.stmt[id > 0 ? TAX_GET : TAX_BY_SLUG];
-	bool bound = id > 0 ? Pack_BindInt(stmt, 1, id) : *slug && Pack_BindText(stmt, 1, slug);
+	bool bound = id > 0 ? Pack_BindInt(stmt, 1, id) : slug && *slug && Pack_BindText(stmt, 1, slug);
 	xvalue* row = bound && sqlite3_step(stmt) == SQLITE_ROW ? Tax_ReadLabel(stmt, Content_PublicCountsHidden()) : NULL;
 	Pack_Reset(stmt);
+	if (slug && slug != local) xrtFree(slug);
 	xvalue* result = row ? ValueObject() : NULL;
 	bool ok = result && ValueSetRef(result, "data", row);
 	xrtValueRelease(row);

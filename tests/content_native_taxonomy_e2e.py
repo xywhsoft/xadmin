@@ -184,6 +184,16 @@ def main():
             assert api('GET', admin + '/tag/stats')['data']['topTagStats'][0]['contentCount'] == 2
             assert api('GET', admin + '/topic/stats')['data']['topTopicStats'][0]['contentCount'] == 2
 
+            # A long slug must not resolve to a shorter sibling or to a nonexistent suffix.
+            for kind, length in [('category', 255), ('tag', 511), ('topic', 511)]:
+                url = public + f'/{kind}/detail?slug='
+                prefix = 's' * length
+                for suffix in ('', '-other'):
+                    slug = prefix + suffix
+                    item = api('POST', admin + f'/{kind}/save', {'title': slug, 'name': slug, 'slug': slug, 'status': 1})['id']
+                    assert api('GET', url + slug, who=None)['data']['id'] == item
+                api('GET', url + prefix + '-missing', who=None, ok=False)
+
             for kind in ('tag', 'topic'):
                 test_xid = 'qa.only_' + kind
                 test_api = f'/admin/api/plugin/{test_xid}'
