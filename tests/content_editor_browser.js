@@ -41,6 +41,7 @@ const url = 'http://127.0.0.1:' + port;
         assert.equal(updated.enabled, false);
         assert.equal(updated.retryDelaySec, 0);
         assert.equal(updated.intervalValue, 0);
+        assert.equal(updated.onceAt, job.onceAt);
         const xid = 'qa.readers';
         const admin = '/admin/api/plugin/' + xid;
         await post('/admin/content/save', {xid, title:'读者专栏', fields:[{name:'title', type:'text'}],

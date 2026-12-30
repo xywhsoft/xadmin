@@ -470,6 +470,19 @@ layui.use(['form', 'layer', 'laydate'], function(){
 		refreshPreview();
 	}
 
+	// 时间控件只显示整秒。未修改的时间按原微秒值预览和保存。
+	var originalTimes = {};
+	function scheduleJson(data) {
+		['onceAt', 'startAt'].forEach(function(key){
+			var textKey = key + 'Text';
+			if ( originalTimes[key] && data[textKey] === originalTimes[textKey] ) {
+				data[key] = originalTimes[key];
+				delete data[textKey];
+			}
+		});
+		return JSON.stringify(data);
+	}
+
 	function loadTask() {
 		if ( !taskId ) {
 			saveButton.disabled = false;
@@ -477,12 +490,23 @@ layui.use(['form', 'layer', 'laydate'], function(){
 			return;
 		}
 		fetch('/admin/sched/task?id=' + taskId)
-		.then(function(response){ return response.json(); })
-		.then(function(result){
+		.then(function(response){ return response.text(); })
+		.then(function(text){
+			var result = JSON.parse(text, function(key, value, context){
+				if ( (key === 'onceAt' || key === 'startAt') && value > Number.MAX_SAFE_INTEGER ) {
+					if ( !context || !JSON.rawJSON ) throw new RangeError('请使用支持精确 JSON 数值的浏览器编辑远期任务');
+					return JSON.rawJSON(context.source);
+				}
+				return value;
+			});
 			if ( !result.result ) {
 				layer.msg(result.message || '加载失败', {icon: 2});
 				return;
 			}
+			originalTimes = {
+				onceAt: result.data.onceAt, onceAtText: result.data.onceAtText,
+				startAt: result.data.startAt, startAtText: result.data.startAtText
+			};
 			form.val('Form_Sched_Edit', {
 				name: result.data.name || '',
 				enabled: result.data.enabled ? 'on' : '',
@@ -513,7 +537,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 			refreshPreview();
 		})
 		.catch(function(error){
-			layer.msg('加载失败', {icon: 2});
+			layer.msg(error instanceof RangeError ? error.message : '加载失败', {icon: 2});
 			console.error(error);
 		});
 	}
@@ -572,7 +596,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 		fetch('/admin/sched/preview', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(data)
+			body: scheduleJson(data)
 		})
 		.then(function(response){ return response.json(); })
 		.then(function(result){
@@ -617,7 +641,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 		fetch('/admin/sched/task/save', {
 			method: method,
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(data)
+			body: scheduleJson(data)
 		})
 		.then(function(response){ return response.json(); })
 		.then(function(result){
