@@ -83,6 +83,9 @@
 					remark: field.remark || ''
 				};
 				
+				var submit = document.querySelector('button[lay-submit]');
+				if (submit.disabled) return false;
+				submit.disabled = true;
 				fetch('/admin/member/user/balance', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
@@ -96,11 +99,13 @@
 						var index = parent.layer.getFrameIndex(window.name);
 						parent.layer.close(index);
 					} else {
+						submit.disabled = false;
 						layer.msg('请求服务报错：' + data.message, {icon: 2});
 					}
 				})
 				.catch(function(error) {
-					layer.msg('请求出错', {icon: 2});
+					submit.disabled = false;
+					layer.msg('请求出错，请先核对余额和流水再操作', {icon: 2});
 					console.error('Error:', error);
 				});
 				
