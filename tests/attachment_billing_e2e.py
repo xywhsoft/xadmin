@@ -200,7 +200,11 @@ def main():
         assert result['result']
         for invalid in (None, 'cash', -1, 2**32):
             assert not call('POST', save, dict(fields, priceType=invalid), admin)[0]['result']
-        assert sql(main_db, "SELECT priceType,remark FROM attachment WHERE xid='legacy'") == [(7, 'updated')]
+        for invalid in (dict(price=1.5), dict(price='100'), dict(price=None), dict(accessType='2'),
+                        dict(accessLevel=2.5), dict(allowHotlink=1), dict(allowHotlink=None)):
+            assert not call('POST', save, dict(fields, **invalid, remark='bad'), admin)[0]['result']
+        assert sql(main_db, "SELECT price,priceType,accessType,accessLevel,allowHotlink,remark FROM attachment "
+                            "WHERE xid='legacy'") == [(100, 7, 2, 0, 1, 'updated')]
         before = legacy()
         result, _ = call('POST', '/api/v1/attachment/purchase', {'xid': 'legacy'}, headers=bearer)
         assert not result['result'] and result['message'] == 'Currency type not supported' and legacy() == before

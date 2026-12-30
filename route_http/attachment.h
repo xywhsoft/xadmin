@@ -214,11 +214,17 @@ void Request_Attachment_Save(XS_ServerObject objServer, XS_HostObject objHost, X
 	xstrview xid, remark = xrtStrView("");
 	xvalue* form = Attachment_ReadForm(objReq, objResp, INT_MAX, &xid);
 	if (!form) return;
-	int64 type = ValueInt(form, "accessType"), level = ValueInt(form, "accessLevel");
-	int64 price = ValueInt(form, "price"), currency = 0;
+	int type = 0, level = 0;
+	int64 price = 0, currency = 0;
+	bool allowHotlink = false;
+	xvalue* hotlink = ValueGet(form, "allowHotlink");
+	xvalue* amount = ValueGet(form, "price");
 	xvalue* priceType = ValueGet(form, "priceType");
 	xvalue* note = ValueGet(form, "remark");
 	if ((note && xrtValueType(note) != XVALUE_NULL && !xrtValueGetString(note, &remark)) || remark.Size > INT_MAX ||
+		(hotlink && !xrtValueGetBool(hotlink, &allowHotlink)) ||
+		!Http_OptionalInt(form, "accessType", &type) || !Http_OptionalInt(form, "accessLevel", &level) ||
+		(amount && !xrtValueGetInt(amount, &price)) ||
 		(priceType && !xrtValueGetInt(priceType, &currency)) || !Attachment_ValidSettings(type, level, price, currency)) {
 		xrtValueRelease(form);
 		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Invalid attachment metadata\"}", 0);
@@ -229,9 +235,9 @@ void Request_Attachment_Save(XS_ServerObject objServer, XS_HostObject objHost, X
 		"UPDATE attachment SET allowHotlink=?, accessType=?, accessLevel=?, price=?, "
 		"priceType=COALESCE(?,priceType), remark=? WHERE xid=? AND isDelete=0",
 		-1, 0, &stmt, NULL) == SQLITE_OK &&
-		sqlite3_bind_int(stmt, 1, ValueBool(form, "allowHotlink") ? 1 : 0) == SQLITE_OK &&
-		sqlite3_bind_int(stmt, 2, (int)type) == SQLITE_OK &&
-		sqlite3_bind_int(stmt, 3, (int)level) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 1, allowHotlink) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 2, type) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 3, level) == SQLITE_OK &&
 		sqlite3_bind_int64(stmt, 4, price) == SQLITE_OK &&
 		(!priceType || sqlite3_bind_int(stmt, 5, (int)currency) == SQLITE_OK) &&
 		sqlite3_bind_text(stmt, 6, remark.Data, (int)remark.Size, SQLITE_STATIC) == SQLITE_OK &&
