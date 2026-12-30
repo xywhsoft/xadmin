@@ -316,9 +316,8 @@ static bool Sched_CronDayMatches(const SchedCronExpr* cron, int day, int weekday
 	bool dayOk = cron->day[day];
 	bool weekdayOk = cron->weekday[weekday];
 
-	if (cron->anyDay && cron->anyWeekday) return true;
-	if (cron->anyDay) return weekdayOk;
-	if (cron->anyWeekday) return dayOk;
+	/* A star can carry a step. Apply both masks in wildcard mode. */
+	if (cron->anyDay || cron->anyWeekday) return dayOk && weekdayOk;
 	return dayOk || weekdayOk;
 }
 

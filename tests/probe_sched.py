@@ -314,6 +314,14 @@ def main():
             'execType': 'shell', 'codeText': 'x', 'name': 'p'}, cookie=ck)
         preview = json.loads(b)
         assert preview['result'] and len(preview['data']) == 5, b
+        # A stepped star still restricts dates. Sunday is zero in cron and six in localtime.
+        for days, weekdays in [('*/3', '*'), ('*', '*/2'), ('*/3', '*/2')]:
+            s, _, b = r(PORT, 'POST', '/admin/sched/preview', {
+                'scheduleType': 'cron', 'cronExpr': f'0 0 12 {days} * {weekdays}'}, cookie=ck)
+            dates = [time.localtime(row['at'] // 1000000) for row in json.loads(b)['data']]
+            assert len(dates) == 5, b
+            assert days == '*' or all(d.tm_mday % 3 == 1 for d in dates), b
+            assert weekdays == '*' or all(d.tm_wday in (6, 1, 3, 5) for d in dates), b
         # 预览间隔
         s, _, b = r(PORT, 'POST', '/admin/sched/preview', {
             'scheduleType': 'interval', 'intervalValue': 30, 'intervalUnit': 'second',
