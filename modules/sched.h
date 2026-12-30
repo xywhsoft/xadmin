@@ -308,7 +308,19 @@ static int64 Sched_CalcCronNextTime(const char* expr, int64 afterMicro)
 				/* 夏令时跳过的本地秒不是候选，继续扫描。 */
 				second++; continue;
 			}
-			return xrtTimeUnix(t) * 1000000;
+			if (t >= native) return xrtTimeUnix(t) * 1000000;
+			/* 回拨后的同一墙钟时间只取第一次。定位回拨前的最后一秒，
+			 * 跳过已执行的重复区间，避免按秒重复反解本地时间。 */
+			int64 left = xrtTimeUnix(t), right = xrtTimeUnix(native);
+			while (right - left > 1) {
+				int64 mid = left + (right - left) / 2;
+				xdatetime probe;
+				if (!xrtTimeFromUnix(mid, &t) || !xrtTimeLocal(t, &probe)) return 0;
+				if (probe.Offset == date.Offset) right = mid;
+				else { left = mid; when = probe; }
+			}
+			year = (int)when.Year; month = when.Month; day = when.Day;
+			hour = when.Hour; minute = when.Minute; second = when.Second + 1;
 		}
 	}
 	}

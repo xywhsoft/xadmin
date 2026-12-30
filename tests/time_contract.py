@@ -16,7 +16,28 @@ SOURCE = r'''
 #include <stdlib.h>
 #include "xadmin_time.h"
 #include "xadmin_util.h"
+/* 模拟本地时钟从 02:00 或 01:30 回拨至 01:00，不修改宿主时区。 */
+static xtime rollback;
+static int shift, conversions;
+static bool testLocal(xtime t, xdatetime* d) {
+    if (!shift) return xrtTimeLocal(t, d);
+    int offset = t < rollback ? shift : 0;
+    if (!xrtTimeSplit(t + offset * 1000, d)) return false;
+    d->Offset = offset;
+    return true;
+}
+static bool testFromLocal(const xdatetime* d, xtimefold fold, xtime* t) {
+    if (!shift) return xrtTimeFromLocal(d, fold, t);
+    conversions++;
+    if (fold != XTIME_FOLD_EARLIER || !xrtTimeMake(d, t)) return false;
+    if (*t < rollback + shift * 1000) *t -= shift * 1000;
+    return true;
+}
+#define xrtTimeLocal testLocal
+#define xrtTimeFromLocal testFromLocal
 /* CRON_SOURCE */
+#undef xrtTimeLocal
+#undef xrtTimeFromLocal
 void ServiceInit(XS_HostInfo* host) {
     xtime epoch, earlier, historic;
     xdatetime date;
@@ -45,6 +66,16 @@ void ServiceInit(XS_HostInfo* host) {
         Sched_CalcCronNextTime("0 30 8 * * * *",xrtTimeUnix(after)*1000000)!=xrtTimeUnix(expected)*1000000 ||
         Sched_CalcCronNextTime("* * * * * * *",xrtTimeUnix(after)*1000000+500000)!=xrtTimeUnix(after)*1000000+1000000) {
         printf("cron failed: %lld %lld %lld %lld\n",(long long)xrtTimeUnix(after),(long long)xrtTimeUnix(expected),(long long)Sched_CalcCronNextTime("0 30 8 * * * *",xrtTimeUnix(after)*1000000),(long long)Sched_CalcCronNextTime("* * * * * * *",xrtTimeUnix(after)*1000000+500000));exit(4);}
+    local.Hour=1; local.Minute=0;
+    if (!xrtTimeMake(&local, &rollback)) exit(4);
+    int64 base=xrtTimeUnix(rollback)*1000000;
+    for (shift=1800; shift<=3600; shift+=1800) {
+        conversions=0;
+        if (Sched_CalcCronNextTime("* * * * * *",base-1)!=base+(int64)shift*1000000 || conversions>2 ||
+            Sched_CalcCronNextTime("0 15 1 * * *",base)!=base+87300000000LL ||
+            Sched_CalcCronNextTime("0 45 1 * * *",base)!=base+(shift==1800 ? 2700000000LL : 89100000000LL))
+            {printf("cron rollback failed: %d seconds\n",shift);exit(4);}
+    }
     XAdminDeadline deadline = XAdmin_DeadlineAfterMs(80);
     int64 before = XAdmin_DeadlineRemainingMs(deadline);
     xrtSleep(110);
