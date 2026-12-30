@@ -9,6 +9,7 @@ static bool Billing_End(bool ok)
 /* SQLite may return DONE for an ignored row. Require one change before publishing a dependent entry. */
 static bool Billing_WriteOne(sqlite3_stmt* s)
 {return XP_Done(s) && sqlite3_changes(G_DB)==1;}
+#define BILLING_EXPIRY "CASE WHEN expires_at=0 THEN 9223372036854775807 ELSE expires_at END"
 static bool Billing_Schema(void)
 {
     if(!XP_SchemaSupported(G_DB,3))return false;
@@ -16,7 +17,10 @@ static bool Billing_Schema(void)
         "PRAGMA foreign_keys=ON;PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;"
         "CREATE TABLE IF NOT EXISTS account(member_id INTEGER PRIMARY KEY,cash INTEGER NOT NULL DEFAULT 0 CHECK(cash BETWEEN 0 AND 1000000000000000),reserved INTEGER NOT NULL DEFAULT 0 CHECK(reserved BETWEEN 0 AND cash));"
         "CREATE TABLE IF NOT EXISTS credit(id INTEGER PRIMARY KEY,member_id INTEGER NOT NULL REFERENCES account(member_id),balance INTEGER NOT NULL CHECK(balance BETWEEN 0 AND 1000000000000000),reserved INTEGER NOT NULL DEFAULT 0 CHECK(reserved BETWEEN 0 AND balance),expires_at INTEGER NOT NULL,source TEXT NOT NULL,operation_id TEXT NOT NULL UNIQUE);"
-        "CREATE INDEX IF NOT EXISTS credit_member ON credit(member_id,expires_at);"
+        /* History uses rowid order. Zero balances cannot have a hold, but remain refundable. */
+        "CREATE INDEX IF NOT EXISTS credit_owner ON credit(member_id);"
+        "CREATE INDEX IF NOT EXISTS credit_live ON credit(member_id," BILLING_EXPIRY ") WHERE balance>0;"
+        "DROP INDEX IF EXISTS credit_member;"
         "CREATE TABLE IF NOT EXISTS reservation(request_id TEXT PRIMARY KEY,member_id INTEGER NOT NULL REFERENCES account(member_id),amount INTEGER NOT NULL CHECK(amount>=0),charged INTEGER NOT NULL DEFAULT 0 CHECK(charged>=0),service TEXT NOT NULL,model TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN('reserved','pending','settled','released','refunded')),expires_at INTEGER NOT NULL,created_at INTEGER NOT NULL,finished_at INTEGER,usage_json TEXT);"
         "CREATE TABLE IF NOT EXISTS purchase_alias(operation_id TEXT PRIMARY KEY,request_id TEXT NOT NULL REFERENCES reservation(request_id),amount INTEGER NOT NULL);"
         "CREATE UNIQUE INDEX IF NOT EXISTS purchase_active ON reservation(member_id,model) WHERE service='asset.purchase' AND state='settled';"
@@ -76,7 +80,7 @@ static bool Billing_Ledger(int64_t owner,const char* key,const char* kind,int64_
  * later release/refund expires them again without converting to cash. */
 static bool Billing_Expire(int64_t owner)
 {
-    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT id,balance-reserved FROM credit WHERE member_id=? AND expires_at>0 AND expires_at<=? AND balance>reserved");
+    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT id,balance-reserved FROM credit WHERE member_id=? AND balance>0 AND expires_at>0 AND " BILLING_EXPIRY "<=? AND balance>reserved");
     if(s){sqlite3_bind_int64(s,1,owner);sqlite3_bind_int64(s,2,(int64_t)time(NULL));}
     xvalue* rows=XP_Rows(s);if(!rows)return false;bool ok=true;uint32 i;
     for(i=0;ok && i<ValueCount(rows);i++){
@@ -94,7 +98,7 @@ static int Billing_AccountRow(int64_t owner,int64_t now,XBillingAccount* out)
 {
     sqlite3_stmt* s=XP_SQL(G_DB,
         "SELECT a.cash,a.reserved,c.total,c.held FROM "
-        "(SELECT COALESCE(SUM(balance),0) AS total,COALESCE(SUM(reserved),0) AS held FROM credit WHERE member_id=?1 "
+        "(SELECT COALESCE(SUM(balance),0) AS total,COALESCE(SUM(reserved),0) AS held FROM credit WHERE member_id=?1 AND balance>0 "
         "HAVING COUNT(*) FILTER (WHERE expires_at>0 AND expires_at<=?2 AND balance>reserved)=0) c "
         "JOIN account a ON a.member_id=?1");
     int rc=SQLITE_ERROR;

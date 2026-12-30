@@ -27,7 +27,7 @@ static bool Billing_AddCredit(int64_t owner,int64_t amount,int64_t expires,const
     if(expires<0 || (expires && expires<=(int64_t)time(NULL)))return false;
     /* Capacity includes outstanding holds, but not unspent expired credit. */
     if(!Billing_Expire(owner))return false;
-    s=XP_SQL(G_DB,"SELECT COALESCE(SUM(balance),0) FROM credit WHERE member_id=?");
+    s=XP_SQL(G_DB,"SELECT COALESCE(SUM(balance),0) FROM credit WHERE member_id=? AND balance>0");
     if(s)sqlite3_bind_int64(s,1,owner);
     bool capacity=s && sqlite3_step(s)==SQLITE_ROW && sqlite3_column_int64(s,0)<=XBILL_MAX_AMOUNT-amount;
     sqlite3_finalize(s);if(!capacity)return false;
@@ -82,7 +82,8 @@ static int Billing_Reserve(const XBillingReservation* r)
     XP_Bind(s,1,r->request_id);if(s){sqlite3_bind_int64(s,2,r->member_id);sqlite3_bind_int64(s,3,r->amount);
         sqlite3_bind_int64(s,6,r->expires_at);sqlite3_bind_int64(s,7,now);}XP_Bind(s,4,r->service);XP_Bind(s,5,r->model);
     bool ok=Billing_WriteOne(s);int64_t remaining=r->amount;
-    s=ok?XP_SQL(G_DB,"SELECT id,balance-reserved AS available FROM credit WHERE member_id=? AND balance>reserved AND (expires_at=0 OR expires_at>?) ORDER BY CASE WHEN expires_at=0 THEN 9223372036854775807 ELSE expires_at END,id"):NULL;
+    s=ok?XP_SQL(G_DB,"SELECT id,balance-reserved AS available FROM credit WHERE member_id=? AND balance>0 "
+        "AND balance>reserved AND (expires_at=0 OR expires_at>?) ORDER BY " BILLING_EXPIRY ",id"):NULL;
     if(s){sqlite3_bind_int64(s,1,r->member_id);sqlite3_bind_int64(s,2,now);}xvalue* buckets=XP_Rows(s);ok=ok && buckets;
     uint32 i;for(i=0;ok && remaining>0 && i<ValueCount(buckets);i++){
         xvalue* bucket=xrtValueArrayGet(buckets,i);int64_t id=ValueInt(bucket,"id"),amount=ValueInt(bucket,"available");if(amount>remaining)amount=remaining;
@@ -115,7 +116,7 @@ static int Billing_Finalize(const XBillingSettlement* r)
         return Billing_End(Billing_WriteOne(s))?0:XBILL_UNAVAILABLE;
     }
     s=XP_SQL(G_DB,"SELECT credit_id,amount,charged,credit.member_id FROM allocation LEFT JOIN credit ON credit.id=allocation.credit_id "
-        "WHERE request_id=? ORDER BY credit_id=0,CASE WHEN credit.expires_at=0 THEN 9223372036854775807 ELSE credit.expires_at END,credit_id");
+        "WHERE request_id=? ORDER BY credit_id=0," BILLING_EXPIRY ",credit_id");
     XP_Bind(s,1,r->request_id);
     xvalue* allocations=XP_Rows(s);ok=allocations!=NULL;int64_t remaining=r->amount,unreleased=hold.reserved;uint32 i;
     for(i=0;ok && i<ValueCount(allocations);i++){

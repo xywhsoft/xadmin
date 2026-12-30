@@ -278,6 +278,11 @@ def main():
         sql(db,'CREATE INDEX IF NOT EXISTS ledger_member ON ledger(member_id,created_at)')
         sql(db,'DROP INDEX IF EXISTS ledger_owner')
         sql(db,'DROP INDEX reservation_member_due')
+        sql(db,'CREATE INDEX credit_member ON credit(member_id,expires_at)')
+        sql(db,'DROP INDEX credit_owner')
+        sql(db,'DROP INDEX credit_live')
+        credits=sql(db,'SELECT id,balance,expires_at,source FROM credit WHERE member_id=? ORDER BY id DESC',(owner,))
+        assert any(amount==0 for _,amount,_,_ in credits)
         sql(target/'data/db/main.db',"INSERT INTO member(id,username,balance) VALUES(?,'late1',7),(?,'late2',13)",(owner+1,owner+2))
         process=launch();ready();admin=login()
         assert pending_peers()==0 and pending_holds()==0
@@ -299,6 +304,10 @@ def main():
         assert call('GET',history+'2',headers=bearer)[0]==rows
         indexes={r[1] for r in sql(db,'PRAGMA index_list(ledger)')}
         assert 'ledger_owner' in indexes and 'ledger_member' not in indexes
+        indexes={r[1] for r in sql(db,'PRAGMA index_list(credit)')}
+        assert {'credit_owner','credit_live'} <= indexes and 'credit_member' not in indexes
+        credit_history=call('GET','/api/v1/billing/credits',headers=bearer)[0]
+        assert [(r['id'],r['balance_micros'],r['expires_at'],r['source']) for r in credit_history]==credits
         assert account()['cash_micros']==2230000 and account()['credit_micros']==500000
         # Cancellation ends current rights without reclaiming earned credit.
         current=sql(db,"SELECT id FROM subscription WHERE member_id=? AND starts_at<=? ORDER BY id DESC LIMIT 1",(owner,int(time.time())))[0][0]
