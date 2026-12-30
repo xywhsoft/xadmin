@@ -164,18 +164,10 @@ static bool DB_SetColumnText(xvalue* row, const char* key, sqlite3_stmt* stmt, i
 }
 
 /* 显示数据库中的 Unix 微秒。按该时刻的本地偏移格式化，系统不支持的日期沿用空文本。 */
-static size_t DB_FormatTime(char* text, size_t capacity, int64 us)
-{
-	xtime time;
-	xdatetime local;
-	if (!XAdmin_TimeFromUnixUs(us, &time) || !xrtTimeLocal(time, &local)) return 0;
-	return xrtTimeWrite(text, capacity, time, local.Offset, XRT_STR_LITERAL("%Y-%m-%d %H:%M:%S"));
-}
-
 static bool DB_SetTimeText(xvalue* row, const char* key, int64 us)
 {
 	char text[40];
-	size_t n = DB_FormatTime(text, sizeof(text), us);
+	size_t n = XAdmin_FormatDateTime(text, sizeof(text), us);
 	return n < sizeof(text) && ValueSetOwn(row, key, xrtValueString(xrtStrViewN(text, n)));
 }
 

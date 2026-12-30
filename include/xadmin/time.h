@@ -26,6 +26,32 @@ static inline bool XAdmin_TimeFromUnixUs(int64 microseconds, xtime* time)
     return xrtTimeFromUnixMs(milliseconds, time);
 }
 
+static inline size_t XAdmin_FormatDateTime(char* text, size_t capacity, int64 us)
+{
+    xtime time;
+    xdatetime local;
+    if (!XAdmin_TimeFromUnixUs(us, &time) || !xrtTimeLocal(time, &local)) return 0;
+    return xrtTimeWrite(text, capacity, time, local.Offset, XRT_STR_LITERAL("%Y-%m-%d %H:%M:%S"));
+}
+
+/* Reuse the last local second only within one reply. */
+typedef struct {
+    int64 second;
+    size_t length;
+    char text[40];
+} XAdminDateTimeCache;
+
+static inline bool XAdmin_CacheDateTime(XAdminDateTimeCache* last, int64 us)
+{
+    int64 second = us / 1000000;
+    if (us < 0 && us % 1000000) --second;
+    if (!last->length || last->second != second) {
+        last->second = second;
+        last->length = XAdmin_FormatDateTime(last->text, sizeof(last->text), us);
+    }
+    return last->length < sizeof(last->text);
+}
+
 /* A monotonic budget spans all phases of one operation. Public xrt waits
  * accept remaining milliseconds, with zero meaning a nonblocking check. */
 typedef double XAdminDeadline;

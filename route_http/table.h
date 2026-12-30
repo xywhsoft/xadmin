@@ -190,14 +190,7 @@ done:
 	return row;
 }
 
-/* 显示精度为秒，只在同一份响应内复用上次转换的文本。 */
-typedef struct {
-	int64 second;
-	size_t length;
-	char text[40];
-} TableTime;
-
-static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int count, const TableCell* row, TableTime* last)
+static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int count, const TableCell* row, XAdminDateTimeCache* last)
 {
 	if (!xrtJsonWriterObject(writer)) return false;
 	const char* data = (const char*)(row + count);
@@ -218,14 +211,8 @@ static bool Table_WriteRow(xjsonwriter* writer, const TableColumn* columns, int 
 		} else if (missing) {
 			if (!xrtJsonWriterString(writer, xrtStrView(columns[i].missing))) return false;
 		} else if (Table_IsTime(&columns[i])) {
-			int64 us = row[i].number, second = us / 1000000;
-			if (us < 0 && us % 1000000) --second;
-			if (!last->length || last->second != second) {
-				last->second = second;
-				last->length = DB_FormatTime(last->text, sizeof(last->text), us);
-				if (last->length >= sizeof(last->text)) return false;
-			}
-			if (!xrtJsonWriterString(writer, xrtStrViewN(last->text, last->length))) return false;
+			if (!XAdmin_CacheDateTime(last, row[i].number) ||
+				!xrtJsonWriterString(writer, xrtStrViewN(last->text, last->length))) return false;
 		} else if (columns[i].type == TABLE_BOOL || columns[i].type == TABLE_BOOL_ONE) {
 			if (!xrtJsonWriterBool(writer, row[i].number != 0)) return false;
 		} else if (columns[i].type == TABLE_NULLABLE_INT && !row[columns[i].available].number) {
@@ -299,7 +286,7 @@ static char* Table_Encode(XS_ResponseObject resp, const TableFormat* format, Tab
 		ok = ok && xrtJsonWriterName(writer, xrtStrView("data"));
 	}
 	ok = ok && xrtJsonWriterArray(writer);
-	TableTime last = {0};
+	XAdminDateTimeCache last = {0};
 	for (size_t i = 0; i < rows->Count; ++i) {
 		TableCell* row = xrtPtrArrayGet(rows, i);
 		ok = ok && Table_WriteRow(writer, format->fields, format->count, row, &last);

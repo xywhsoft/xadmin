@@ -17,6 +17,7 @@ static const char* G_CommentRootPath;
 static const char* G_CommentPrivateDbPath;
 static char G_Title[128] = "Comments", G_Author[128] = "Guest";
 static bool G_Moderation = true;
+static xsem* G_Readers;
 
 XADMIN_EXPORT void XAdmin_PluginSetGlobalData(int idx, void* ptr)
 {
@@ -81,17 +82,21 @@ static bool Comment_Schema(void)
 	return ok;
 }
 
+static void Comment_Send(XS_ResponseObject resp, char* json, size_t size)
+{
+	xsHttpReplyAuto(resp, json ? 200 : 500, "Content-Type: application/json\r\nCache-Control: no-store\r\n",
+		json ? json : "{\"result\":false}", json ? size : 0);
+	xrtFree(json);
+}
+
 static void Comment_Reply(XS_ResponseObject resp, xvalue* result, const char* message)
 {
 	bool success = result != NULL;
 	if (!result) result = ValueObject();
-	ValueSetBool(result, "result", success);
-	if (message) ValueSetText(result, "message", message);
 	size_t size = 0;
-	char* json = xrtJsonStringify(result, false, &size);
-	xsHttpReplyAuto(resp, json ? 200 : 500, "Content-Type: application/json\r\nCache-Control: no-store\r\n",
-		json ? json : "{\"result\":false}", size);
-	xrtFree(json);
+	char* json = result && ValueSetBool(result, "result", success) && (!message || ValueSetText(result, "message", message)) ?
+		xrtJsonStringify(result, false, &size) : NULL;
+	Comment_Send(resp, json, size);
 	xrtValueRelease(result);
 }
 
@@ -129,18 +134,6 @@ static void Comment_Options(const xvalue* value, CommentOptions* options)
 	options->pageSize = n > 200 ? 200 : (int)n;
 }
 
-static xvalue* Comment_OptionsValue(const CommentOptions* options)
-{
-	xvalue* obj = ValueObject();
-	if (*options->title) ValueSetText(obj, "threadTitle", options->title);
-	ValueSetBool(obj, "showAdminLink", options->showAdmin);
-	ValueSetBool(obj, "allowPublicPost", options->allowPost);
-	ValueSetText(obj, "sortOrder", options->newest ? "newest" : "oldest");
-	ValueSetText(obj, "moderationMode", options->moderation);
-	if (options->pageSize) ValueSetInt(obj, "pageSize", options->pageSize);
-	return obj;
-}
-
 /* An invalid or incomplete binding must never become a global mutation. */
 static bool Comment_Context(XS_RequestObject req, const xvalue* body, CommentContext* ctx)
 {
@@ -165,26 +158,61 @@ static int64_t Comment_Number(XS_RequestObject req, const char* key, int fallbac
 	return XP_Positive(text, &n) ? n : 0;
 }
 
-static bool Comment_Append(xvalue* rows, sqlite3_stmt* stmt)
+static bool Comment_Text(xjsonwriter* writer, const char* name, sqlite3_stmt* stmt, int column)
 {
-	xvalue* row = ValueObject();
-	ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0));
-	ValueSetText(row, "author", (const char*)sqlite3_column_text(stmt, 1));
-	ValueSetText(row, "body", (const char*)sqlite3_column_text(stmt, 2));
-	ValueSetInt(row, "status", sqlite3_column_int(stmt, 3));
-	for (int i = 4; i <= 5; i++) {
-		int64 us = sqlite3_column_int64(stmt, i);
-		ValueSetOwnedText(row, i == 4 ? "createTimeText" : "updateTimeText", us > 0 ? TimeText(us, TIME_TEXT_DATETIME) : NULL);
-	}
-	ValueSetText(row, "contentPlugin", (const char*)sqlite3_column_text(stmt, 6));
-	ValueSetInt(row, "contentItemId", sqlite3_column_int64(stmt, 7));
-	return ValueArrayOwn(rows, row);
+	const char* text = (const char*)sqlite3_column_text(stmt, column);
+	return text && xrtJsonWriterName(writer, xrtStrView(name)) &&
+		xrtJsonWriterString(writer, xrtStrViewN(text, sqlite3_column_bytes(stmt, column)));
 }
 
-static xvalue* Comment_Rows(const CommentContext* ctx, bool admin, bool newest, int limit, int64 offset)
+static bool Comment_Int(xjsonwriter* writer, const char* name, int64 value)
+{
+	return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterInt(writer, value);
+}
+
+static bool Comment_String(xjsonwriter* writer, const char* name, const char* value)
+{
+	return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterString(writer, xrtStrView(value));
+}
+
+static bool Comment_Bool(xjsonwriter* writer, const char* name, bool value)
+{
+	return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterBool(writer, value);
+}
+
+static bool Comment_OptionsValue(xjsonwriter* writer, const CommentOptions* opts)
+{
+	return xrtJsonWriterObject(writer) &&
+		(!*opts->title || Comment_String(writer, "threadTitle", opts->title)) &&
+		Comment_Bool(writer, "showAdminLink", opts->showAdmin) &&
+		Comment_Bool(writer, "allowPublicPost", opts->allowPost) &&
+		Comment_String(writer, "sortOrder", opts->newest ? "newest" : "oldest") &&
+		Comment_String(writer, "moderationMode", opts->moderation) &&
+		(!opts->pageSize || Comment_Int(writer, "pageSize", opts->pageSize)) && xrtJsonWriterEnd(writer);
+}
+
+static bool Comment_Append(xjsonwriter* writer, sqlite3_stmt* stmt, XAdminDateTimeCache times[4])
+{
+	if (!xrtJsonWriterObject(writer) || !Comment_Int(writer, "id", sqlite3_column_int64(stmt, 0)) ||
+		!Comment_Text(writer, "author", stmt, 1) || !Comment_Text(writer, "body", stmt, 2) ||
+		!Comment_Int(writer, "status", sqlite3_column_int(stmt, 3))) return false;
+	for (int i = 4; i <= 5; i++) {
+		int64 us = sqlite3_column_int64(stmt, i);
+		/* Interleaved creation and update times often revisit the same few seconds. */
+		XAdminDateTimeCache* last = &times[(us / 1000000) & 3];
+		if ((us > 0 && !XAdmin_CacheDateTime(last, us)) ||
+			!xrtJsonWriterName(writer, xrtStrView(i == 4 ? "createTimeText" : "updateTimeText")) ||
+			!xrtJsonWriterString(writer, xrtStrViewN(last->text, us > 0 ? last->length : 0))) return false;
+	}
+	return Comment_Text(writer, "contentPlugin", stmt, 6) &&
+		Comment_Int(writer, "contentItemId", sqlite3_column_int64(stmt, 7)) && xrtJsonWriterEnd(writer);
+}
+
+/* Consume borrowed column views before the next step. SQLITE_ROW means encoding failed mid-page. */
+static int Comment_Rows(xjsonwriter* writer, const CommentContext* ctx, bool admin, bool newest, int limit, int64 offset)
 {
 	sqlite3* db = Comment_Open(SQLITE_OPEN_READONLY);
-	if (!db) return NULL;
+	if (!db) return SQLITE_ERROR;
 	/* Use fixed SQL fragments to retain the indexed context lookup in both sort orders. */
 	char sql[384];
 	snprintf(sql, sizeof(sql), "SELECT id,author,body,status,create_time,update_time,content_plugin,content_item_id "
@@ -192,18 +220,26 @@ static xvalue* Comment_Rows(const CommentContext* ctx, bool admin, bool newest, 
 		admin ? "" : " AND status>0", ctx->id ? " AND content_plugin=?3 AND content_item_id=?4" : "",
 		newest ? "create_time DESC,id DESC" : "create_time,id");
 	sqlite3_stmt* stmt = XP_SQL(db, sql);
-	xvalue* rows = ValueArray();
 	int rc = SQLITE_ERROR;
 	if (stmt && sqlite3_bind_int(stmt, 1, limit) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, offset) == SQLITE_OK &&
 		(!ctx->id || (sqlite3_bind_text(stmt, 3, ctx->plugin, -1, SQLITE_STATIC) == SQLITE_OK &&
 			sqlite3_bind_int64(stmt, 4, ctx->id) == SQLITE_OK))) {
-		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW)
-			if (!Comment_Append(rows, stmt)) break;
+		/* Large parallel pages contend on local time conversion. Wait briefly before the
+		 * first step, without a read transaction. Long bodies benefit from parallel encoding. */
+		bool held = !admin && limit >= 64 && G_Readers && xrtSemWaitFor(G_Readers, 10) == XWAIT_OK;
+		XAdminDateTimeCache times[4] = {0};
+		while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+			if (held && sqlite3_column_bytes(stmt, 2) >= 4096) {
+				xrtSemPost(G_Readers);
+				held = false;
+			}
+			if (!Comment_Append(writer, stmt, times)) break;
+		}
+		if (held) xrtSemPost(G_Readers);
 	}
 	sqlite3_finalize(stmt);
 	sqlite3_close(db);
-	if (rc != SQLITE_DONE) { xrtValueRelease(rows); return NULL; }
-	return rows;
+	return rc;
 }
 
 static void Comment_Read(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
@@ -224,51 +260,60 @@ static void Comment_Read(XS_ServerObject server, XS_HostObject host, XS_RequestO
 	Comment_Options(options, &opts);
 	xrtValueRelease(options);
 
-	xvalue* result = ValueObject();
-	xvalue* info = result;
-	if (meta) {
-		info = ValueObject();
-		ValueSetOwn(result, "data", info);
-		if (admin) {
-			const char* token = XAdmin_AdminCSRFToken(session);
-			if (!token) { xrtValueRelease(result); Comment_Reply(resp, NULL, "CSRF unavailable"); return; }
-			ValueSetText(info, "csrf_token", token);
-		}
-		char label[196];
-		if (valid && ctx.id) snprintf(label, sizeof(label), "%s #%lld", ctx.plugin, (long long)ctx.id);
-		else strcpy(label, valid ? "Global comments" : "Partial content context");
-		ValueSetText(info, "pluginXid", "comment-system");
-		ValueSetText(info, "title", *opts.title ? opts.title : "Comment System");
-		ValueSetText(info, "publicTitle", *opts.title ? opts.title : G_Title);
-		ValueSetText(info, "defaultAuthor", G_Author);
-		ValueSetBool(info, "moderationEnabled", G_Moderation);
-		ValueSetBool(info, "showAdminLink", opts.showAdmin);
-		ValueSetBool(info, "allowPublicPost", opts.allowPost);
-		ValueSetInt(info, "pageSize", opts.pageSize);
-		ValueSetText(info, "moderationMode", opts.moderation);
-		ValueSetBool(info, "admin", admin);
-		ValueSetBool(info, "contextPartial", !valid);
-		ValueSetText(info, "contextLabel", label);
-	} else {
-		int64_t page = Comment_Number(req, "page", 1), limit = Comment_Number(req, "limit", 100);
+	const char* token = meta && admin ? XAdmin_AdminCSRFToken(session) : NULL;
+	if (meta && admin && !token) { Comment_Reply(resp, NULL, "CSRF unavailable"); return; }
+	int64 page = 1, limit = 100;
+	if (!meta) {
+		page = Comment_Number(req, "page", 1);
+		limit = Comment_Number(req, "limit", 100);
 		if (!page) page = 1;
 		if (!limit) limit = 20;
 		int max = opts.pageSize ? opts.pageSize : 200;
 		if (limit > max) limit = max;
-		if (page-1 > INT64_MAX / limit) { xrtValueRelease(result); Comment_Reply(resp, NULL, "invalid page"); return; }
-		xvalue* rows = Comment_Rows(&ctx, admin, opts.newest, (int)limit, (page-1)*limit);
-		if (!rows) { xrtValueRelease(result); Comment_Reply(resp, NULL, "failed to list comments"); return; }
-		ValueSetOwn(result, "data", rows);
-		ValueSetInt(result, "page", page);
-		ValueSetInt(result, "pageSize", limit);
+		if (page-1 > INT64_MAX / limit) { Comment_Reply(resp, NULL, "invalid page"); return; }
 	}
-	ValueSetText(info, "mountSlotKey", slot);
-	ValueSetOwn(info, "mountOptions", Comment_OptionsValue(&opts));
-	ValueSetText(info, "sortOrder", opts.newest ? "newest" : "oldest");
-	ValueSetText(info, "contentPlugin", ctx.plugin);
-	ValueSetInt(info, meta ? "contentItemId" : "contentId", ctx.id);
-	ValueSetBool(info, "contextBound", valid && ctx.id > 0);
-	Comment_Reply(resp, result, NULL);
+
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	xjsonwriter* writer = xrtJsonWriterCreate(&config);
+	bool ok = writer && xrtJsonWriterObject(writer) && xrtJsonWriterName(writer, XRT_STR_LITERAL("data"));
+	if (meta) {
+		char label[196];
+		if (valid && ctx.id) snprintf(label, sizeof(label), "%s #%lld", ctx.plugin, (long long)ctx.id);
+		else strcpy(label, valid ? "Global comments" : "Partial content context");
+		ok = ok && xrtJsonWriterObject(writer) && (!admin || Comment_String(writer, "csrf_token", token)) &&
+			Comment_String(writer, "pluginXid", "comment-system") &&
+			Comment_String(writer, "title", *opts.title ? opts.title : "Comment System") &&
+			Comment_String(writer, "publicTitle", *opts.title ? opts.title : G_Title) &&
+			Comment_String(writer, "defaultAuthor", G_Author) &&
+			Comment_Bool(writer, "moderationEnabled", G_Moderation) &&
+			Comment_Bool(writer, "showAdminLink", opts.showAdmin) &&
+			Comment_Bool(writer, "allowPublicPost", opts.allowPost) &&
+			Comment_Int(writer, "pageSize", opts.pageSize) &&
+			Comment_String(writer, "moderationMode", opts.moderation) &&
+			Comment_Bool(writer, "admin", admin) && Comment_Bool(writer, "contextPartial", !valid) &&
+			Comment_String(writer, "contextLabel", label);
+	} else if (ok && xrtJsonWriterArray(writer)) {
+		int rc = Comment_Rows(writer, &ctx, admin, opts.newest, (int)limit, (page-1)*limit);
+		if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+			xrtJsonWriterFree(writer);
+			Comment_Reply(resp, NULL, "failed to list comments");
+			return;
+		}
+		ok = rc == SQLITE_DONE && xrtJsonWriterEnd(writer) &&
+			Comment_Int(writer, "page", page) && Comment_Int(writer, "pageSize", limit);
+	} else ok = false;
+	ok = ok && Comment_String(writer, "mountSlotKey", slot) &&
+		xrtJsonWriterName(writer, XRT_STR_LITERAL("mountOptions")) && Comment_OptionsValue(writer, &opts) &&
+		Comment_String(writer, "sortOrder", opts.newest ? "newest" : "oldest") &&
+		Comment_String(writer, "contentPlugin", ctx.plugin) &&
+		Comment_Int(writer, meta ? "contentItemId" : "contentId", ctx.id) &&
+		Comment_Bool(writer, "contextBound", valid && ctx.id > 0) &&
+		(!meta || xrtJsonWriterEnd(writer)) && Comment_Bool(writer, "result", true) && xrtJsonWriterEnd(writer);
+	size_t length = 0;
+	char* text = ok && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, &length) : NULL;
+	xrtJsonWriterFree(writer);
+	Comment_Send(resp, text, length);
 }
 
 static void Comment_Post(XS_ResponseObject resp, const xvalue* body, const CommentContext* ctx)
@@ -386,7 +431,16 @@ static int Comment_OnStart(XAdminPluginHandle handle)
 	menu.sort = 990080;
 	menu.visible = true;
 	menu.remark = "Comment capability provider";
-	return XAdmin_RegisterMenu(handle, &menu, NULL, NULL);
+	int rc = XAdmin_RegisterMenu(handle, &menu, NULL, NULL);
+	if (!rc) G_Readers = xrtSemCreate(3, 3);
+	return rc;
+}
+
+static void Comment_OnStop(XAdminPluginHandle handle)
+{
+	(void)handle;
+	if (G_Readers) xrtSemDestroy(G_Readers);
+	G_Readers = NULL;
 }
 
 static int Comment_OnConfigChanged(XAdminPluginHandle handle, xvalue* config)
@@ -403,7 +457,7 @@ static int Comment_OnConfigChanged(XAdminPluginHandle handle, xvalue* config)
 static const XAdminPluginDescriptor G_CommentPlugin = {
 	XADMIN_ABI_VERSION, sizeof(XAdminPluginDescriptor),
 	"comment-system", "0.1.0", "Comment System",
-	NULL, NULL, Comment_OnStart, Comment_OnConfigChanged, NULL, NULL, NULL
+	NULL, NULL, Comment_OnStart, Comment_OnConfigChanged, NULL, Comment_OnStop, NULL
 };
 
 XADMIN_DECLARE_PLUGIN(G_CommentPlugin)

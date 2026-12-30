@@ -62,6 +62,24 @@ def main():
         assert old['body'] == 'Legacy' and not old['contentPlugin'] and not old['contentItemId']
         assert old['createTimeText'] == datetime.fromtimestamp(1700000000).strftime('%Y-%m-%d %H:%M:%S'), old
         assert not old['updateTimeText']
+        # Imported rows can contain embedded zeros. A malformed last row must discard the entire reply.
+        with closing(sqlite3.connect(db)) as con:
+            fields = ('A\0B', 'Comment\0tail', 'site\0plugin')
+            with con:
+                con.execute('INSERT INTO comment_item(author,body,content_plugin,status,create_time) '
+                            'VALUES(?,?,?,1,1700000000000001)', fields)
+            for prefix in (public, admin):
+                newer, older = call(prefix + 'list')['data']
+                assert (newer['author'], newer['body'], newer['contentPlugin']) == fields
+                assert newer['createTimeText'] == older['createTimeText'] and not newer['updateTimeText']
+            with con:
+                con.execute("UPDATE comment_item SET body=CAST(x'ff' AS TEXT) WHERE id=1")
+            status, _, raw = request(port, 'GET', public + 'list')
+            assert status == 500 and json.loads(raw) == {'result': False}, raw[:100]
+            with con:
+                con.execute("UPDATE comment_item SET body='Legacy' WHERE id=1")
+                con.execute('DELETE FROM comment_item WHERE id=?', (newer['id'],))
+            assert call(public + 'list')['data'] == [old]
         meta = call(public + 'meta' + bound)['data']
         assert meta['contextBound'] and meta['moderationEnabled'] and 'csrf_token' not in meta
         assert call(public + 'meta?contentId=7')['data']['contextPartial']
