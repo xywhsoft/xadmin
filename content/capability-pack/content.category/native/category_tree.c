@@ -108,11 +108,14 @@ static bool Category_SaveNode(const xvalue* form, int64* id, int64 parentId, con
 	bool ok = Category_Int(stmt, 1, parentId) && Category_Text(stmt, 2, ValueText(form, "title")) &&
 		Category_Text(stmt, 3, ValueText(form, "slug")) && Category_Text(stmt, 4, placement->path) &&
 		Category_Int(stmt, 5, placement->level) && Category_Int(stmt, 6, ValueInt(form, "sort")) &&
-		Category_Int(stmt, 7, ValueInt(form, "status") != 0) && Category_Text(stmt, 8, ValueText(form, "description")) &&
-		Category_Text(stmt, 9, ValueText(form, "coverUrl")) && Category_Text(stmt, 10, ValueText(form, "templateKey")) &&
-		Category_Text(stmt, 11, ValueText(form, "seoTitle")) && Category_Text(stmt, 12, ValueText(form, "seoKeywords")) &&
-		Category_Text(stmt, 13, ValueText(form, "seoDescription")) && Category_Int(stmt, 14, now) &&
-		(*id <= 0 || Category_Int(stmt, 15, *id)) && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(Category.db) == 1;
+		Category_Int(stmt, 7, ValueInt(form, "status") != 0) && Category_Int(stmt, 14, now) &&
+		(*id <= 0 || Category_Int(stmt, 15, *id));
+	static const char* const fields[] = {"description", "coverUrl", "templateKey", "seoTitle", "seoKeywords", "seoDescription"};
+	for (size_t i = 0; ok && i < sizeof(fields) / sizeof(*fields); i++) {
+		const char* text = Content_FormText(form, fields[i]);
+		ok = text && Category_Text(stmt, 8 + (int)i, text);
+	}
+	ok = ok && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(Category.db) == 1;
 	if (ok && *id <= 0) *id = sqlite3_last_insert_rowid(Category.db);
 	Category_Reset(stmt);
 	return ok;
@@ -147,7 +150,7 @@ void Category_Save(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	(void)server; (void)host;
 	xvalue* form = Category_Body(req, resp);
 	if (!form) return;
-	const char* title = ValueText(form, "title"), *slug = ValueText(form, "slug");
+	const char* title = Content_FormText(form, "title"), *slug = Content_FormText(form, "slug");
 	const char* titleStart = title;
 	while (titleStart && *titleStart && (unsigned char)*titleStart <= 32) titleStart++;
 	const char* error = !titleStart || !*titleStart || !slug || !*slug ? "title and slug are required" :

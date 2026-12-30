@@ -193,6 +193,13 @@ def main():
                     item = api('POST', admin + f'/{kind}/save', {'title': slug, 'name': slug, 'slug': slug, 'status': 1})['id']
                     assert api('GET', url + slug, who=None)['data']['id'] == item
                 api('GET', url + prefix + '-missing', who=None, ok=False)
+                fields = {'category': ('title', 'description', 'coverUrl', 'templateKey', 'seoTitle', 'seoKeywords', 'seoDescription'),
+                          'tag': ('name', 'description'), 'topic': ('title', 'summary', 'cover')}
+                for field in ('slug', *fields[kind]):
+                    form = {'id': item, 'title': 'Edited', 'name': 'Edited', 'slug': 'edited', 'status': 1}
+                    form[field] = 'prefix\0tail'
+                    api('POST', admin + f'/{kind}/save', form, ok=False)
+                assert api('GET', url + slug, who=None)['data']['id'] == item
 
             for kind in ('tag', 'topic'):
                 test_xid = 'qa.only_' + kind

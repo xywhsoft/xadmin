@@ -3,6 +3,7 @@
 
 #include "xs_plugin.h"
 #include <sqlite3.h>
+#include <string.h>
 
 /* xsReqQueryValue returns bytes copied. Reserve a byte past the 31-byte
  * input range so a truncated prefix can never select a different row. */
@@ -17,6 +18,14 @@ static inline int64 Content_QueryInteger(XS_RequestObject req, const char* key, 
 
 /* A complete parameter or NULL on allocation failure. Free non-local results with xrtFree. */
 char* Core_QueryText(XS_RequestObject req, const char* key, char* local, size_t size);
+
+/* Keep the empty default for absent text. Never pass a partial string to a C-string field. */
+static inline const char* Content_FormText(const xvalue* form, const char* key)
+{
+	xstrview text;
+	if (!xrtValueGetString(xrtValueObjectGet(form, xrtStrView(key)), &text)) return "";
+	return memchr(text.Data, 0, text.Size) || !xrtUtf8Valid(text, NULL) ? NULL : text.Data;
+}
 
 static inline int64 Core_QueryInteger(XS_RequestObject req, const char* key, int64 fallback)
 {

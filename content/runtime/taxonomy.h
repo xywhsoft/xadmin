@@ -312,16 +312,18 @@ void TAX_FUNCTION(Save)(XS_ServerObject s, XS_HostObject h, XS_RequestObject req
 	xvalue* body = Tax_Body(req, resp);
 	if (!body) return;
 	int64 id = ValueInt(body, "id"), now = xrtNow();
-	const char* title = XP_Text(body, TAX_NAME, Tax.maxBody), *slug = XP_Text(body, "slug", Tax.maxBody);
-	const char* info = XP_Text(body, TAX_DESCRIPTION, Tax.maxBody);
+	const char* title = Content_FormText(body, TAX_NAME), *slug = Content_FormText(body, "slug");
+	const char* info = Content_FormText(body, TAX_DESCRIPTION);
+	const char* cover = TAX_IS_TOPIC ? Content_FormText(body, "cover") : "";
 	bool create = id <= 0;
-	const char* error = Tax_Blank(title) ? TAX_NAME " is required" : NULL;
+	const char* error = Tax_Blank(title) ? TAX_NAME " is required" :
+		!slug || !info || !cover ? "invalid " TAX_KIND " text" : NULL;
 	if (!error && !Pack_Exec(Tax.db, "BEGIN IMMEDIATE")) error = TAX_KIND " save failed";
 	if (!error) {
 		sqlite3_stmt* stmt = Tax.stmt[create ? TAX_INSERT : TAX_UPDATE];
 		bool bound = Pack_BindText(stmt, 1, title) && Pack_BindText(stmt, 2, Tax_Blank(slug) ? title : slug) && Pack_BindText(stmt, 3, info) &&
 #if TAX_IS_TOPIC
-			Pack_BindText(stmt, 4, XP_Text(body, "cover", Tax.maxBody)) &&
+			Pack_BindText(stmt, 4, cover) &&
 #endif
 			Pack_BindInt(stmt, 5, ValueInt(body, "sort")) && Pack_BindInt(stmt, 6, ValueInt(body, "status") != 0) && Pack_BindInt(stmt, 7, now) &&
 			(create || Pack_BindInt(stmt, 8, id));
