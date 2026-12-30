@@ -247,7 +247,7 @@
 	</form>
 </div>
 <div class="sched-edit-footer">
-	<button type="button" class="layui-btn layui-bg-blue" id="btn_sched_save"><i class="layui-icon layui-icon-ok"></i> 保存</button>
+	<button type="button" class="layui-btn layui-bg-blue" id="btn_sched_save" disabled><i class="layui-icon layui-icon-ok"></i> 保存</button>
 	<button type="button" class="layui-btn layui-btn-primary" id="btn_sched_cancel"><i class="layui-icon layui-icon-close"></i> 取消</button>
 </div>
 
@@ -266,6 +266,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 	var $ = layui.$;
 	var search = new URLSearchParams(location.search);
 	var taskId = Number(search.get('id') || 0);
+	var saveButton = document.getElementById('btn_sched_save');
 	var customTextarea = document.querySelector('textarea[name=customText]');
 	var codeTextarea = document.querySelector('textarea[name=codeText]');
 	var customEditor = null;
@@ -471,6 +472,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 
 	function loadTask() {
 		if ( !taskId ) {
+			saveButton.disabled = false;
 			refreshPreview();
 			return;
 		}
@@ -507,6 +509,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 			toggleScheduleBlock(result.data.scheduleType || 'once');
 			toggleExecBlock(result.data.execType || 'shell');
 			form.render();
+			saveButton.disabled = false;
 			refreshPreview();
 		})
 		.catch(function(error){
@@ -605,8 +608,10 @@ layui.use(['form', 'layer', 'laydate'], function(){
 	});
 	$(document).on('input', 'input[name=onceAtText], input[name=intervalValue], input[name=startAtText], input[name=cronExpr]', refreshPreview);
 
-	$('#btn_sched_save').on('click', function(){
+	saveButton.onclick = function(){
+		if ( saveButton.disabled ) return;
 		var data = collectForm();
+		saveButton.disabled = true;
 		var method = taskId ? 'PUT' : 'POST';
 
 		fetch('/admin/sched/task/save', {
@@ -621,14 +626,16 @@ layui.use(['form', 'layer', 'laydate'], function(){
 				var frameIndex = parent.layer.getFrameIndex(window.name);
 				parent.layer.close(frameIndex);
 			} else {
+				saveButton.disabled = false;
 				layer.msg(result.message || '保存失败', {icon: 2});
 			}
 		})
 		.catch(function(error){
-			layer.msg('保存失败', {icon: 2});
+			saveButton.disabled = false;
+			layer.msg('请求出错，请先核对任务列表再操作', {icon: 2});
 			console.error(error);
 		});
-	});
+	};
 
 	$('#btn_sched_cancel').on('click', function(){
 		var frameIndex = parent.layer.getFrameIndex(window.name);

@@ -30,7 +30,11 @@ const url = 'http://127.0.0.1:' + port;
         await page.waitForFunction(() => document.querySelector('[name=name]').value === 'edit-check');
         await page.fill('[name=name]', 'renamed');
         const jobSaved = page.waitForResponse(r => r.url().endsWith(schedPath + '/save'));
-        await page.click('#btn_sched_save');
+        assert.ok(await page.locator('#btn_sched_save').evaluate(button => {
+            button.click();
+            button.click();
+            return button.disabled;
+        }));
         assert.ok((await (await jobSaved).json()).result);
         const updated = (await (await ctx.request.get(url + schedPath + '?id=' + jobId)).json()).data;
         assert.equal(updated.name, 'renamed');
