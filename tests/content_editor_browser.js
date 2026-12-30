@@ -40,6 +40,20 @@ const url = 'http://127.0.0.1:' + port;
         const info = await (await ctx.request.get(url + '/admin/content/type?xid=' + xid)).json();
         assert.ok(info.data.updateTime);
         assert.equal((await modified.innerText()).trim(), info.data.updateTime);
+        const editorId = 'qa.settings';
+        await post('/admin/content/save', {xid:editorId, title:'Settings', fields:[{name:'title', type:'text'}],
+            capabilities:[{key:'content.tag', config:{maxDetailTags:5, extra:'keep'}}]});
+        await page.goto(url + '/admin/view/content/editor?xid=' + editorId);
+        await page.waitForFunction(() => contentState.capabilityConfig['content.tag'] && contentState.capabilities.length);
+        await page.click('[data-tab=capabilities]');
+        await page.click('#side_capabilities [data-cap="content.tag"]');
+        const limit = page.locator('#cap_form_host [name=maxDetailTags]');
+        await limit.fill('6');
+        await limit.blur();
+        const settings = await page.evaluate(() => buildSpec());
+        assert.deepEqual(settings.capabilities.find(c => c.key === 'content.tag').config, {maxDetailTags:6, extra:'keep'});
+        await post('/admin/content/save', settings);
+        await post('/admin/content/generate', {xid:editorId});
         await page.goto(url + '/admin/view/content/editor');
         for (const [preset, xid] of [['downloads-v1','site.downloads'], ['blog-v1','site.blog']]) {
             await page.selectOption('#content_preset', preset);

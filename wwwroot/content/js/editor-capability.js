@@ -120,7 +120,7 @@ function loadCapabilityForm(key) {
 			var data = ret.data || {};
 			host.innerHTML = data.html || '<div class="cap-form-empty">该能力包没有可配置属性。</div>';
 			applyCapabilityValues(host, contentState.capabilityConfig[key] || {});
-			host.onchange = function() { collectCapabilityConfig(host, key); };
+			host.onchange = function(event) { collectCapabilityConfig(key, event.target); };
 		})
 		.catch(function() {
 			if (contentState.selectedCapability !== key || !host.isConnected) return;
@@ -128,22 +128,19 @@ function loadCapabilityForm(key) {
 		});
 }
 
+function capabilityRange(el) {
+	var match = /^(.+)_(start|end)$/.exec(el.name);
+	return match && el.parentElement.querySelector('.xform-tpl-range-sep') ? match : null;
+}
+
 /* 把当前配置叠加进渲染产物（值形态与收集端约定一致） */
 function applyCapabilityValues(host, cfg) {
 	Array.prototype.forEach.call(host.querySelectorAll('[name]'), function(el) {
 		var name = el.getAttribute('name');
 		if (!name) return;
-		var base = name;
-		var side = -1;
-		if (name.length > 6 && name.slice(-6) === '_start') { base = name.slice(0, -6); side = 0; }
-		else if (name.length > 4 && name.slice(-4) === '_end') { base = name.slice(0, -4); side = 1; }
-		var value = cfg[base];
-		if (side >= 0) {
-			value = (value && typeof value === 'object' && typeof value.length === 'number') ? value[side] : undefined;
-			if (value === undefined || value === null) return;
-			el.value = value;
-			return;
-		}
+		var range = capabilityRange(el);
+		var value = cfg[range ? range[1] : name];
+		if (range) value = Array.isArray(value) ? value[range[2] === 'start' ? 0 : 1] : undefined;
 		if (value === undefined || value === null) return;
 		if (el.type === 'checkbox') el.checked = !!value;
 		else if (el.type === 'radio') el.checked = (String(value) === el.value);
@@ -151,46 +148,29 @@ function applyCapabilityValues(host, cfg) {
 	});
 }
 
-/* 从渲染产物收集全部字段值（checkbox→布尔，range 双输入→数组，其余→字符串；
- * 与旧迷你渲染器的值形态保持一致，生成器消费端无需变化） */
-function collectCapabilityConfig(host, key) {
-	var cfg = {};
-	var seen = {};
-	Array.prototype.forEach.call(host.querySelectorAll('[name]'), function(el) {
-		var name = el.getAttribute('name');
-		if (!name) return;
-		var base = name;
-		var side = -1;
-		if (name.length > 6 && name.slice(-6) === '_start') { base = name.slice(0, -6); side = 0; }
-		else if (name.length > 4 && name.slice(-4) === '_end') { base = name.slice(0, -4); side = 1; }
-		if (side >= 0) {
-			if (!cfg[base] || !Array.isArray(cfg[base])) cfg[base] = [];
-			cfg[base][side] = el.value;
-			seen[base] = 1;
-			return;
-		}
-		if (el.type === 'radio') {
-			if (el.checked) { cfg[base] = el.value; seen[base] = 1; }
-			return;
-		}
-		if (el.type === 'checkbox') {
-			var group = host.querySelectorAll('[name="' + name + '"]');
-			if (group.length > 1) {
-				if (!cfg[base] || !Array.isArray(cfg[base])) cfg[base] = [];
-				if (el.checked && cfg[base].indexOf(el.value) < 0) cfg[base].push(el.value);
-			} else {
-				cfg[base] = el.checked;
-			}
-			seen[base] = 1;
-			return;
-		}
-		cfg[base] = el.value;
-		seen[base] = 1;
-	});
-	if (Object.keys(seen).length) {
-		contentState.capabilityConfig[key] = cfg;
-		updateImpact();
+/* 只更新改动的控件，保留未展示的配置及仍在继承的默认值。 */
+function collectCapabilityConfig(key, el) {
+	if (!el.name) return;
+	var cfg = contentState.capabilityConfig[key] || {};
+	var name = el.name;
+	var value = el.value;
+	var range = capabilityRange(el);
+	if (range) {
+		name = range[1];
+		value = Array.from(el.parentElement.querySelectorAll('input'), function(input) { return input.value; });
+	} else if (el.type === 'checkbox') {
+		var group = el.closest('.xform-tpl-choice-list');
+		if (group) {
+			var selected = new Set();
+			group.querySelectorAll('input:checked').forEach(function(input) { selected.add(input.value); });
+			value = Array.from(selected);
+		} else value = el.checked;
+	} else if (el.type === 'number' && Math.abs(el.valueAsNumber) <= Number.MAX_SAFE_INTEGER) {
+		value = el.valueAsNumber;
 	}
+	cfg[name] = value;
+	contentState.capabilityConfig[key] = cfg;
+	updateImpact();
 }
 
 function capabilityDefaults(key) {
