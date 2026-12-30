@@ -43,11 +43,6 @@ static const char* G_PMPrivateDbPath = NULL;
 static PMConfigState G_PMConfig = { 3, 30 };
 
 static PMData G_PMLastData = {0};
-static double G_PMLastTime = 0;
-static int64 G_PMLastNetTx = 0;
-static int64 G_PMLastNetRx = 0;
-static int64 G_PMLastDiskRead = 0;
-static int64 G_PMLastDiskWrite = 0;
 /* The host serializes lifecycle and request callbacks for this image. The
  * collector shares the stop predicate, config and latest sample under this lock. */
 static xthread* G_PMThread = NULL;
@@ -306,14 +301,17 @@ static bool PM_Connected(const MIB_IFROW* row)
 static void PM_GetNetworkStats(int64* pTx, int64* pRx)
 {
 	MIB_IFTABLE_* table = PM_Interfaces();
+	bool found = false;
 	*pTx = *pRx = 0;
 	for ( DWORD_ i = 0; table && i < table->dwNumEntries; i++ ) {
 		MIB_IFROW* row = &table->table[i];
 		if ( !PM_Connected(row) ) continue;
+		found = true;
 		*pTx += row->dwOutOctets;
 		*pRx += row->dwInOctets;
 	}
 	xrtFree(table);
+	if ( !found ) *pTx = *pRx = -1;
 }
 
 static void PM_GetDiskIOStats(int64* pRead, int64* pWrite)
@@ -399,7 +397,8 @@ static void PM_GetNetworkStats(int64* pTx, int64* pRx)
 	char buffer[256];
 	int64 totalRx = 0, totalTx = 0;
 
-	if ( !file ) { *pTx = 0; *pRx = 0; return; }
+	bool found = false;
+	if ( !file ) { *pTx = *pRx = -1; return; }
 
 	fgets(buffer, sizeof(buffer), file);
 	fgets(buffer, sizeof(buffer), file);
@@ -409,11 +408,13 @@ static void PM_GetNetworkStats(int64* pTx, int64* pRx)
 		int64 rxBytes, txBytes;
 		if ( sscanf(buffer, "%s %lld %*d %*d %*d %*d %*d %*d %*d %lld", iface, &rxBytes, &txBytes) == 3 ) {
 			if ( strstr(iface, "lo:") == NULL ) {
+				found = true;
 				totalRx += rxBytes;
 				totalTx += txBytes;
 			}
 		}
 	}
+	if ( !found || ferror(file) ) totalTx = totalRx = -1;
 	fclose(file);
 	*pRx = totalRx;
 	*pTx = totalTx;
@@ -425,7 +426,8 @@ static void PM_GetDiskIOStats(int64* pRead, int64* pWrite)
 	char buffer[256];
 	int64 totalRead = 0, totalWrite = 0;
 
-	if ( !file ) { *pRead = 0; *pWrite = 0; return; }
+	bool found = false;
+	if ( !file ) { *pRead = *pWrite = -1; return; }
 
 	while ( fgets(buffer, sizeof(buffer), file) ) {
 		int major, minor;
@@ -434,11 +436,13 @@ static void PM_GetDiskIOStats(int64* pRead, int64* pWrite)
 
 		if ( sscanf(buffer, "%d %d %s %*d %*d %lld %*d %*d %*d %lld", &major, &minor, dev, &reads, &writes) == 5 ) {
 			if ( major >= 8 && strlen(dev) <= 4 ) {
+				found = true;
 				totalRead += reads * 512;
 				totalWrite += writes * 512;
 			}
 		}
 	}
+	if ( !found || ferror(file) ) totalRead = totalWrite = -1;
 	fclose(file);
 	*pRead = totalRead;
 	*pWrite = totalWrite;
@@ -471,13 +475,19 @@ static bool PM_GetDiskList(xvalue* disks)
 
 #endif
 
-static void PM_CollectData(PMData* pData)
+typedef struct {
+	double time;
+	int64 netTx, netRx, diskRead, diskWrite;
+} PMCounters;
+
+static void PM_CollectData(PMData* pData, PMCounters* previous)
 {
 	/* Rates use monotonic seconds. Stored samples and history cutoffs use Unix microseconds. */
 	double now = xrtTimer();
-	float timeDiff = (float)(now - G_PMLastTime);
+	float timeDiff = (float)(now - previous->time);
 	int64 netTx, netRx, diskRead, diskWrite;
 
+	memset(pData, 0, sizeof(*pData));
 	pData->timestamp = XAdmin_UnixNowUs();
 	pData->cpu = PM_GetCPUUsage();
 
@@ -485,46 +495,28 @@ static void PM_CollectData(PMData* pData)
 	pData->memory = pData->memory_total > 0 ? (float)pData->memory_used / (float)pData->memory_total * 100.0f : 0.0f;
 
 	PM_GetNetworkStats(&netTx, &netRx);
-	if ( G_PMLastTime > 0 && timeDiff > 0 && G_PMLastNetTx > 0 && G_PMLastNetRx > 0 ) {
-		int64 txDiff = netTx - G_PMLastNetTx;
-		int64 rxDiff = netRx - G_PMLastNetRx;
-		if ( txDiff >= 0 && rxDiff >= 0 ) {
-			pData->network_tx = (float)txDiff / timeDiff / 1024.0f / 1024.0f;
-			pData->network_rx = (float)rxDiff / timeDiff / 1024.0f / 1024.0f;
-		} else {
-			pData->network_tx = 0.0f;
-			pData->network_rx = 0.0f;
-		}
-	} else {
-		pData->network_tx = 0.0f;
-		pData->network_rx = 0.0f;
-	}
-	G_PMLastNetTx = netTx;
-	G_PMLastNetRx = netRx;
-
 	PM_GetDiskIOStats(&diskRead, &diskWrite);
-	if ( G_PMLastTime > 0 && timeDiff > 0 && G_PMLastDiskRead > 0 && G_PMLastDiskWrite > 0 ) {
-		int64 readDiff = diskRead - G_PMLastDiskRead;
-		int64 writeDiff = diskWrite - G_PMLastDiskWrite;
-		if ( readDiff >= 0 && writeDiff >= 0 ) {
-			pData->disk_read = (float)readDiff / timeDiff / 1024.0f / 1024.0f;
-			pData->disk_write = (float)writeDiff / timeDiff / 1024.0f / 1024.0f;
-		} else {
-			pData->disk_read = 0.0f;
-			pData->disk_write = 0.0f;
-		}
-	} else {
-		pData->disk_read = 0.0f;
-		pData->disk_write = 0.0f;
+	/* The sample starts at zero. A missing baseline (-1) or reset affects only its own rate. */
+	if ( timeDiff > 0 ) {
+		if ( previous->netTx >= 0 && netTx >= previous->netTx )
+			pData->network_tx = (float)(netTx - previous->netTx) / timeDiff / 1048576.0f;
+		if ( previous->netRx >= 0 && netRx >= previous->netRx )
+			pData->network_rx = (float)(netRx - previous->netRx) / timeDiff / 1048576.0f;
+		if ( previous->diskRead >= 0 && diskRead >= previous->diskRead )
+			pData->disk_read = (float)(diskRead - previous->diskRead) / timeDiff / 1048576.0f;
+		if ( previous->diskWrite >= 0 && diskWrite >= previous->diskWrite )
+			pData->disk_write = (float)(diskWrite - previous->diskWrite) / timeDiff / 1048576.0f;
 	}
-	G_PMLastDiskRead = diskRead;
-	G_PMLastDiskWrite = diskWrite;
-
-	G_PMLastTime = now;
+	previous->netTx = netTx;
+	previous->netRx = netRx;
+	previous->diskRead = diskRead;
+	previous->diskWrite = diskWrite;
+	previous->time = now;
 }
 
 static int32 PM_CollectThread(ptr param)
 {
+	PMCounters previous = {0, -1, -1, -1, -1};
 	int iCleanupCounter = 0;
 	(void)param;
 
@@ -537,8 +529,7 @@ static int32 PM_CollectThread(ptr param)
 		double iWaitStart;
 
 		xrtMutexUnlock(G_PMLock);
-		memset(&data, 0, sizeof(data));
-		PM_CollectData(&data);
+		PM_CollectData(&data, &previous);
 		xrtMutexLock(G_PMLock);
 		if ( G_PMStopping ) break;
 		G_PMLastData = data;
