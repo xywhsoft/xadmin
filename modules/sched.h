@@ -15,7 +15,6 @@ typedef struct SchedCronExpr {
 	bool year[SCHED_YEAR_SPAN];
 	bool anyDay;
 	bool anyWeekday;
-	bool anyYear;
 } SchedCronExpr;
 
 typedef struct SchedTaskSnapshot {
@@ -133,164 +132,87 @@ static int64 Sched_GetTimeoutMs(const SchedTaskSnapshot* task)
 
 /* ---- cron 解析（v1 语义：7 字段，DOM/DOW 通配时互斥退化） ---- */
 
-static char* Sched_StrTokNext(char* text, const char* delim, char** context)
+/* 数字后只允许本字段的分隔符。不能把拼错的星期或时间当作 0。 */
+static int Sched_CronNumber(const char** cursor)
 {
-	char* begin;
-	char* end;
-
-	if (!context || !delim) return NULL;
-	if (text) *context = text;
-	begin = *context;
-	if (!begin) return NULL;
-	begin += strspn(begin, delim);
-	if (!begin[0]) { *context = NULL; return NULL; }
-	end = begin + strcspn(begin, delim);
-	if (!end[0]) *context = NULL;
-	else { *end = '\0'; *context = end + 1; }
-	return begin;
+	const char* p = *cursor;
+	int64 value = 0;
+	if (*p < '0' || *p > '9') return -1;
+	do {
+		value = value * 10 + (*p++ - '0');
+		if (value > INT32_MAX) return -1;
+	} while (*p >= '0' && *p <= '9');
+	*cursor = p;
+	return (int)value;
 }
 
-static bool Sched_ParseCronNumber(const char* text, int min, int max, bool weekday, int* value)
+static bool Sched_ParseCronField(const char** cursor, bool* allowed, int min, int max, bool* wildcard, bool weekday)
 {
-	int v;
-
-	if (!text || !text[0]) return false;
-	v = atoi(text);
-	if (v < min || v > (weekday ? 7 : max)) return false;
-	*value = v;
-	return true;
-}
-
-/* Tokens are writable slices of the private expression copy. */
-static bool Sched_ParseCronField(char* field, bool* allowed, int min, int max, bool* wildcard, bool weekday)
-{
-	char* part;
-	char* context = NULL;
-
-	if (!field || !field[0]) return false;
-	memset(allowed, 0, (size_t)(max + 1) * sizeof(bool));
-	*wildcard = false;
-	part = Sched_StrTokNext(field, ",", &context);
-	while (part) {
-		char* slash = strchr(part, '/');
-		char* dash = strchr(part, '-');
-		int step = 1, start = 0, end = 0;
-
-		if (slash) {
-			*slash = '\0';
-			step = atoi(slash + 1);
+	const char* p = *cursor;
+	bool year = min == SCHED_YEAR_BASE;
+	for (;;) {
+		int start, end, step = 1;
+		if (*p == '*') {
+			p++;
+			start = min;
+			end = max;
+			if (wildcard) *wildcard = true;
+		} else {
+			start = end = Sched_CronNumber(&p);
+			if (start < 0) return false;
+			if (*p == '-') {
+				p++;
+				end = Sched_CronNumber(&p);
+				/* 7-1 至 7-6 从周日开始。范围末尾的 7 在步进后再映射。 */
+				if (weekday && start == 7 && end < 7) start = 0;
+			}
+			if (end < start) return false;
+			if (year) {
+				/* 沿用原来的年份窗口，过期年份合法但无触发点。 */
+				if (start < min) start = min;
+				if (end > max) end = max;
+			} else if (start < min || end > (weekday ? 7 : max)) return false;
+		}
+		if (*p == '/') {
+			p++;
+			step = Sched_CronNumber(&p);
 			if (step <= 0) return false;
 		}
-		if (strcmp(part, "*") == 0) {
-			start = min; end = max; *wildcard = true;
-		} else if (dash) {
-			*dash = '\0';
-			if (!Sched_ParseCronNumber(part, min, max, weekday, &start)
-				|| !Sched_ParseCronNumber(dash + 1, min, max, weekday, &end)) return false;
-			/* Apply the Sunday alias after stepping through a range ending in 7.
-			 * Keep the existing 7-1 through 7-6 shorthand for a Sunday start. */
-			if (weekday && start == 7 && end < 7) start = 0;
-			if (end < start) return false;
-		} else {
-			int v;
-			if (!Sched_ParseCronNumber(part, min, max, weekday, &v)) return false;
-			start = end = v;
+		for (int64 i = start; i <= end; i += step) {
+			int index = year ? (int)i - SCHED_YEAR_BASE : (int)i;
+			allowed[weekday && i == 7 ? 0 : index] = true;
 		}
-		{
-			int i;
-			for (i = start; i <= end; i += step) allowed[weekday && i == 7 ? 0 : i] = true;
-		}
-		part = Sched_StrTokNext(NULL, ",", &context);
+		if (*p != ',') break;
+		p++;
 	}
-	return true;
-}
-
-static bool Sched_ParseCronYearField(char* field, SchedCronExpr* cron)
-{
-	char* part;
-	char* context = NULL;
-
-	memset(cron->year, 0, sizeof(cron->year));
-	if (!field || !field[0] || strcmp(field, "*") == 0) {
-		cron->anyYear = true;
-		memset(cron->year, 1, sizeof(cron->year));
-		return true;
-	}
-	part = Sched_StrTokNext(field, ",", &context);
-	while (part) {
-		char* slash = strchr(part, '/');
-		char* dash = strchr(part, '-');
-		int step = 1, start, end;
-
-		if (slash) {
-			*slash = '\0';
-			step = atoi(slash + 1);
-			if (step <= 0) return false;
-		}
-		if (strcmp(part, "*") == 0) {
-			start = SCHED_YEAR_BASE;
-			end = SCHED_YEAR_BASE + SCHED_YEAR_SPAN - 1;
-		} else if (dash) {
-			*dash = '\0';
-			start = atoi(part);
-			end = atoi(dash + 1);
-			if (end < start) return false;
-		} else {
-			start = end = atoi(part);
-		}
-		if (start < SCHED_YEAR_BASE) start = SCHED_YEAR_BASE;
-		if (end > SCHED_YEAR_BASE + SCHED_YEAR_SPAN - 1) end = SCHED_YEAR_BASE + SCHED_YEAR_SPAN - 1;
-		{
-			int y;
-			for (y = start; y <= end; y += step) cron->year[y - SCHED_YEAR_BASE] = true;
-		}
-		part = Sched_StrTokNext(NULL, ",", &context);
-	}
-	cron->anyYear = false;
+	size_t gap = strspn(p, " \t\r\n");
+	if (*p && !gap) return false;
+	*cursor = p + gap;
 	return true;
 }
 
 static bool Sched_ParseCronExpr(const char* expr, SchedCronExpr* cron)
 {
-	char* copy;
-	char* token;
-	char* context = NULL;
-	char* fields[7] = {0};
-	int count = 0;
-	bool wildcard = false;
-
-	if (!expr || !expr[0] || !cron) return false;
+	if (!expr || !cron) return false;
 	memset(cron, 0, sizeof(*cron));
-	copy = xrtStrDup(expr);
-	token = Sched_StrTokNext(copy, " \t\r\n", &context);
-	while (token && count < 7) {
-		fields[count++] = token;
-		token = Sched_StrTokNext(NULL, " \t\r\n", &context);
-	}
-	if (token || (count != 6 && count != 7)) { xrtFree(copy); return false; }
-	if (!Sched_ParseCronField(fields[0], cron->second, 0, 59, &wildcard, false)
-		|| !Sched_ParseCronField(fields[1], cron->minute, 0, 59, &wildcard, false)
-		|| !Sched_ParseCronField(fields[2], cron->hour, 0, 23, &wildcard, false)
-		|| !Sched_ParseCronField(fields[3], cron->day, 1, 31, &cron->anyDay, false)
-		|| !Sched_ParseCronField(fields[4], cron->month, 1, 12, &wildcard, false)
-		|| !Sched_ParseCronField(fields[5], cron->weekday, 0, 6, &cron->anyWeekday, true)) {
-		xrtFree(copy);
-		return false;
-	}
-	if (count == 7) {
-		if (!Sched_ParseCronYearField(fields[6], cron)) { xrtFree(copy); return false; }
-	} else {
-		cron->anyYear = true;
+	const char* p = expr + strspn(expr, " \t\r\n");
+	if (!Sched_ParseCronField(&p, cron->second, 0, 59, NULL, false)
+		|| !Sched_ParseCronField(&p, cron->minute, 0, 59, NULL, false)
+		|| !Sched_ParseCronField(&p, cron->hour, 0, 23, NULL, false)
+		|| !Sched_ParseCronField(&p, cron->day, 1, 31, &cron->anyDay, false)
+		|| !Sched_ParseCronField(&p, cron->month, 1, 12, NULL, false)
+		|| !Sched_ParseCronField(&p, cron->weekday, 0, 6, &cron->anyWeekday, true)) return false;
+	if (!*p) {
 		memset(cron->year, 1, sizeof(cron->year));
+		return true;
 	}
-	xrtFree(copy);
-	return true;
+	return Sched_ParseCronField(&p, cron->year, SCHED_YEAR_BASE,
+		SCHED_YEAR_BASE + SCHED_YEAR_SPAN - 1, NULL, false) && !*p;
 }
 
 static bool Sched_CronYearAllowed(const SchedCronExpr* cron, int64 year)
 {
 	if (year < SCHED_YEAR_BASE || year >= SCHED_YEAR_BASE + SCHED_YEAR_SPAN) return false;
-	if (cron->anyYear) return true;
 	return cron->year[year - SCHED_YEAR_BASE];
 }
 

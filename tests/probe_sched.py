@@ -319,6 +319,20 @@ def main():
             'execType': 'shell', 'codeText': 'x', 'name': 'p'}, cookie=ck)
         preview = json.loads(b)
         assert preview['result'] and len(preview['data']) == 5, b
+        # A partial number, unknown weekday or empty list item must not select a different run time.
+        for expr in ('oops 0 9 * * *', '0 30m 9 * * *', '0 */5/2 * * * *', '0 0 9 * * MON',
+                     '0 0 9 * * ?', '0 0 9 * * 1,,5', '0 0 9 * * 1-3-5', '0 0 9 * * 1,',
+                     '0 0 9 * * * next', '0 0 9 * * * 2030-2040z', '0 0 9 * * * */3x'):
+            for path in ('preview', 'task/save'):
+                _, _, b = r(PORT, 'POST', '/admin/sched/' + path,
+                            dict(limits, scheduleType='cron', cronExpr=expr), ck)
+                assert not json.loads(b)['result'], (expr, b)
+        for years in ('2000-2099/4', '2001'):
+            _, _, b = r(PORT, 'POST', '/admin/sched/preview',
+                        dict(scheduleType='cron', cronExpr='0 0 12 29 2 * ' + years), ck)
+            result = json.loads(b)
+            assert result['result'] and len(result['data']) == (0 if years == '2001' else 5), b
+            assert all(row['text'][5:10] == '02-29' for row in result['data']), b
         # A stepped star still restricts dates. Sunday is zero in cron and six in localtime.
         for days, weekdays in [('*/3', '*'), ('*', '*/2'), ('*/3', '*/2')]:
             s, _, b = r(PORT, 'POST', '/admin/sched/preview', {
