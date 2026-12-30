@@ -700,94 +700,55 @@ void FM_Req_ApiUpload(XS_ServerObject objServer, XS_HostObject objHost, XS_Reque
 	}
 }
 
+static void FM_SendFile(XS_RequestObject req, XS_ResponseObject resp, bool download)
+{
+	str rel = FM_ReadQuery(req, "path");
+	if ( !FM_IsPathSafe(rel) ) {
+		xrtFree(rel);
+		FM_SendError(resp, 400, "invalid path");
+		return;
+	}
+	str path = FM_ResolvePath(rel);
+	xrtFree(rel);
+	if ( !path || !xrtFileExists(path) ) {
+		xrtFree(path);
+		FM_SendError(resp, 404, download ? "file not found" : "not found");
+		return;
+	}
+
+	const xfileoptions options = {.Flags = XFILE_READ, .Share = XFILE_SHARE_READ | XFILE_SHARE_DELETE};
+	xfile file = xrtFileOpen(path, &options);
+#if defined(_WIN32) || defined(_WIN64)
+	/* Logs may already be open for writing. Preserve shared reads up to the initial size. */
+	if ( !file ) file = xrtOpen(path, XFILE_READ);
+#endif
+	xfileinfo info;
+	char headers[640];
+	const char* type = FM_GetImageContentType(path);
+	if ( download ) {
+		const char* name = strrchr(path, xrtPathSep());
+		snprintf(headers, sizeof(headers), "Content-Type: %s\r\nContent-Disposition: attachment; filename=\"%s\"\r\n",
+			type, name ? name + 1 : path);
+	} else {
+		snprintf(headers, sizeof(headers), "Content-Type: %s\r\nCache-Control: max-age=86400\r\n", type);
+	}
+	xrtFree(path);
+	if ( file && xrtFileStat(file, &info) && info.Type == XFILE_TYPE_FILE && info.Size <= SIZE_MAX &&
+		XAdmin_QueueFile(resp, file, (size_t)info.Size, headers) == 0 ) return;
+	if ( file ) xrtClose(file);
+	FM_SendError(resp, 500, "read failed");
+}
+
 void FM_Req_ApiDownload(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	str sRelPath, sPath, sName;
-	ptr pData;
-	size_t iSize = 0;
-	char sHeader[512];
-	const char* sContentType;
-
 	(void)objServer; (void)objHost; (void)objSession;
-
-	sRelPath = FM_ReadQuery(objReq, "path");
-	if ( !sRelPath || !FM_IsPathSafe((char*)sRelPath) ) {
-		if ( sRelPath ) xrtFree(sRelPath);
-		FM_SendError(objResp, 400, "invalid path");
-		return;
-	}
-
-	sPath = FM_ResolvePath((char*)sRelPath);
-	xrtFree(sRelPath);
-
-	if ( !sPath || !xrtFileExists(sPath) || xrtDirExists(sPath) ) {
-		if ( sPath ) xrtFree(sPath);
-		FM_SendError(objResp, 404, "file not found");
-		return;
-	}
-
-	pData = xrtFileReadAll(sPath, &iSize);
-	if ( !pData ) {
-		xrtFree(sPath);
-		FM_SendError(objResp, 500, "read failed");
-		return;
-	}
-
-	sName = xrtPathName(sPath);
-	sContentType = FM_GetImageContentType(sPath);
-	snprintf(sHeader, sizeof(sHeader),
-		"Content-Type: %s\r\n"
-		"Content-Disposition: attachment; filename=\"%s\"\r\n"
-		"Content-Length: %llu\r\n",
-		sContentType, sName ? (char*)sName : "download", (unsigned long long)iSize);
-
-	xsHttpReplyAuto(objResp, 200, sHeader, pData, iSize);
-
-	xrtFree(pData);
-	xrtFree(sPath);
-	if ( sName ) xrtFree(sName);
+	FM_SendFile(objReq, objResp, true);
 }
 
 void FM_Req_ApiImage(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	str sRelPath, sPath;
-	ptr pData;
-	size_t iSize = 0;
-	char sHeader[256];
-	const char* sContentType;
-
 	(void)objServer; (void)objHost; (void)objSession;
-
-	sRelPath = FM_ReadQuery(objReq, "path");
-	if ( !sRelPath || !FM_IsPathSafe((char*)sRelPath) ) {
-		if ( sRelPath ) xrtFree(sRelPath);
-		FM_SendError(objResp, 400, "invalid path");
-		return;
-	}
-
-	sPath = FM_ResolvePath((char*)sRelPath);
-	xrtFree(sRelPath);
-
-	if ( !sPath || !xrtFileExists(sPath) ) {
-		if ( sPath ) xrtFree(sPath);
-		FM_SendError(objResp, 404, "not found");
-		return;
-	}
-
-	pData = xrtFileReadAll(sPath, &iSize);
-	if ( !pData ) {
-		xrtFree(sPath);
-		FM_SendError(objResp, 500, "read failed");
-		return;
-	}
-
-	sContentType = FM_GetImageContentType(sPath);
-	snprintf(sHeader, sizeof(sHeader),
-		"Content-Type: %s\r\nCache-Control: max-age=86400\r\n", sContentType);
-
-	xsHttpReplyAuto(objResp, 200, sHeader, pData, iSize);
-	xrtFree(pData);
-	xrtFree(sPath);
+	FM_SendFile(objReq, objResp, false);
 }
 
 void FM_Req_ApiThumbnail(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)

@@ -2395,6 +2395,7 @@ static bool Plugin_Compile(PluginInstance* inst, char* sError, size_t iErrorSize
 			{"HttpReplyFormat", (const void*)HttpReplyFormat},
 			{"LoadPage", (const void*)LoadPage},
 			{"xsHttpReplyAuto", (const void*)xsHttpReplyAuto},
+			{"XAdmin_QueueFile", (const void*)XAdmin_QueueFile},
 			{"xsHttpReplyFormat", (const void*)xsHttpReplyFormat},
 			{"xsReqMethodID", (const void*)XAdmin_PluginMethodID},
 			{"xsReqQueryValue", (const void*)xsReqQueryValue},

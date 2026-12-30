@@ -232,6 +232,10 @@ int HttpReplyFormat(XS_ResponseObject objResp, int iCode, const char* sHead, con
 void LoadPage(XS_ResponseObject objResp, int iCode, const char* sHead, const char* sPage);
 #ifndef XS_PLUGIN_HOST_SIDE
 void xsHttpReplyAuto(XS_ResponseObject objResp, int iCode, const char* sHeaders, const void* pBody, size_t iSize);
+/* Synchronous routes only. On success (0) this commits the response,
+ * copies headers and transfers the open file to the host. On failure
+ * the caller still owns the file. Supply the length from its current offset. */
+int XAdmin_QueueFile(XS_ResponseObject resp, xfile file, size_t size, const char* headers);
 int xsHttpReplyFormat(XS_ResponseObject objResp, int iCode, const char* sHeaders, const char* sFormat, ...);
 int xsReqMethodID(XS_RequestObject objReq);
 int xsReqQueryValue(XS_RequestObject objReq, const char* sName, char* sOut, size_t iCapacity);

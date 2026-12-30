@@ -48,6 +48,27 @@ def exercise(site, port):
         assert (source / 'same.txt').read_bytes() == b''
         print('PASS file and folder flags, exclusive creation and concurrent duplicate names')
 
+        # The last block is partial and the file exceeds the dynamic response buffer.
+        image = source / 'sample.png'
+        data = bytes(range(256)) * (128 * 1024) + b'end'
+        image.write_bytes(data)
+        for route in ('image', 'download'):
+            url = '/admin/api/plugin/filemanager/' + route + '?path=source/'
+            assert request(port, 'GET', url + 'absent', cookie=cookie)[0] == 404
+            for name, expected in [('same.txt', b''), ('marker', b'filemanager-fixture'), (image.name, data)]:
+                for method in ('HEAD', 'GET'):
+                    status, headers, body = request(port, method, url + name, cookie=cookie)
+                    assert status == 200 and int(headers['Content-Length']) == len(expected)
+                    assert body == (expected if method == 'GET' else b'')
+                    assert headers['Content-Type'] == ('image/png' if name == image.name else 'application/octet-stream')
+                    if route == 'download':
+                        assert headers['Content-Disposition'] == f'attachment; filename="{name}"'
+                    else:
+                        assert headers['Cache-Control'] == 'max-age=86400'
+        del data, expected, body
+        image.unlink()
+        print('PASS download and preview headers, HEAD and complete streamed files')
+
         original = source / '.config'
         original.write_bytes(b'short')
         os.link(original, source / '文件.tar.gz')

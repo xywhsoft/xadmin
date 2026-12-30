@@ -236,6 +236,7 @@ static int XAdmin_QueueFile(XS_ResponseObject req, xfile file, size_t size, cons
 	if (!req || req->deferred || req->replied || req->response_file || !file || !headers) return -1;
 	char* copy = xrtStrDup(headers);
 	if (!copy) return -1;
+	req->replied = true; /* A queued file excludes another reply or deferred takeover. */
 	req->response_file = file;
 	req->response_file_size = size;
 	req->response_file_headers = copy;
@@ -250,6 +251,7 @@ int XAdmin_ReplyStaticFile(XS_ResponseObject req, xfile file, size_t size, const
 static void XAdmin_FinishFile(XAdminRequest* req)
 {
 	if (!req->response_file) return;
+	req->replied = false; /* Dispatch has ended. Only the host can send now. */
 	size_t size = req->response_file_size, read = 0;
 	bool head = xsReqMethodID(req) == XHTTP_METHOD_HEAD;
 	bool stream = !head && size && Http_NeedsDrain(req->raw, size);
