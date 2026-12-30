@@ -229,12 +229,10 @@
             if (data.memory_total && data.memory_used) {
               $('#memInfoGauge').html('已用: ' + formatBytes(data.memory_used) + ' / 总量: ' + formatBytes(data.memory_total) + ' / 可用: ' + formatBytes(data.memory_total - data.memory_used));
             }
-            var netRx = parseFloat(data.network_rx.toFixed(2));
-            var netRxSpeed = formatSpeed(netRx);
+            var netRxSpeed = formatSpeed(data.network_rx);
             $('#netRxValue').text(netRxSpeed.value);
             $('#netRxUnit').text(netRxSpeed.unit);
-            var netTx = parseFloat(data.network_tx.toFixed(2));
-            var netTxSpeed = formatSpeed(netTx);
+            var netTxSpeed = formatSpeed(data.network_tx);
             $('#netTxValue').text(netTxSpeed.value);
             $('#netTxUnit').text(netTxSpeed.unit);
           })
