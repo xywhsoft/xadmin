@@ -1090,7 +1090,7 @@ int PM_OnStart(XAdminPluginHandle handle)
 	route.need_auth = true;
 	route.admin_only = true;
 	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
+	if ( XAdmin_RegisterParallelReadRoute(handle, &route) != 0 ) return -1;
 
 	memset(&route, 0, sizeof(route));
 	route.path = "/admin/api/plugin/perfmon/serverinfo";

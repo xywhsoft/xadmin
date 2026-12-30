@@ -153,6 +153,23 @@ def exercise(site, port, process):
         db.execute('DELETE FROM performance WHERE timestamp BETWEEN ? AND ?', (start - 720, start))
         db.commit()
 
+    # A waiting private history read must not serialize other requests or
+    # let the host unload the active callback.
+    with closing(sqlite3.connect(private_db)) as writer, ThreadPoolExecutor(2) as pool:
+        writer.execute('BEGIN EXCLUSIVE')
+        try:
+            pending = pool.submit(request, port, 'GET', history, cookie=cookie)
+            time.sleep(.15)
+            assert not pending.done()
+            assert pool.submit(sample).result(timeout=1.5) > 0
+            post('disable', False)
+            assert not pending.done()
+        finally:
+            writer.rollback()
+        status, _, raw = pending.result(timeout=4)
+        assert status == 200 and json.loads(raw)['result']
+    print('PASS independent current sample and pinned plugin during a blocked history query')
+
     # An unavailable table and a failure after readable rows must both reject the whole history.
     with closing(sqlite3.connect(private_db)) as db:
         db.execute('ALTER TABLE performance RENAME TO samples')

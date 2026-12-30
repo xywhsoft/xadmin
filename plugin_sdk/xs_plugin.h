@@ -346,8 +346,9 @@ bool XAdmin_CheckAdminCSRF(XS_RequestObject req, xvalue* session);
 #endif
 
 int XAdmin_RegisterRoute(XAdminPluginHandle plugin_handle, const XAdminRouteDecl* decl, XAdminRouteToken* token);
-/* Public GET/HEAD only. The callback owns its read connection and uses no
- * mutable host services. The host pins the active image during the call. */
+/* GET/HEAD on public or authenticated admin routes. After access checks
+ * the host pins the active image and passes NULL for the session. The
+ * callback owns its read connection and uses no mutable host services. */
 int XAdmin_RegisterParallelReadRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl);
 /* Authenticated admin content mutation. The callback serializes the private
  * database itself and receives a request-local session snapshot. */

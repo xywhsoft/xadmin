@@ -1099,8 +1099,9 @@ int XAdmin_RegisterRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl,
 
 int XAdmin_RegisterParallelReadRoute(XAdminPluginHandle handle, const XAdminRouteDecl* decl)
 {
-	if (!decl || !decl->path || strncmp(decl->path, "/api/plugin/", sizeof("/api/plugin/") - 1) ||
-		decl->need_auth || decl->admin_only) return -1;
+	if (!decl || !decl->path || decl->admin_only != decl->need_auth) return -1;
+	const char* prefix = decl->admin_only ? "/admin/api/plugin/" : "/api/plugin/";
+	if (strncmp(decl->path, prefix, strlen(prefix))) return -1;
 	RouteInfo* route = Plugin_RegisterRoute(handle, decl);
 	if (!route) return -1;
 	route->bParallelRead = true;
