@@ -119,6 +119,7 @@
 					break;
 				case 'Member_User_Search':
 					table.reloadData('Table_Member_User', {
+						page: { curr: 1 },
 						where: { search: "%" + document.getElementById('Search_Member_User').value + "%" },
 					});
 				break;

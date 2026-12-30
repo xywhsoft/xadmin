@@ -62,6 +62,7 @@
 				case 'Logs_Search':
 					// 搜索
 					table.reloadData('Table_Logs', {
+						page: { curr: 1 },
 						where: {
 							search: "%" + document.getElementById('searchLogs').value + "%",
 						},

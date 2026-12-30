@@ -70,6 +70,7 @@
 				case 'Auth_Group_Search':
 					// 搜索
 					table.reloadData('Table_Auth_Group', {
+						page: { curr: 1 },
 						where: {
 							search: "%" + document.getElementById('searchAuthGroup').value + "%",
 						},

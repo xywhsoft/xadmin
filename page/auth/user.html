@@ -83,6 +83,7 @@
 				case 'Auth_User_Search':
 					// 搜索
 					table.reloadData('Table_Auth_User', {
+						page: { curr: 1 },
 						where: {
 							search: "%" + document.getElementById('searchAuthUser').value + "%",
 						},

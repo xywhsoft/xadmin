@@ -22,6 +22,7 @@ layui.use(['table', 'layer'], function(){
 
 	function reloadTable(searchText){
 		table.reloadData('Table_Member_Notify', {
+			page: { curr: 1 },
 			where: {
 				search: searchText ? ('%' + searchText + '%') : ''
 			}

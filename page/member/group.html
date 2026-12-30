@@ -64,6 +64,7 @@
 			switch ( obj.event ) {
 				case 'Member_Group_Search':
 					table.reloadData('Table_Member_Group', {
+						page: { curr: 1 },
 						where: { search: '%' + document.getElementById('Search_Member_Group').value + '%' },
 					});
 				break;

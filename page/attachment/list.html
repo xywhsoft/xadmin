@@ -243,6 +243,7 @@ layui.use(['table'], function(){
 		switch ( obj.event ) {
 			case 'Attachment_Search':
 				table.reloadData('Table_Attachment_List', {
+					page: { curr: 1 },
 					where: {
 						filename: '%' + document.getElementById('Search_Attachment_Filename').value + '%',
 						accessType: document.getElementById('Search_Attachment_AccessType').value

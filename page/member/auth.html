@@ -59,6 +59,7 @@
 			switch ( obj.event ) {
 				case 'Member_Auth_Search':
 					table.reloadData('Table_Member_Auth', {
+						page: { curr: 1 },
 						where: { search: '%' + document.getElementById('Search_Member_Auth').value + '%' },
 					});
 				break;

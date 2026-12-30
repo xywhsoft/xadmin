@@ -72,6 +72,7 @@
 				case 'Auth_Role_Search':
 					// 搜索
 					table.reloadData('Table_Auth_Role', {
+						page: { curr: 1 },
 						where: {
 							search: "%" + document.getElementById('searchAuthRole').value + "%",
 						},
