@@ -45,6 +45,11 @@ static void Menu_DropGroup(xbytesview key, ptr value, ptr context)
 	xrtValueRelease(*(xvalue**)value);
 }
 
+static bool Menu_SetText(xvalue* row, const char* key, xstrview text, bool omitEmpty)
+{
+	return text.Data && ((omitEmpty && !text.Size) || ValueSetOwn(row, key, xrtValueString(text)));
+}
+
 static xvalue* Menu_BuildTree(void)
 {
 	xmap* groups = xrtMapCreate(sizeof(xvalue*));
@@ -72,14 +77,12 @@ static xvalue* Menu_BuildTree(void)
 			if (!(items = *slot)) break;
 		}
 		xvalue* row = ValueObject();
-		const char* open = (const char*)sqlite3_column_text(stmt, 5);
-		const char* href = (const char*)sqlite3_column_text(stmt, 6);
 		ok = row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) &&
-			ValueSetText(row, "title", (const char*)sqlite3_column_text(stmt, 2)) &&
-			ValueSetText(row, "icon", (const char*)sqlite3_column_text(stmt, 3)) &&
+			Menu_SetText(row, "title", DB_TextOrEmpty(stmt, 2), false) &&
+			Menu_SetText(row, "icon", DB_TextOrEmpty(stmt, 3), false) &&
 			ValueSetInt(row, "type", sqlite3_column_int(stmt, 4)) &&
-			(!open || !*open || ValueSetText(row, "openType", open)) &&
-			(!href || !*href || ValueSetText(row, "href", href));
+			Menu_SetText(row, "openType", DB_TextOrEmpty(stmt, 5), true) &&
+			Menu_SetText(row, "href", DB_TextOrEmpty(stmt, 6), true);
 		if (ok) ok = ValueArrayOwn(items, row);
 		else xrtValueRelease(row);
 	}

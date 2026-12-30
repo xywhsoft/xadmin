@@ -220,6 +220,11 @@ def check_menu_tree(port, db, cookie):
         db.execute("UPDATE menu SET title='updated',remark=? WHERE id=?", ('a\0b', root))
     assert {row['id']: row for row in edit('GET')}[root] == dict(current[root], remark='a\0b')
     assert json.loads(request(port, 'GET', '/admin/menu', cookie=cookie)[2])[0]['id'] == 'home'
+    with db:
+        text = ('updated\0end', '\0icon', '_iframe\0end', '/page\0end')
+        db.execute('UPDATE menu SET title=?,icon=?,openType=?,href=? WHERE id=?', (*text, root))
+    menu = next(r for r in json.loads(request(port, 'GET', '/admin/menu', cookie=cookie)[2]) if r['id'] == root)
+    assert (menu['title'], menu['icon'], menu['openType'], menu['href']) == text
     print('PASS bounded menu JSON, complete remarks and cursor reuse after overflow')
     with db:
         db.executemany('INSERT INTO menu(id,parent,title) VALUES(?,?,?)',
