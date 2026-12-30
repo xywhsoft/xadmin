@@ -197,7 +197,10 @@ static void Comment_History(XS_RequestObject req, XS_ResponseObject resp, bool n
 	char filter[64] = {0};
 	xsReqQueryValue(req, notifications ? "event" : "action", filter, sizeof(filter));
 	int limit = Comment_Limit(req, CommentConfig.maxAdmin);
-	sqlite3_stmt* stmt = CommentStmt[notifications ? COMMENT_NOTIFY_LIST : COMMENT_AUDIT_LIST];
+	int query;
+	if (notifications) query = id > 0 || content > 0 || status != 999 || *filter ? COMMENT_NOTIFY_FILTER : COMMENT_NOTIFY_LIST;
+	else query = id > 0 ? COMMENT_AUDIT_ITEM : *filter ? COMMENT_AUDIT_FILTER : COMMENT_AUDIT_LIST;
+	sqlite3_stmt* stmt = CommentStmt[query];
 	xvalue* rows = ValueArray(), *result = ValueObject();
 	bool ok = rows && result && (notifications ? Comment_Int(stmt, 1, status) && Comment_Int(stmt, 2, id) && Comment_Int(stmt, 3, content) &&
 		Comment_Text(stmt, 4, filter) && Comment_Int(stmt, 5, limit) :

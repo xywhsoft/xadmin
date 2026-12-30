@@ -84,7 +84,7 @@ def main():
             model['capabilities'].pop()
             manifest = build('native-core')
             prefix = 'generated/packs/content.comment/native/'
-            for name in ('comment.h', 'detail.html.tpl', 'moderation.html.tpl', 'comment_data.sql'):
+            for name in ('comment.h', 'detail.html.tpl', 'moderation.html.tpl', 'comment_data.sql', 'comment_history.sql'):
                 assert (folder / (prefix + name)).read_bytes() == (ROOT / 'content/capability-pack/content.comment/native' / name).read_bytes()
             assert prefix + 'comment_public.c' in manifest['build']['sources']
             entry = (folder / 'generated/main.c').read_text(encoding='utf-8')
@@ -184,6 +184,18 @@ def main():
             assert [item['id'] for item in read(second)['data']] == [approved['id']]
             api('POST', admin + '/delete', {'id': second})
             read(second, ok=False)
+            # Equal timestamps must still return newest IDs first, with and without a filter.
+            with closing(sqlite3.connect(database)) as db:
+                for table, route, key in [('comment_audit_log', 'audit-log', 'action'),
+                                          ('comment_notification', 'notification', 'event')]:
+                    with db:
+                        db.executemany(f'INSERT INTO {table}(comment_id,{key},create_time) VALUES(?,?,?)',
+                                       [(i, 'tie', 10**14) for i in (11, 12, 11)])
+                    path = moderate + '/' + route + '/list?limit=2'
+                    for query, expected in [('', [11, 12]), ('&' + key + '=tie', [11, 12]), ('&commentId=11', [11, 11])]:
+                        rows = api('GET', path + query)['data']
+                        assert [row['commentId'] for row in rows] == expected and rows[0]['id'] > rows[1]['id']
+                    assert not api('GET', path + '&' + key + '=absent')['data']
     except Exception:
         log = site / 'mainline-recovery.log'
         if log.exists():

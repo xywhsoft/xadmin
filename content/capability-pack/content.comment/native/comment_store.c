@@ -4,6 +4,13 @@
 #include "packs/content.audit-log/native/audit_log.h"
 #endif
 
+/* Use the time indexes for the latest rows. For sparse filters, scan once
+ * instead of doing a table lookup for every entry of the time index. */
+#define COMMENT_AUDIT_QUERY(filter) "SELECT id,comment_id,action,operator_id,note,create_time FROM comment_audit_log " \
+	filter " ORDER BY create_time DESC,id DESC LIMIT ?3"
+#define COMMENT_NOTIFY_QUERY(filter) "SELECT id,comment_id,content_id,event,target_type,target_id,title,body,status,create_time,read_time " \
+	"FROM comment_notification " filter " ORDER BY create_time DESC,id DESC LIMIT ?5"
+
 static const char* const CommentSql[COMMENT_STATEMENT_COUNT] = {
 	[COMMENT_READ_LIST] = "SELECT id,content_id,parent_id,author_name,body,status,create_time FROM comment_item INDEXED BY idx_comment_public_order "
 		"WHERE content_id=?1 AND status=1 AND delete_time=0 ORDER BY create_time,id LIMIT ?2",
@@ -34,12 +41,15 @@ static const char* const CommentSql[COMMENT_STATEMENT_COUNT] = {
 		"(SELECT count(DISTINCT comment_id) FROM comment_audit_log WHERE action='hide'),sum(delete_time>0),count(*),"
 		"sum(status=0 AND delete_time=0 AND create_time>=?1) FROM comment_item",
 	[COMMENT_STAT_RISK] = "SELECT body,user_agent FROM comment_item WHERE status=0 AND delete_time=0 ORDER BY create_time,id LIMIT ?1",
-	[COMMENT_AUDIT_LIST] = "SELECT id,comment_id,action,operator_id,note,create_time FROM comment_audit_log "
-		"WHERE (?1<=0 OR comment_id=?1) AND (?2='' OR action=?2) ORDER BY create_time DESC,id DESC LIMIT ?3",
-	[COMMENT_NOTIFY_LIST] = "SELECT id,comment_id,content_id,event,target_type,target_id,title,body,status,create_time,read_time "
-		"FROM comment_notification WHERE (?1=999 OR status=?1) AND (?2<=0 OR comment_id=?2) AND (?3<=0 OR content_id=?3) "
-		"AND (?4='' OR event=?4) ORDER BY create_time DESC,id DESC LIMIT ?5"
+	[COMMENT_AUDIT_LIST] = COMMENT_AUDIT_QUERY(""),
+	[COMMENT_AUDIT_ITEM] = COMMENT_AUDIT_QUERY("WHERE comment_id=?1 AND (?2='' OR action=?2)"),
+	[COMMENT_AUDIT_FILTER] = COMMENT_AUDIT_QUERY("NOT INDEXED WHERE action=?2"),
+	[COMMENT_NOTIFY_LIST] = COMMENT_NOTIFY_QUERY(""),
+	[COMMENT_NOTIFY_FILTER] = COMMENT_NOTIFY_QUERY("NOT INDEXED WHERE (?1=999 OR status=?1) "
+		"AND (?2<=0 OR comment_id=?2) AND (?3<=0 OR content_id=?3) AND (?4='' OR event=?4)")
 };
+#undef COMMENT_AUDIT_QUERY
+#undef COMMENT_NOTIFY_QUERY
 
 CommentOptions CommentConfig;
 sqlite3* CommentDb;
