@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import sqlite3
 import time
+from urllib.parse import urlencode
 
 from mainline_recovery_e2e import server, spare_port
 from smoke import CONTENT_COMPAT_PACK, PASSWORD, ROOT, USER, client_hash, fixture, request
@@ -184,18 +185,27 @@ def main():
             assert [item['id'] for item in read(second)['data']] == [approved['id']]
             api('POST', admin + '/delete', {'id': second})
             read(second, ok=False)
-            # Equal timestamps must still return newest IDs first, with and without a filter.
+            # Keep full filters even when a suffix extends past the initial query buffer.
             with closing(sqlite3.connect(database)) as db:
+                filters = {'authorName': 'a' * 127 + '中文', 'body': 'b' * 159 + '正文', 'ip': 'i' * 80}
+                with db:
+                    db.execute('INSERT INTO comment_item(author_name,body,ip) VALUES(?,?,?)', tuple(filters.values()))
+                queue = moderate + '/moderation-queue?' + urlencode(filters)
+                result = api('GET', queue)
+                assert len(result['data']) == 1 and all(result[k + 'Filter'] == v for k, v in filters.items())
+                assert not api('GET', queue + 'x')['data']
+                # Equal timestamps must still return newest IDs first, with and without a filter.
+                tie = 't' * 64
                 for table, route, key in [('comment_audit_log', 'audit-log', 'action'),
                                           ('comment_notification', 'notification', 'event')]:
                     with db:
                         db.executemany(f'INSERT INTO {table}(comment_id,{key},create_time) VALUES(?,?,?)',
-                                       [(i, 'tie', 10**14) for i in (11, 12, 11)])
+                                       [(i, tie, 10**14) for i in (11, 12, 11)])
                     path = moderate + '/' + route + '/list?limit=2'
-                    for query, expected in [('', [11, 12]), ('&' + key + '=tie', [11, 12]), ('&commentId=11', [11, 11])]:
+                    for query, expected in [('', [11, 12]), ('&' + key + '=' + tie, [11, 12]), ('&commentId=11', [11, 11])]:
                         rows = api('GET', path + query)['data']
                         assert [row['commentId'] for row in rows] == expected and rows[0]['id'] > rows[1]['id']
-                    assert not api('GET', path + '&' + key + '=absent')['data']
+                    assert not api('GET', path + '&' + key + '=' + tie + 'x')['data']
     except Exception:
         log = site / 'mainline-recovery.log'
         if log.exists():

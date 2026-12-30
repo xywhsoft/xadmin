@@ -132,21 +132,24 @@ void Comment_Queue(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 {
 	(void)server; (void)host; (void)session;
 	if (!Comment_Method(req, resp, XHTTP_METHOD_GET)) return;
-	char author[128] = {0}, body[160] = {0}, ip[80] = {0};
-	xsReqQueryValue(req, "authorName", author, sizeof(author));
-	xsReqQueryValue(req, "body", body, sizeof(body));
-	xsReqQueryValue(req, "ip", ip, sizeof(ip));
+	char authorBuf[128], bodyBuf[160], ipBuf[80];
+	char* author = Core_QueryText(req, "authorName", authorBuf, sizeof(authorBuf));
+	char* body = Core_QueryText(req, "body", bodyBuf, sizeof(bodyBuf));
+	char* ip = Core_QueryText(req, "ip", ipBuf, sizeof(ipBuf));
 	int64 content = Pack_Query(req, "contentId", 0), now = xrtNow();
 	int limit = Comment_Limit(req, CommentConfig.maxAdmin);
 	sqlite3_stmt* stmt = CommentStmt[COMMENT_QUEUE_ROWS];
 	xvalue* rows = ValueArray(), *result = ValueObject();
-	bool ok = rows && result && Comment_Int(stmt, 1, content) && Comment_Text(stmt, 2, author) && Comment_Text(stmt, 3, body) &&
+	bool ok = author && body && ip && rows && result && Comment_Int(stmt, 1, content) && Comment_Text(stmt, 2, author) && Comment_Text(stmt, 3, body) &&
 		Comment_Text(stmt, 4, ip) && Comment_Int(stmt, 5, limit);
 	int rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) ok = Comment_QueueRow(rows, stmt, now);
 	Comment_Reset(stmt);
 	ok = ok && rc == SQLITE_DONE && Comment_FinishList(result, rows, limit) && ValueSetInt(result, "contentIdFilter", content) &&
 		ValueSetText(result, "authorNameFilter", author) && ValueSetText(result, "bodyFilter", body) && ValueSetText(result, "ipFilter", ip);
+	if (author != authorBuf) xrtFree(author);
+	if (body != bodyBuf) xrtFree(body);
+	if (ip != ipBuf) xrtFree(ip);
 	xrtValueRelease(rows);
 	Comment_Reply(resp, ok ? 200 : 500, result, ok ? "ok" : "could not read moderation queue", ok);
 }
@@ -194,8 +197,9 @@ static void Comment_History(XS_RequestObject req, XS_ResponseObject resp, bool n
 	static const char* const notifyKeys[] = {"id", "commentId", "contentId", "event", "targetType", "targetId", "title", "body", "status", "createTime", "readTime"};
 	if (!Comment_Method(req, resp, XHTTP_METHOD_GET)) return;
 	int64 id = Pack_Query(req, "commentId", 0), content = Pack_Query(req, "contentId", 0), status = Pack_Query(req, "status", 999);
-	char filter[64] = {0};
-	xsReqQueryValue(req, notifications ? "event" : "action", filter, sizeof(filter));
+	char local[64];
+	char* filter = Core_QueryText(req, notifications ? "event" : "action", local, sizeof(local));
+	if (!filter) { Comment_Reply(resp, 500, NULL, "could not read comment history", false); return; }
 	int limit = Comment_Limit(req, CommentConfig.maxAdmin);
 	int query;
 	if (notifications) query = id > 0 || content > 0 || status != 999 || *filter ? COMMENT_NOTIFY_FILTER : COMMENT_NOTIFY_LIST;
@@ -218,6 +222,7 @@ static void Comment_History(XS_RequestObject req, XS_ResponseObject resp, bool n
 	ok = ok && rc == SQLITE_DONE && Comment_FinishList(result, rows, limit) && ValueSetInt(result, "commentId", id) &&
 		ValueSetText(result, notifications ? "eventFilter" : "actionFilter", filter) &&
 		(!notifications || (ValueSetInt(result, "statusFilter", status) && ValueSetInt(result, "contentId", content)));
+	if (filter != local) xrtFree(filter);
 	xrtValueRelease(rows);
 	Comment_Reply(resp, ok ? 200 : 500, result, ok ? "ok" : "could not read comment history", ok);
 }
