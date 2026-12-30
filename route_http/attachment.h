@@ -157,7 +157,8 @@ void Request_Attachment_List(XS_ServerObject objServer, XS_HostObject objHost, X
 	}
 	if (!strcmp(filter[3], "%%")) filter[3][0] = 0;
 	snprintf(source, sizeof(source), "attachment WHERE likely(isDelete = 0)%s%s%s%s",
-		*filter[0] ? " AND modelName = ?" : "", *filter[1] ? " AND ext = ?" : "",
+		/* 一元 + 避免按模型走统计索引再回表排序，尤其是大部分附件属于同一模型时。 */
+		*filter[0] ? " AND +modelName = ?" : "", *filter[1] ? " AND ext = ?" : "",
 		*filter[2] ? " AND accessType = ?" : "", *filter[3] ? " AND filename LIKE ?" : "");
 	TableQuery query = {ATTACHMENT_COLUMNS, source, "createTime DESC, rowid",
 		.filters={filter[0], filter[1], filter[2], filter[3]}, .lookupTable="attachment",

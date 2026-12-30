@@ -139,12 +139,15 @@ def main():
         assert [r[2] for r in sql(main_db, 'PRAGMA index_info(idx_attachment_order_item)')] == ['attachmentXid', 'memberId']
         assert [r[2] for r in sql(main_db, 'PRAGMA index_info(idx_attachment_usage)')] == ['uploaderId', 'uploaderType', 'size']
         assert sql(main_db, "SELECT partial FROM pragma_index_list('attachment') WHERE name='idx_attachment_active'") == [(1,)]
+        assert [r[2] for r in sql(main_db, 'PRAGMA index_info(idx_attachment_groups)')] == ['modelName', 'ext', 'size']
         admin = login()
         stats = '/admin/attachment/stats'
         assert call('GET', stats, cookie=admin)[0]['data'] == {
             'total': {'count': 0, 'size': 0, 'sizeText': '0 B'}, 'byModel': [], 'byExt': []}
         sql(main_db, "INSERT INTO attachment(xid,modelName,ext,size,isDelete) VALUES "
                      "('a','one','txt',123,0),('b','','zip',901,0),('c','','txt',2000,1)")
+        page = call('GET', '/admin/attachment/list?modelName=one&ext=txt', cookie=admin)[0]
+        assert page['count'] == 1 and page['data'][0]['xid'] == 'a'
         summary = call('GET', stats, cookie=admin)[0]['data']
         assert summary['total'] == {'count': 2, 'size': 1024, 'sizeText': '1.00 KB'}
         assert {r['modelName']: r['size'] for r in summary['byModel']} == {'one': 123, '': 901}
