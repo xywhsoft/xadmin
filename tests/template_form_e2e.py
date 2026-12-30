@@ -45,6 +45,9 @@ try:
         page.write('{{#form}}{"groups":[{"fields":[{"name":"mixed","type":"checklist","value":["","a&b",0,0],'
                    '"list":[{"value":""},{"value":"a&b"},{"value":0},{"value":1}]}]}]}{{#end}}')
 
+        page.write('{{#form}}' + json.dumps({'title': '中&<>"\'文', 'groups': [{'fields': [
+            {'name': 'plain', 'type': 'textarea', 'value': 'ab' * 8192}]}]}) + '{{#end}}')
+
     # 2. v1 对齐路由 /admin/template/rebuild（20/20 收录，block_demo 不再编译失败）
     st, _, body = smoke.request(PORT, 'POST', '/admin/template/rebuild', cookie=cookie)
     r = json.loads(body)
@@ -56,6 +59,8 @@ try:
     # 3. rebuild 后渲染仍正常（缓存换代无回归）
     st, _, body = smoke.request(PORT, 'GET', '/admin/view/template/form_demo', cookie=cookie)
     check('render after rebuild', st == 200 and b'xform-tpl-block' in body, 'status=%d' % st)
+    check('full escaped title and long unescaped field', '中&amp;&lt;&gt;&quot;&#39;文'.encode() in body and
+          b'name="plain">' + b'ab' * 8192 + b'</textarea>' in body)
     check('typed option and checkbox values', b'<option value="3.14" selected>' in body and
           b'name="input_checklist" value="true" checked' in body)
     check('exact radio values', b'name="precise" value="1.0000002" checked' in body and

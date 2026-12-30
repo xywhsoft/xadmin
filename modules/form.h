@@ -1,8 +1,6 @@
 /* v1 动态表单引擎：JSON 表单定义 → schema/values 数据接口 + 演示数据保存。
  * 站点表单从 data/forms 读取，安装默认值来自 data/install/forms。
- * 未迁移：v1 模板 {{#form}} 块的静态 HTML 渲染器（约 600 行，仅服务
- * form/block_demo.html 演示模板与 /admin/view/template/form_demo 演示页）；
- * 新模板引擎经 xtemplateregistry 扩展面接入时一并恢复。 */
+ * {{#form}} 在模板渲染和原生内容生成时展开，也供能力包属性面板使用。 */
 static str G_FormPath = NULL;
 static str G_FormInstallPath = NULL;
 
@@ -386,39 +384,31 @@ void Form_Unit()
  *   {"source":"option","file":"x.json"} —— options/ 配置文件转表单展示
  *   内联 schema（groups/fields 结构） + 可选 values/data 覆盖值
  * 渲染为带内嵌样式的静态表单 HTML；经模板扩展注册表（RAW_BLOCK）接入原生引擎。
- * v1 在编译期预渲染缓存产物，v3 扩展回调在渲染期执行——纯内存拼接，代价相当。 */
+ */
 
 typedef struct FormTemplateHtmlRenderResult {
 	xvalue* schema;
 	xvalue* values;
 } FormTemplateHtmlRenderResult;
 
-static void Form_BufferAppendText(xbuffer* buf, const char* text)
+typedef struct FormHtml {
+	xstrbuf text;
+	bool failed;
+} FormHtml;
+
+static void Form_BufferAppendText(FormHtml* buf, const char* text)
 {
-	if (!buf || !text) return;
-	xrtBufferAppend(buf, (xbytesview){(cbytes)text, strlen(text)});
+	if (!buf->failed && text) buf->failed = !xrtStrBufAppend(&buf->text, xrtStrView(text));
 }
 
-static void Form_BufferAppendChar(xbuffer* buf, char ch)
+static void Form_BufferAppendEscaped(FormHtml* buf, const char* text)
 {
-	if (!buf) return;
-	xrtBufferAppendByte(buf, (unsigned char)ch);
-}
-
-static void Form_BufferAppendEscaped(xbuffer* buf, const char* text)
-{
-	const char* p;
-	if (!buf || !text) return;
-	for (p = text; *p; p++) {
-		switch (*p) {
-			case '&': Form_BufferAppendText(buf, "&amp;"); break;
-			case '<': Form_BufferAppendText(buf, "&lt;"); break;
-			case '>': Form_BufferAppendText(buf, "&gt;"); break;
-			case '"': Form_BufferAppendText(buf, "&quot;"); break;
-			case '\'': Form_BufferAppendText(buf, "&#39;"); break;
-			default: Form_BufferAppendChar(buf, *p); break;
-		}
-	}
+	if (buf->failed || !text || !*text) return;
+	if (!strpbrk(text, "&<>\"'")) { Form_BufferAppendText(buf, text); return; }
+	size_t size;
+	char* html = xrtHtmlEscape(xrtStrView(text), XHTML_ESCAPE_ATTRIBUTE, &size);
+	buf->failed = !html || !xrtStrBufAppend(&buf->text, xrtStrViewN(html, size));
+	xrtFree(html);
 }
 
 static char* Form_ValueToTextDup(const xvalue* value)
@@ -464,7 +454,7 @@ static const xvalue* Form_GetTemplateFieldValue(const xvalue* values, const xval
 	return ValueGet(field, "default");
 }
 
-static void Form_RenderTemplateFieldDesc(xbuffer* buf, const xvalue* field)
+static void Form_RenderTemplateFieldDesc(FormHtml* buf, const xvalue* field)
 {
 	str desc = ValueText(field, "desc");
 	if (Form_HasNonSpaceText(desc)) {
@@ -490,7 +480,7 @@ static const char* Form_ChoiceValue(const xvalue* item, char** owned)
 	}
 }
 
-static void Form_RenderTemplateOptionList(xbuffer* buf, const xvalue* list, const char* current, bool datalist)
+static void Form_RenderTemplateOptionList(FormHtml* buf, const xvalue* list, const char* current, bool datalist)
 {
 	uint32 i;
 	if (!list || xrtValueType(list) != XVALUE_ARRAY) return;
@@ -530,7 +520,7 @@ static xmap* Form_CheckedValues(const xvalue* values)
 	return set;
 }
 
-static void Form_RenderTemplateChoices(xbuffer* buf, const xvalue* field, const xvalue* list, const xvalue* value, bool radio)
+static void Form_RenderTemplateChoices(FormHtml* buf, const xvalue* field, const xvalue* list, const xvalue* value, bool radio)
 {
 	if (!list || xrtValueType(list) != XVALUE_ARRAY) return;
 	const char* name = ValueText(field, "name");
@@ -582,7 +572,7 @@ static char* Form_GetRangeItemText(const xvalue* value, uint32 index)
 	return xrtStrDup("");
 }
 
-static void Form_RenderTemplateRangeInput(xbuffer* buf, const xvalue* field, const xvalue* value, const char* inputType, const char* step)
+static void Form_RenderTemplateRangeInput(FormHtml* buf, const xvalue* field, const xvalue* value, const char* inputType, const char* step)
 {
 	str name = ValueText(field, "name");
 	const xvalue* props = ValueGet(field, "props");
@@ -621,7 +611,7 @@ static void Form_RenderTemplateRangeInput(xbuffer* buf, const xvalue* field, con
 	xrtFree(end);
 }
 
-static void Form_RenderTemplateFieldInput(xbuffer* buf, const xvalue* field, const xvalue* value)
+static void Form_RenderTemplateFieldInput(FormHtml* buf, const xvalue* field, const xvalue* value)
 {
 	str type = ValueText(field, "type");
 	str name = ValueText(field, "name");
@@ -709,7 +699,7 @@ static void Form_RenderTemplateFieldInput(xbuffer* buf, const xvalue* field, con
 	xrtFree(valueText);
 }
 
-static void Form_RenderTemplateField(xbuffer* buf, const xvalue* field, const xvalue* values)
+static void Form_RenderTemplateField(FormHtml* buf, const xvalue* field, const xvalue* values)
 {
 	str label = ValueText(field, "label");
 	const xvalue* value = Form_GetTemplateFieldValue(values, field);
@@ -723,7 +713,7 @@ static void Form_RenderTemplateField(xbuffer* buf, const xvalue* field, const xv
 	Form_BufferAppendText(buf, "</div></div>");
 }
 
-static void Form_RenderTemplateGroups(xbuffer* buf, const xvalue* schema, const xvalue* values)
+static void Form_RenderTemplateGroups(FormHtml* buf, const xvalue* schema, const xvalue* values)
 {
 	const xvalue* groups = ValueGet(schema, "groups");
 	uint32 i, j;
@@ -817,18 +807,9 @@ static bool Form_ResolveTemplateRenderSpec(const xvalue* spec, FormTemplateHtmlR
 static char* Form_RenderTemplateBlockHTML(const xvalue* spec, str* error)
 {
 	FormTemplateHtmlRenderResult resolved;
-	xbuffer* buf;
+	FormHtml output = {0}, *buf = &output;
 	str title; str desc;
-	char* result;
-
 	if (!Form_ResolveTemplateRenderSpec(spec, &resolved, error)) return NULL;
-	buf = xrtBufferCreate();
-	if (!buf) {
-		if (error) *error = xrtStrDup("buffer alloc failed");
-		xrtValueRelease(resolved.schema);
-		xrtValueRelease(resolved.values);
-		return NULL;
-	}
 	Form_BufferAppendText(buf, "<div class=\"xform-tpl-block\"><style>.xform-tpl-block{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:20px;box-shadow:0 2px 12px rgba(15,23,42,.04)}.xform-tpl-title{font-size:22px;font-weight:700;color:#172554;margin-bottom:8px}.xform-tpl-desc{color:#667085;line-height:1.7;margin-bottom:18px}.xform-tpl-group{border:1px solid #eef2f7;border-radius:8px;margin-bottom:16px;overflow:hidden}.xform-tpl-group-title{padding:12px 16px;font-size:16px;font-weight:700;background:#f8fbff;border-bottom:1px solid #eef2f7}.xform-tpl-group-desc{padding:0 16px 12px;color:#667085;font-size:13px}.xform-tpl-group-fields{padding:16px}.xform-tpl-field{display:flex;gap:18px;margin-bottom:16px;align-items:flex-start}.xform-tpl-field:last-child{margin-bottom:0}.xform-tpl-label{width:180px;max-width:180px;font-weight:600;color:#344054;line-height:40px}.xform-tpl-control{flex:1}.xform-tpl-required{color:#ef4444;margin-left:4px}.xform-tpl-field-desc,.xform-tpl-group-desc{color:#98a2b3}.xform-tpl-input,.xform-tpl-select,.xform-tpl-textarea{width:100%;border:1px solid #d0d5dd;border-radius:8px;padding:10px 12px;font-size:14px;box-sizing:border-box;background:#fff}.xform-tpl-textarea{min-height:120px;line-height:1.7;resize:vertical}.xform-tpl-choice-list{display:flex;flex-wrap:wrap;gap:14px}.xform-tpl-choice{display:flex;align-items:center;gap:6px;color:#344054}.xform-tpl-switch{display:inline-flex;align-items:center;gap:8px;color:#344054}.xform-tpl-icon{display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border:1px solid #d0d5dd;border-radius:8px;color:#344054;background:#fff;font-family:monospace}</style>");
 	title = ValueText(resolved.schema, "title");
 	desc = ValueText(resolved.schema, "desc");
@@ -844,11 +825,9 @@ static char* Form_RenderTemplateBlockHTML(const xvalue* spec, str* error)
 	}
 	Form_RenderTemplateGroups(buf, resolved.schema, resolved.values);
 	Form_BufferAppendText(buf, "</div>");
-	/* xbuffer 不保证 NUL 终止：补零后再转 C 串，防止 strlen 越界读堆
-	 * （越界垃圾进 JSON 会使 xrtJsonStringify 静默失败返回 NULL） */
-	xrtBufferAppendByte(buf, 0);
-	result = buf->Data ? xrtStrDup((const char*)buf->Data) : xrtStrDup("");
-	xrtBufferDestroy(buf);
+	char* result = buf->failed ? NULL : xrtStrBufTake(&buf->text);
+	xrtStrBufFree(&buf->text);
+	if (!result && error) *error = xrtStrDup("form HTML rendering failed");
 	xrtValueRelease(resolved.schema);
 	xrtValueRelease(resolved.values);
 	return result;
