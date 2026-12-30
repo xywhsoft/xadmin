@@ -132,6 +132,11 @@ def check_recovery(site, port):
                 code, _, body = smoke.request(port, 'GET', logs + '1', cookie=cookie)
                 page = json.loads(body)
                 assert code == 200 and page['count'] == 2 and page['data'][0]['body'] == 'y' * 1100
+                # A wildcard page still follows descending id when timestamps tie.
+                for number, expected in ((2, ['x' * 1100]), (3, [])):
+                    code, _, raw = smoke.request(port, 'GET', f'/admin/logs?search=%25LARGE%25&limit=1&page={number}', cookie=cookie)
+                    rows = json.loads(raw)
+                    assert code == 200 and rows['count'] == 2 and [r['body'] for r in rows['data']] == expected
                 # Include the envelope and allow an exact fit at the transport limit.
                 for extra in (0, 1):
                     with db:

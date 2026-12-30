@@ -71,9 +71,12 @@ static bool Logs_Init(void)
 	G_LogsConfigLock = xrtMutexCreate();
 	if (!G_LogsConfigLock) return false;
 
-	if (sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_logs_createTime ON logs(createTime);", NULL, NULL, NULL) != SQLITE_OK) return false;
+	/* 按 id 倒序跳页、筛选 URI 时从索引扫描，只为当前页读取请求体。 */
+	if (sqlite3_exec(G_DB,
+		"CREATE INDEX IF NOT EXISTS idx_logs_createTime ON logs(createTime);"
+		"CREATE INDEX IF NOT EXISTS idx_logs_id_uri ON logs(id,uri);", NULL, NULL, NULL) != SQLITE_OK) return false;
 	if (!DB_PrepareList(&logList, "id,user,ip,uri,method,param,body,createTime",
-		"logs", " WHERE uri LIKE ?1", "id DESC")) return false;
+		"logs INDEXED BY idx_logs_id_uri", " WHERE uri LIKE ?1", "id DESC")) return false;
 	int iRet = sqlite3_prepare_v3(G_DB, "INSERT INTO logs (user, ip, uri, method, param, body, createTime) VALUES (?, ?, ?, ?, ?, ?, ?);", -1, SQL_PREPARE_DEFAULT, &stmt_logs_add, NULL);
 	if ( iRet != SQLITE_OK ) {
 		printf("!!! ERROR !!! Logs_Init [stmt_logs_add] - sqlite3_prepare_v3 error code : %d\n%s\n", iRet, sqlite3_errmsg(G_DB));
