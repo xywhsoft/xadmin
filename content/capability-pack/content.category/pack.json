@@ -35,7 +35,8 @@
     },
     "migrations": [
       {"version": 1, "file": "schema.sql"},
-      {"version": 2, "file": "native/category_indexes.sql"}
+      {"version": 2, "file": "native/category_indexes.sql"},
+      {"version": 3, "file": "native/category_visibility.sql"}
     ],
     "configure": "Category_Configure",
     "start": "Category_Start",

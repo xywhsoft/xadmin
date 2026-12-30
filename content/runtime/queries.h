@@ -121,7 +121,7 @@ static bool Content_PrepareQueries(sqlite3* db)
 			CONTENT_DETAIL_KEY_WHERE CONTENT_DETAIL_KEY_ORDER, CONTENT_ADMIN_COLUMN_COUNT)) return false;
 #endif
 #if CONTENT_HAS_CATEGORY
-	if (!Core_Exec(db, "CREATE INDEX IF NOT EXISTS idx_content_category_order ON content_item(category_id,update_time DESC,id DESC) WHERE delete_time=0") ||
+	if (!Core_Exec(db, "CREATE INDEX IF NOT EXISTS idx_content_category_order ON content_item(category_id,update_time DESC,id DESC,is_draft,status) WHERE delete_time=0") ||
 		!Content_PrepareProjection(db, &G_Content.categoryContents, CONTENT_LIST_PROJECTION " FROM content_item INDEXED BY idx_content_category_order"
 		CONTENT_READ_JOINS CONTENT_PUBLIC_WHERE " AND content_item.category_id=?1" CONTENT_POLICY_SQL("?3")
 		" ORDER BY content_item.update_time DESC,content_item.id DESC LIMIT ?2", CONTENT_LIST_COLUMN_COUNT)) return false;

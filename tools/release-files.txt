@@ -32,6 +32,7 @@ content/capability-pack/content.category/native/category.html.tpl
 content/capability-pack/content.category/native/category_indexes.sql
 content/capability-pack/content.category/native/category_internal.h
 content/capability-pack/content.category/native/category_tree.c
+content/capability-pack/content.category/native/category_visibility.sql
 content/capability-pack/content.category/native/index_body.html.tpl
 content/capability-pack/content.category/native/index_head.html.tpl
 content/capability-pack/content.category/pack.json

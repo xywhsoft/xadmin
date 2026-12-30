@@ -102,6 +102,8 @@ def main():
             with closing(sqlite3.connect(database)) as db, db:
                 db.execute('UPDATE content_item SET category_id=? WHERE id=?', (root, story))
                 db.execute(retire, (missing,))
+                # Simulate an existing native order index from before visibility was covered.
+                db.execute('CREATE INDEX idx_content_category_order ON content_item(category_id,update_time DESC,id DESC) WHERE delete_time=0')
 
             model['capabilities'].pop()
             manifest = build('native-core')
@@ -127,6 +129,8 @@ def main():
                          'data': {'title': 'Private draft', 'score': 7}})['id']
             items = call('GET', public + f'/category/contents?id={child}&limit=100')
             assert items['limit'] == 2 and [row['id'] for row in items['data']] == [story]
+            assert call('GET', public + f'/category/detail?id={child}')['data']['contentCount'] == 1
+            assert get_node(child)['contentCount'] == 2
             filtered = call('GET', public + f'/list?categoryId={child}&f_score=7')
             assert filtered['count'] == 1 and filtered['data'][0]['id'] == story
             assert call('GET', public + f'/list?categoryId={root}&f_score=7')['count'] == 0
@@ -138,6 +142,8 @@ def main():
             assert f'name="categoryId" value="{child}"'.encode() in index
 
             with closing(sqlite3.connect(database)) as db:
+                assert [row[2] for row in db.execute('PRAGMA index_info(idx_content_category_order)')] == [
+                    'category_id', 'update_time', 'id', 'is_draft', 'status']
                 plan = ' '.join(row[-1] for row in db.execute(
                     'EXPLAIN QUERY PLAN SELECT id,title FROM content_item INDEXED BY idx_content_category_order '
                     'WHERE delete_time=0 AND is_draft=0 AND status>=1 AND category_id=? '
