@@ -63,8 +63,8 @@ const char* Comment_Change(CommentChange* change, bool remove, bool ownerOnly, c
 bool Comment_ChangeResult(xvalue* result, bool audited);
 
 const char* Comment_CheckSubmission(const xvalue* body, const char* author, const char* text, const char* agent, int64 now);
-unsigned Comment_LinkCount(const char* text);
-int Comment_Risk(const char* text, const char* agent, size_t length, unsigned links, char flags[128]);
+unsigned Comment_LinkCount(xstrview text);
+int Comment_Risk(xstrview text, xstrview agent, unsigned links, char flags[128]);
 bool Comment_SecretHash(const char* token, char out[65]);
 bool Comment_OwnsGuest(const char* stored, const char* token);
 int64 Comment_MemberId(const xvalue* session);

@@ -95,7 +95,7 @@ static xvalue* Comment_MappedRow(sqlite3_stmt* stmt, const char* const keys[], s
 	bool ok = row != NULL;
 	for (size_t i = 0; ok && i < count; i++) {
 		if (sqlite3_column_type(stmt, (int)i) == SQLITE_INTEGER) ok = ValueSetInt(row, keys[i], sqlite3_column_int64(stmt, (int)i));
-		else ok = ValueSetText(row, keys[i], (const char*)sqlite3_column_text(stmt, (int)i));
+		else ok = Core_ReadText(row, keys[i], stmt, (int)i);
 	}
 	if (ok) return row;
 	xrtValueRelease(row);
@@ -106,14 +106,14 @@ static bool Comment_QueueRow(xvalue* rows, sqlite3_stmt* stmt, int64 now)
 {
 	static const char* const keys[] = {"id", "contentId", "contentTitle", "threadId", "parentId", "authorName", "body", "ip", "userAgent",
 		"status", "createTime", "updateTime", "auditCount", "lastAuditTime"};
-	const char* text = (const char*)sqlite3_column_text(stmt, 6), *agent = (const char*)sqlite3_column_text(stmt, 8);
-	size_t length = (size_t)sqlite3_column_bytes(stmt, 6);
+	xstrview text = Core_TextView(stmt, 6), agent = Core_TextView(stmt, 8);
+	if (!text.Data || !agent.Data) return false;
 	unsigned links = Comment_LinkCount(text);
 	char flags[128];
-	int risk = Comment_Risk(text, agent, length, links, flags);
+	int risk = Comment_Risk(text, agent, links, flags);
 	xvalue* row = Comment_MappedRow(stmt, keys, sizeof(keys) / sizeof(*keys));
 	int64 created = sqlite3_column_int64(stmt, 10);
-	bool ok = row && ValueSetInt(row, "bodyLength", length) && ValueSetInt(row, "linkCount", links) &&
+	bool ok = row && ValueSetInt(row, "bodyLength", text.Size) && ValueSetInt(row, "linkCount", links) &&
 		ValueSetInt(row, "riskScore", risk) && ValueSetText(row, "riskFlags", flags) && Comment_Time(row, "createTimeText", created) &&
 		Comment_Time(row, "updateTimeText", sqlite3_column_int64(stmt, 11)) && Comment_Time(row, "lastAuditTimeText", sqlite3_column_int64(stmt, 13)) &&
 		ValueSetInt(row, "ageSeconds", created > 0 && now > created ? (now - created) / 1000 : 0);
@@ -169,9 +169,10 @@ void Comment_Stats(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	ok = ok && Comment_Int(stmt, 1, CommentConfig.maxAdmin);
 	int riskCounts[4] = {0}, scanned = 0, rc = SQLITE_ERROR;
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-		const char* text = (const char*)sqlite3_column_text(stmt, 0), *agent = (const char*)sqlite3_column_text(stmt, 1);
+		xstrview text = Core_TextView(stmt, 0), agent = Core_TextView(stmt, 1);
+		if (!text.Data || !agent.Data) { ok = false; break; }
 		char flags[128];
-		int score = Comment_Risk(text, agent, (size_t)sqlite3_column_bytes(stmt, 0), Comment_LinkCount(text), flags);
+		int score = Comment_Risk(text, agent, Comment_LinkCount(text), flags);
 		riskCounts[score == 0 ? 0 : score < 30 ? 1 : score < 60 ? 2 : 3]++;
 		scanned++;
 	}

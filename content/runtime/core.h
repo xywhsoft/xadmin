@@ -177,11 +177,17 @@ static bool Core_BindFilter(sqlite3_stmt* stmt, int index, XS_RequestObject req,
 	return ok;
 }
 
-static bool Core_ReadText(xvalue* object, const char* key, sqlite3_stmt* stmt, int column)
+xstrview Core_TextView(sqlite3_stmt* stmt, int column)
 {
-	const unsigned char* data = sqlite3_column_text(stmt, column);
-	return data ? ValueSetOwn(object, key, xrtValueString(xrtStrViewN((const char*)data,
-		(size_t)sqlite3_column_bytes(stmt, column)))) : ValueSetOwn(object, key, xrtValueNull());
+	const char* text = (const char*)sqlite3_column_text(stmt, column);
+	return text ? xrtStrViewN(text, (size_t)sqlite3_column_bytes(stmt, column)) : (xstrview){0};
+}
+
+bool Core_ReadText(xvalue* object, const char* key, sqlite3_stmt* stmt, int column)
+{
+	xstrview text = Core_TextView(stmt, column);
+	if (text.Data) return ValueSetOwn(object, key, xrtValueString(text));
+	return sqlite3_column_type(stmt, column) == SQLITE_NULL && ValueSetOwn(object, key, xrtValueNull());
 }
 
 static bool Core_ReadJson(xvalue* object, const char* key, sqlite3_stmt* stmt, int column)

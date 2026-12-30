@@ -223,6 +223,19 @@ def main():
             assert read(f'{imported}&limit=1')['tree'] == []
             mixed = read(f'{imported}&limit=2')
             assert mixed['data'][0]['id'] == start+1 and mixed['tree'][0]['children'][0]['id'] == start+1
+
+            # Imported SQLite text may contain NUL. Display and score the same complete bytes.
+            name, text = 'Guest\0中文', '\0https://example.test/ BAD-test-PHRASE'
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('UPDATE comment_item SET author_name=?,body=? WHERE id=?', (name, text, start))
+                db.execute('INSERT INTO comment_item(content_id,author_name,body) VALUES(?,?,?)', (imported, name, text))
+                db.execute('INSERT INTO comment_notification(comment_id,body) VALUES(?,?)', (start, text))
+            mixed = read(f'{imported}&limit=2')
+            assert mixed['data'][1]['authorName'] == name and mixed['tree'][0]['body'] == text
+            row = api('GET', moderate + f'/moderation-queue?contentId={imported}')['data'][0]
+            assert (row['body'], row['bodyLength'], row['linkCount'], row['riskScore']) == (text, len(text.encode()), 1, 70)
+            assert api('GET', moderate + '/moderation-stats')['data']['riskStats'][3]['count'] >= 1
+            assert api('GET', moderate + f'/notification/list?commentId={start}')['data'][0]['body'] == text
     except Exception:
         log = site / 'mainline-recovery.log'
         if log.exists():

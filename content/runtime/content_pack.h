@@ -19,6 +19,10 @@ static inline int64 Content_QueryInteger(XS_RequestObject req, const char* key, 
 /* A complete parameter or NULL on allocation failure. Free non-local results with xrtFree. */
 char* Core_QueryText(XS_RequestObject req, const char* key, char* local, size_t size);
 
+/* Borrowed until SQLite invalidates the column. */
+xstrview Core_TextView(sqlite3_stmt* stmt, int column);
+bool Core_ReadText(xvalue* object, const char* key, sqlite3_stmt* stmt, int column);
+
 /* Keep the empty default for absent text. Never pass a partial string to a C-string field. */
 static inline const char* Content_FormText(const xvalue* form, const char* key)
 {

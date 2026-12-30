@@ -12,8 +12,8 @@ xvalue* Comment_ReadRows(int64 contentId, int limit)
 	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = ValueObject();
 		ok = row && ValueSetInt(row, "id", sqlite3_column_int64(stmt, 0)) && ValueSetInt(row, "contentId", sqlite3_column_int64(stmt, 1)) &&
-			ValueSetInt(row, "parentId", sqlite3_column_int64(stmt, 2)) && ValueSetText(row, "authorName", (const char*)sqlite3_column_text(stmt, 3)) &&
-			ValueSetText(row, "body", (const char*)sqlite3_column_text(stmt, 4)) && ValueSetInt(row, "status", sqlite3_column_int64(stmt, 5)) &&
+			ValueSetInt(row, "parentId", sqlite3_column_int64(stmt, 2)) && Core_ReadText(row, "authorName", stmt, 3) &&
+			Core_ReadText(row, "body", stmt, 4) && ValueSetInt(row, "status", sqlite3_column_int64(stmt, 5)) &&
 			ValueSetInt(row, "createTime", sqlite3_column_int64(stmt, 6));
 		if (ok) ok = ValueArrayOwn(rows, row);
 		else xrtValueRelease(row);
