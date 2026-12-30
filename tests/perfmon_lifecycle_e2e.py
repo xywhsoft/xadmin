@@ -140,6 +140,19 @@ def exercise(site, port, process):
         assert status == 200 and json.loads(raw)['result']
         times = [r['timestamp'] for r in json.loads(raw)['data'] if r['timestamp'] in stamps]
         assert times == stamps[:expected], (period, times)
+    with closing(sqlite3.connect(private_db)) as db:
+        start = time.time_ns() // 1000
+        db.executemany('INSERT INTO performance(cpu,memory,memory_total,memory_used,network_tx,network_rx,'
+                       'disk_read,disk_write,timestamp) VALUES(1.25,2.5,3,4,5,6,7,8,?)',
+                       [(start - i,) for i in range(721)])
+        db.commit()
+        status, _, raw = request(port, 'GET', history + '?period=30d', cookie=cookie)
+        assert status == 200 and json.loads(raw) == dict(result=True, data=[
+            dict(cpu=1.25, memory=2.5, network_tx=5, network_rx=6, disk_read=7, disk_write=8, timestamp=start-i)
+            for i in range(720)])
+        db.execute('DELETE FROM performance WHERE timestamp BETWEEN ? AND ?', (start - 720, start))
+        db.commit()
+
     # An unavailable table and a failure after readable rows must both reject the whole history.
     with closing(sqlite3.connect(private_db)) as db:
         db.execute('ALTER TABLE performance RENAME TO samples')

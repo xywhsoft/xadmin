@@ -1,10 +1,6 @@
-#include "xs_plugin.h"
-#include <sqlite3.h>
-#include <string.h>
-#include <stdio.h>
+#include "plugin_support.h"
 #include <stdlib.h>
 #include <ctype.h>
-#include "value_util.h"
 #include "util.h"
 #define xrtFileGetAll(p, n) ((char*)xrtFileReadAll(p, n))
 #define PM_HOUR_US (3600LL * 1000000)
@@ -89,14 +85,19 @@ XADMIN_EXPORT void XAdmin_PluginSetGlobalData(int idx, void* ptr)
 	}
 }
 
-void PM_SendJson(XS_ResponseObject objResp, xvalue* tblData)
+static void PM_SendEncoded(XS_ResponseObject objResp, str sJson, size_t iSize)
 {
-	size_t iSize = 0;
-	str sJson = xrtJsonStringify(tblData, false, &iSize);
 	if ( sJson ) {
 		xsHttpReplyAuto(objResp, 200, "Content-Type: application/json\r\n", sJson, iSize);
 		xrtFree(sJson);
 	} else xsHttpReplyAuto(objResp, 500, "Content-Type: application/json\r\n", "{\"result\":false}", 0);
+}
+
+void PM_SendJson(XS_ResponseObject objResp, xvalue* tblData)
+{
+	size_t iSize = 0;
+	str sJson = xrtJsonStringify(tblData, false, &iSize);
+	PM_SendEncoded(objResp, sJson, iSize);
 	xrtValueRelease(tblData);
 }
 
@@ -947,30 +948,47 @@ void PM_Req_ApiHistory(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	else if ( !strcmp(period, "7d") ) { hours = 7 * 24; iLimit = 168; }
 	else if ( !strcmp(period, "30d") ) { hours = 30 * 24; iLimit = 720; }
 
-	xvalue* arrData = ValueArray();
-	if ( arrData && PM_OpenDb(&pDb, SQLITE_OPEN_READONLY) && sqlite3_prepare_v2(pDb,
+	/* Finish the bounded read before formatting so the collector can write. */
+	static const char* const fields[] = {"cpu", "memory", "network_tx", "network_rx", "disk_read", "disk_write"};
+	enum { METRICS = sizeof(fields) / sizeof(*fields) };
+	typedef struct { float values[METRICS]; int64 timestamp; } Sample;
+	Sample* rows = xrtMalloc(iLimit * sizeof(*rows));
+	int count = 0;
+	if ( rows && PM_OpenDb(&pDb, SQLITE_OPEN_READONLY) && sqlite3_prepare_v2(pDb,
 		"SELECT cpu, memory, network_tx, network_rx, disk_read, disk_write, timestamp "
 		"FROM performance WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK &&
 		sqlite3_bind_int64(stmt, 1, XAdmin_UnixNowUs() - hours * PM_HOUR_US) == SQLITE_OK &&
 		sqlite3_bind_int(stmt, 2, iLimit) == SQLITE_OK ) {
 		while ( (rc = sqlite3_step(stmt)) == SQLITE_ROW ) {
-			xvalue* row = ValueObject();
-			if ( !row || !ValueSetFloat(row, "cpu", (float)sqlite3_column_double(stmt, 0)) ||
-				!ValueSetFloat(row, "memory", (float)sqlite3_column_double(stmt, 1)) ||
-				!ValueSetFloat(row, "network_tx", (float)sqlite3_column_double(stmt, 2)) ||
-				!ValueSetFloat(row, "network_rx", (float)sqlite3_column_double(stmt, 3)) ||
-				!ValueSetFloat(row, "disk_read", (float)sqlite3_column_double(stmt, 4)) ||
-				!ValueSetFloat(row, "disk_write", (float)sqlite3_column_double(stmt, 5)) ||
-				!ValueSetInt(row, "timestamp", sqlite3_column_int64(stmt, 6)) ) {
-				xrtValueRelease(row);
-				break;
-			}
-			if ( !ValueArrayOwn(arrData, row) ) break;
+			for ( int i = 0; i < METRICS; ++i ) rows[count].values[i] = (float)sqlite3_column_double(stmt, i);
+			rows[count++].timestamp = sqlite3_column_int64(stmt, METRICS);
 		}
 	}
 	if ( sqlite3_finalize(stmt) != SQLITE_OK ) rc = SQLITE_ERROR;
 	PM_CloseDb(pDb);
-	PM_SendList(objResp, arrData, rc == SQLITE_DONE, "Performance history unavailable");
+	if ( rc != SQLITE_DONE ) {
+		xrtFree(rows);
+		PM_SendError(objResp, "Performance history unavailable");
+		return;
+	}
+
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	xjsonwriter* writer = xrtJsonWriterCreate(&config);
+	bool ok = writer && xrtJsonWriterObject(writer) && XP_JsonBool(writer, "result", true) &&
+		xrtJsonWriterName(writer, XRT_STR_LITERAL("data")) && xrtJsonWriterArray(writer);
+	for ( int row = 0; ok && row < count; ++row ) {
+		ok = xrtJsonWriterObject(writer);
+		for ( int i = 0; ok && i < METRICS; ++i )
+			ok = xrtJsonWriterName(writer, xrtStrView(fields[i])) && xrtJsonWriterFloat(writer, rows[row].values[i]);
+		ok = ok && XP_JsonInt(writer, "timestamp", rows[row].timestamp) && xrtJsonWriterEnd(writer);
+	}
+	xrtFree(rows);
+	size_t size = 0;
+	str json = ok && xrtJsonWriterEnd(writer) && xrtJsonWriterEnd(writer) &&
+		xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, &size) : NULL;
+	xrtJsonWriterFree(writer);
+	PM_SendEncoded(objResp, json, size);
 }
 
 void PM_Req_ApiServerInfo(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
