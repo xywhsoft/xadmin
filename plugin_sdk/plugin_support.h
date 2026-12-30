@@ -52,6 +52,21 @@ static xvalue* XP_Body(XS_RequestObject req,size_t limit)
     if(!body || !size || size>limit || memchr(body,0,size))return NULL;
     return xrtJsonParse(xrtStrViewN(body,size));
 }
+static bool XP_JsonInt(xjsonwriter* writer, const char* name, int64 value)
+{
+    return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterInt(writer, value);
+}
+
+static bool XP_JsonString(xjsonwriter* writer, const char* name, const char* value)
+{
+    return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterString(writer, xrtStrView(value));
+}
+
+static bool XP_JsonBool(xjsonwriter* writer, const char* name, bool value)
+{
+    return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterBool(writer, value);
+}
+
 static void XP_Reply(XS_ResponseObject resp,int status,const char* message,xvalue* data)
 {
     xvalue* value=ValueObject();ValueSetInt(value,"code",status<400?0:status);

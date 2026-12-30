@@ -1,9 +1,5 @@
-#include "xs_plugin.h"
-#include "value_util.h"
+#include "plugin_support.h"
 #include "util.h"
-#include <sqlite3.h>
-#include <string.h>
-#include <stdio.h>
 #include <stdlib.h>
 
 /* 上传文件名净化：只取 basename，拒绝路径逃逸（v1 未净化，..\ 可逃出上传目录） */
@@ -213,16 +209,21 @@ static str FM_ResolvePath(const char* relPath)
 	return sPath;
 }
 
-void FM_SendJsonCode(XS_ResponseObject objResp, int iCode, xvalue* tblData)
+static void FM_SendEncoded(XS_ResponseObject objResp, int iCode, str sJson, size_t iSize)
 {
-	size_t iSize = 0;
-	str sJson = xrtJsonStringify(tblData, false, &iSize);
 	if ( sJson ) {
 		xsHttpReplyAuto(objResp, iCode, "Content-Type: application/json; charset=utf-8\r\n", sJson, iSize);
 		xrtFree(sJson);
 	} else xsHttpReplyAuto(objResp, 500, "Content-Type: application/json; charset=utf-8\r\n",
 		"{\"result\":false,\"message\":\"cannot encode response\"}", 0);
+}
+
+void FM_SendJsonCode(XS_ResponseObject objResp, int iCode, xvalue* tblData)
+{
+	size_t size = 0;
+	char* json = xrtJsonStringify(tblData, false, &size);
 	xrtValueRelease(tblData);
+	FM_SendEncoded(objResp, iCode, json, size);
 }
 
 void FM_SendJson(XS_ResponseObject objResp, xvalue* tblData)
@@ -320,30 +321,43 @@ static unsigned long FM_SimpleHash(const char* str)
 	return hash;
 }
 
-/* 目录项在下一次迭代前有效，直接写入返回对象。虚拟根没有文件元数据。 */
-static bool FM_AppendEntry(xvalue* entries, const char* name, const xfileinfo* info)
+typedef struct {
+	xjsonwriter* writer;
+	int64 count;
+	bool encodingError;
+	int64 second;
+	char* time;
+} FMListing;
+
+/* 在下一次迭代前编码借用的文件名，虚拟根没有文件元数据。 */
+static bool FM_AppendEntry(FMListing* entries, const char* name, const xfileinfo* info)
 {
+	xjsonwriter* writer = entries->writer;
 	bool directory = !info || info->Type == XFILE_TYPE_DIRECTORY;
 	const char* dot = info ? strrchr(name, '.') : NULL;
-	str time = info ? XrtTimeText(info->Modified, TIME_TEXT_DATETIME) : NULL;
-	xvalue* row = ValueObject();
-	bool ok = row && (!info || time) &&
-		ValueSetInt(row, "id", (int64)ValueCount(entries)) &&
-		ValueSetText(row, "name", name) &&
-		ValueSetText(row, "time", info ? time : "-") &&
-		ValueSetText(row, "ext", dot && dot != name ? dot + 1 : "") &&
-		ValueSetText(row, "type", info ? "-" : "drive") &&
-		ValueSetBool(row, "isdir", directory) &&
-		(info || ValueSetBool(row, "isroot", true)) &&
-		ValueSetInt(row, "size", directory ? 0 : (int64)info->Size) &&
-		ValueSetText(row, "access", "-");
-	xrtFree(time);
-	if ( ok ) return ValueArrayOwn(entries, row);
-	xrtValueRelease(row);
-	return false;
+	/* 同批复制的文件经常有相同的修改时间，只在当前列表内复用显示文本。 */
+	int64 second = info ? xrtTimeUnix(info->Modified) : 0;
+	if (info && (!entries->time || entries->second != second)) {
+		xrtFree(entries->time);
+		entries->time = XrtTimeText(info->Modified, TIME_TEXT_DATETIME);
+		entries->second = second;
+	}
+	bool ok = (!info || entries->time) && xrtJsonWriterObject(writer) &&
+		XP_JsonInt(writer, "id", entries->count) &&
+		XP_JsonString(writer, "name", name) &&
+		XP_JsonString(writer, "time", info ? entries->time : "-") &&
+		XP_JsonString(writer, "ext", dot && dot != name ? dot + 1 : "") &&
+		XP_JsonString(writer, "type", info ? "-" : "drive") &&
+		XP_JsonBool(writer, "isdir", directory) &&
+		(info || XP_JsonBool(writer, "isroot", true)) &&
+		XP_JsonInt(writer, "size", directory ? 0 : (int64)info->Size) &&
+		XP_JsonString(writer, "access", "-") && xrtJsonWriterEnd(writer);
+	if (ok) ++entries->count;
+	else entries->encodingError = true;
+	return ok;
 }
 
-static bool FM_ListVirtualRoots(xvalue* entries)
+static bool FM_ListVirtualRoots(FMListing* entries)
 {
 	xdirroots roots;
 	if ( !xrtDirRoots(&roots) ) return false;
@@ -359,7 +373,7 @@ static bool FM_ListVirtualRoots(xvalue* entries)
 	return ok;
 }
 
-static bool FM_ListDirectory(xvalue* entries, const char* path)
+static bool FM_ListDirectory(FMListing* entries, const char* path)
 {
 	/* 保留一次 stat，Windows 枚举返回的硬链接大小和时间可能已经过期。 */
 	xdir dir = xrtDirOpen(path, XDIR_STAT);
@@ -384,7 +398,6 @@ void FM_Req_ApiList(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 {
 	str sRelPath;
 	str sPath;
-	xvalue* tblRet, *arrFile;
 	bool bIsRootList = false;
 
 	(void)objServer; (void)objHost; (void)objSession;
@@ -399,18 +412,23 @@ void FM_Req_ApiList(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 	sPath = FM_ResolvePath(sRelPath ? (char*)sRelPath : "");
 	if ( sRelPath ) xrtFree(sRelPath);
 
-	tblRet = ValueObject();
-	arrFile = ValueArray();
-	bool ok = tblRet && arrFile && ValueSetInt(tblRet, "code", 0) && ValueSetText(tblRet, "msg", "ok") &&
-		(FM_IsFileSystemMode() && bIsRootList ? FM_ListVirtualRoots(arrFile) : sPath && FM_ListDirectory(arrFile, sPath)) &&
-		ValueSetRef(tblRet, "data", arrFile) && ValueSetInt(tblRet, "count", (int64)ValueCount(arrFile));
-	xrtValueRelease(arrFile);
-	if ( ok ) FM_SendJson(objResp, tblRet);
-	else {
-		xrtValueRelease(tblRet);
-		FM_SendError(objResp, 500, "cannot list directory");
-	}
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	xjsonwriter* writer = xrtJsonWriterCreate(&config);
+	FMListing entries = {writer};
+	bool ok = writer && xrtJsonWriterObject(writer) && XP_JsonInt(writer, "code", 0) &&
+		XP_JsonString(writer, "msg", "ok") && xrtJsonWriterName(writer, XRT_STR_LITERAL("data")) &&
+		xrtJsonWriterArray(writer);
+	bool listed = ok && (FM_IsFileSystemMode() && bIsRootList ?
+		FM_ListVirtualRoots(&entries) : sPath && FM_ListDirectory(&entries, sPath));
+	xrtFree(entries.time);
 	xrtFree(sPath);
+	size_t size = 0;
+	char* json = listed && xrtJsonWriterEnd(writer) && XP_JsonInt(writer, "count", entries.count) &&
+		xrtJsonWriterEnd(writer) && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, &size) : NULL;
+	xrtJsonWriterFree(writer);
+	if (ok && !listed && !entries.encodingError) FM_SendError(objResp, 500, "cannot list directory");
+	else FM_SendEncoded(objResp, 200, json, size);
 }
 
 /* 页面发送 0/1，兼容旧客户端的数字字符串和 JSON 布尔值。 */

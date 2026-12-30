@@ -1,5 +1,6 @@
 """Exercise the file manager against a disposable root with the UI's JSON flags."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
 import os
 from tempfile import TemporaryDirectory
@@ -61,6 +62,22 @@ def exercise(site, port):
         assert entries['item3']['isdir'] and not api('list?path=source/item3')['data']
         assert not api('list?path=source/missing')['result']
         print('PASS directory metadata, hard links, empty and missing paths')
+
+        batch = root / 'batch'
+        batch.mkdir()
+        expected = {}
+        for i in range(128):
+            item = batch / f'条目 & {i:03}.txt'
+            item.write_bytes(b'x' * i)
+            ns = 1700000000000000000 + i * 10000000
+            os.utime(item, ns=(ns, ns))
+            expected[item.name] = (i, datetime.fromtimestamp(ns // 10**9).strftime('%Y-%m-%d %H:%M:%S'))
+        listing = api('list?path=batch')
+        assert listing['count'] == len(listing['data']) == len(expected)
+        for i, row in enumerate(listing['data']):
+            assert row['id'] == i and row['ext'] == 'txt'
+            assert expected.pop(row['name']) == (row['size'], row['time'])
+        assert not expected
 
         path = 'source/same.txt'
         for text in ('\n开头\r\nA\0B & </textarea> 末尾\0', '\0\0', ''):

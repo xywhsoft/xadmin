@@ -165,37 +165,22 @@ static bool Comment_Text(xjsonwriter* writer, const char* name, sqlite3_stmt* st
 		xrtJsonWriterString(writer, xrtStrViewN(text, sqlite3_column_bytes(stmt, column)));
 }
 
-static bool Comment_Int(xjsonwriter* writer, const char* name, int64 value)
-{
-	return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterInt(writer, value);
-}
-
-static bool Comment_String(xjsonwriter* writer, const char* name, const char* value)
-{
-	return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterString(writer, xrtStrView(value));
-}
-
-static bool Comment_Bool(xjsonwriter* writer, const char* name, bool value)
-{
-	return xrtJsonWriterName(writer, xrtStrView(name)) && xrtJsonWriterBool(writer, value);
-}
-
 static bool Comment_OptionsValue(xjsonwriter* writer, const CommentOptions* opts)
 {
 	return xrtJsonWriterObject(writer) &&
-		(!*opts->title || Comment_String(writer, "threadTitle", opts->title)) &&
-		Comment_Bool(writer, "showAdminLink", opts->showAdmin) &&
-		Comment_Bool(writer, "allowPublicPost", opts->allowPost) &&
-		Comment_String(writer, "sortOrder", opts->newest ? "newest" : "oldest") &&
-		Comment_String(writer, "moderationMode", opts->moderation) &&
-		(!opts->pageSize || Comment_Int(writer, "pageSize", opts->pageSize)) && xrtJsonWriterEnd(writer);
+		(!*opts->title || XP_JsonString(writer, "threadTitle", opts->title)) &&
+		XP_JsonBool(writer, "showAdminLink", opts->showAdmin) &&
+		XP_JsonBool(writer, "allowPublicPost", opts->allowPost) &&
+		XP_JsonString(writer, "sortOrder", opts->newest ? "newest" : "oldest") &&
+		XP_JsonString(writer, "moderationMode", opts->moderation) &&
+		(!opts->pageSize || XP_JsonInt(writer, "pageSize", opts->pageSize)) && xrtJsonWriterEnd(writer);
 }
 
 static bool Comment_Append(xjsonwriter* writer, sqlite3_stmt* stmt, XAdminDateTimeCache times[4])
 {
-	if (!xrtJsonWriterObject(writer) || !Comment_Int(writer, "id", sqlite3_column_int64(stmt, 0)) ||
+	if (!xrtJsonWriterObject(writer) || !XP_JsonInt(writer, "id", sqlite3_column_int64(stmt, 0)) ||
 		!Comment_Text(writer, "author", stmt, 1) || !Comment_Text(writer, "body", stmt, 2) ||
-		!Comment_Int(writer, "status", sqlite3_column_int(stmt, 3))) return false;
+		!XP_JsonInt(writer, "status", sqlite3_column_int(stmt, 3))) return false;
 	for (int i = 4; i <= 5; i++) {
 		int64 us = sqlite3_column_int64(stmt, i);
 		/* Interleaved creation and update times often revisit the same few seconds. */
@@ -205,7 +190,7 @@ static bool Comment_Append(xjsonwriter* writer, sqlite3_stmt* stmt, XAdminDateTi
 			!xrtJsonWriterString(writer, xrtStrViewN(last->text, us > 0 ? last->length : 0))) return false;
 	}
 	return Comment_Text(writer, "contentPlugin", stmt, 6) &&
-		Comment_Int(writer, "contentItemId", sqlite3_column_int64(stmt, 7)) && xrtJsonWriterEnd(writer);
+		XP_JsonInt(writer, "contentItemId", sqlite3_column_int64(stmt, 7)) && xrtJsonWriterEnd(writer);
 }
 
 /* Consume borrowed column views before the next step. SQLITE_ROW means encoding failed mid-page. */
@@ -281,18 +266,18 @@ static void Comment_Read(XS_ServerObject server, XS_HostObject host, XS_RequestO
 		char label[196];
 		if (valid && ctx.id) snprintf(label, sizeof(label), "%s #%lld", ctx.plugin, (long long)ctx.id);
 		else strcpy(label, valid ? "Global comments" : "Partial content context");
-		ok = ok && xrtJsonWriterObject(writer) && (!admin || Comment_String(writer, "csrf_token", token)) &&
-			Comment_String(writer, "pluginXid", "comment-system") &&
-			Comment_String(writer, "title", *opts.title ? opts.title : "Comment System") &&
-			Comment_String(writer, "publicTitle", *opts.title ? opts.title : G_Title) &&
-			Comment_String(writer, "defaultAuthor", G_Author) &&
-			Comment_Bool(writer, "moderationEnabled", G_Moderation) &&
-			Comment_Bool(writer, "showAdminLink", opts.showAdmin) &&
-			Comment_Bool(writer, "allowPublicPost", opts.allowPost) &&
-			Comment_Int(writer, "pageSize", opts.pageSize) &&
-			Comment_String(writer, "moderationMode", opts.moderation) &&
-			Comment_Bool(writer, "admin", admin) && Comment_Bool(writer, "contextPartial", !valid) &&
-			Comment_String(writer, "contextLabel", label);
+		ok = ok && xrtJsonWriterObject(writer) && (!admin || XP_JsonString(writer, "csrf_token", token)) &&
+			XP_JsonString(writer, "pluginXid", "comment-system") &&
+			XP_JsonString(writer, "title", *opts.title ? opts.title : "Comment System") &&
+			XP_JsonString(writer, "publicTitle", *opts.title ? opts.title : G_Title) &&
+			XP_JsonString(writer, "defaultAuthor", G_Author) &&
+			XP_JsonBool(writer, "moderationEnabled", G_Moderation) &&
+			XP_JsonBool(writer, "showAdminLink", opts.showAdmin) &&
+			XP_JsonBool(writer, "allowPublicPost", opts.allowPost) &&
+			XP_JsonInt(writer, "pageSize", opts.pageSize) &&
+			XP_JsonString(writer, "moderationMode", opts.moderation) &&
+			XP_JsonBool(writer, "admin", admin) && XP_JsonBool(writer, "contextPartial", !valid) &&
+			XP_JsonString(writer, "contextLabel", label);
 	} else if (ok && xrtJsonWriterArray(writer)) {
 		int rc = Comment_Rows(writer, &ctx, admin, opts.newest, (int)limit, (page-1)*limit);
 		if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
@@ -301,15 +286,15 @@ static void Comment_Read(XS_ServerObject server, XS_HostObject host, XS_RequestO
 			return;
 		}
 		ok = rc == SQLITE_DONE && xrtJsonWriterEnd(writer) &&
-			Comment_Int(writer, "page", page) && Comment_Int(writer, "pageSize", limit);
+			XP_JsonInt(writer, "page", page) && XP_JsonInt(writer, "pageSize", limit);
 	} else ok = false;
-	ok = ok && Comment_String(writer, "mountSlotKey", slot) &&
+	ok = ok && XP_JsonString(writer, "mountSlotKey", slot) &&
 		xrtJsonWriterName(writer, XRT_STR_LITERAL("mountOptions")) && Comment_OptionsValue(writer, &opts) &&
-		Comment_String(writer, "sortOrder", opts.newest ? "newest" : "oldest") &&
-		Comment_String(writer, "contentPlugin", ctx.plugin) &&
-		Comment_Int(writer, meta ? "contentItemId" : "contentId", ctx.id) &&
-		Comment_Bool(writer, "contextBound", valid && ctx.id > 0) &&
-		(!meta || xrtJsonWriterEnd(writer)) && Comment_Bool(writer, "result", true) && xrtJsonWriterEnd(writer);
+		XP_JsonString(writer, "sortOrder", opts.newest ? "newest" : "oldest") &&
+		XP_JsonString(writer, "contentPlugin", ctx.plugin) &&
+		XP_JsonInt(writer, meta ? "contentItemId" : "contentId", ctx.id) &&
+		XP_JsonBool(writer, "contextBound", valid && ctx.id > 0) &&
+		(!meta || xrtJsonWriterEnd(writer)) && XP_JsonBool(writer, "result", true) && xrtJsonWriterEnd(writer);
 	size_t length = 0;
 	char* text = ok && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, &length) : NULL;
 	xrtJsonWriterFree(writer);
