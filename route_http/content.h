@@ -308,17 +308,13 @@ void Request_Content_Pack_Form(XS_ServerObject objServer, XS_HostObject objHost,
 	sqlite3_finalize(stmt);
 	if (packId != local) xrtFree(packId);
 	if (ok) {
-		str error = NULL;
 		char* html = NULL;
 		xvalue* defaults = ContentPack_FormDefaults(schema);
-		if (schema && xrtValueType(schema) == XVALUE_OBJECT) {
-			ok = defaults && ValueSetRef(schema, "values", defaults);
-			if (ok) html = Form_RenderTemplateBlockHTML(schema, &error);
-		}
+		if (schema && xrtValueType(schema) == XVALUE_OBJECT)
+			ok = defaults && ValueSetRef(schema, "values", defaults) && (html = Form_RenderTemplateBlockHTML(schema, NULL)) != NULL;
 		ok = ok && ValueSetText(data, "html", html ? html : "") && ValueSetRef(data, "defaults", defaults);
 		xrtValueRelease(defaults);
 		xrtFree(html);
-		xrtFree(error);
 	}
 	xrtValueRelease(schema);
 	if (!ok) { xrtValueRelease(data); data = NULL; }

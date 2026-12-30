@@ -340,6 +340,15 @@ def main():
             assert call(path)['packId'] == prefix
             assert call(path + '%62')['title'] == 'Title\0b'
             assert call(path + 'c', ok=False) is None
+        # A pack without a form may be blank. A declared form must render successfully.
+        form_path = 'content/pack/form?packId=' + prefix
+        set_form = 'UPDATE content_pack SET instance_form_json=? WHERE pack_id=?'
+        sql(set_form, ('', prefix))
+        assert call(form_path)['html'] == ''
+        sql(set_form, (json.dumps(dict(source='form', file='missing-test-form.json')), prefix))
+        assert call(form_path, ok=False) is None
+        sql(set_form, (json.dumps(dict(source='form', file='demo_form.json')), prefix))
+        assert 'xform-tpl-field' in call(form_path)['html']
         options = dict(packId=prefix, options=dict(value='first'))
         save = 'content/pack/options'
         call(save, options)
