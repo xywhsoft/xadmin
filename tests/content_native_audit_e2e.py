@@ -135,6 +135,19 @@ def main():
                 assert not call('GET', url + 'x')['data']
             detail = call('GET', audit + f'/detail?id={row}')['data']
             assert detail['detailJson'] == raw and 'detail' not in detail
+
+            # A limited page keeps the newest IDs at equal times for each filter combination.
+            with closing(sqlite3.connect(database)) as db, db:
+                ids = []
+                for values in [('a', 17, 'edit'), ('b', 17, 'edit'), ('a', 18, 'edit'), ('a', 17, 'edit'), ('a', 17, 'save')]:
+                    ids.append(db.execute("INSERT INTO content_audit_log(target_type,target_id,action,create_time) VALUES(?,?,?,?)",
+                                          (*values, 10**14)).lastrowid)
+            for query, order in [('', [4, 3]), ('action=edit', [3, 2]), ('targetId=17', [4, 3]),
+                                 ('targetType=a', [4, 3]), ('targetType=a&targetId=17', [4, 3]),
+                                 ('targetId=17&action=edit', [3, 1]), ('targetType=a&action=edit', [3, 2]),
+                                 ('targetType=a&targetId=17&action=edit', [3, 0])]:
+                rows = call('GET', audit + '/list?limit=2&' + query)['data']
+                assert [r['id'] for r in rows] == [ids[i] for i in order]
     except Exception:
         print(log.read_text(encoding='utf-8', errors='replace')[-8500:])
         raise

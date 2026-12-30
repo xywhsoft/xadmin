@@ -20,6 +20,7 @@ content/capability-pack/content.audit-log/instance.xform.json
 content/capability-pack/content.audit-log/native/audit.html
 content/capability-pack/content.audit-log/native/audit_log.c
 content/capability-pack/content.audit-log/native/audit_log.h
+content/capability-pack/content.audit-log/native/audit_time.sql
 content/capability-pack/content.audit-log/pack.json
 content/capability-pack/content.audit-log/schema.sql
 content/capability-pack/content.audit-log/source/content_audit_log_pack.c

@@ -31,7 +31,10 @@
     "headers": ["native/audit_log.h"],
     "sources": ["native/audit_log.c"],
     "embed": [{"file": "native/audit.html", "symbol": "AuditLogPageSource"}],
-    "migrations": [{"version": 1, "file": "schema.sql"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/audit_time.sql"}
+    ],
     "configure": "AuditLog_Configure",
     "start": "AuditLog_Start",
     "stop": "AuditLog_Stop",

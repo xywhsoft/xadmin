@@ -5,13 +5,26 @@
 
 #define AUDIT_ROW "SELECT id,target_type,target_id,action,summary,detail_json,operator_type,operator_id,ip,create_time FROM content_audit_log"
 
-enum AuditStatement { AUDIT_INSERT, AUDIT_LIST, AUDIT_DETAIL, AUDIT_TOTAL, AUDIT_ACTIONS, AUDIT_TARGETS, AUDIT_OPERATORS, AUDIT_CLEANUP, AUDIT_STATEMENT_COUNT };
+#define AUDIT_PAGE " ORDER BY create_time DESC,id DESC LIMIT ?4"
+/* Filter and limit on the covering target index before loading large details.
+ * IN does not preserve the page order, so repeat it on the selected rows. */
+#define AUDIT_BY_TARGET(key) AUDIT_ROW " WHERE id IN (SELECT id FROM content_audit_log " \
+	"INDEXED BY idx_content_audit_log_target WHERE " key AUDIT_PAGE ")" AUDIT_PAGE
+
+enum AuditStatement {
+	AUDIT_INSERT, AUDIT_LIST, AUDIT_TARGET, AUDIT_TYPE, AUDIT_ID, AUDIT_ACTION, AUDIT_MIXED,
+	AUDIT_DETAIL, AUDIT_TOTAL, AUDIT_ACTIONS, AUDIT_TARGETS, AUDIT_OPERATORS, AUDIT_CLEANUP, AUDIT_STATEMENT_COUNT
+};
 
 static const char* const AUDIT_SQL[AUDIT_STATEMENT_COUNT] = {
 	[AUDIT_INSERT] = "INSERT INTO content_audit_log(target_type,target_id,action,summary,detail_json,operator_type,operator_id,ip,create_time) "
 		"VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-	[AUDIT_LIST] = AUDIT_ROW " WHERE (?1='' OR target_type=?1) AND (?2='' OR action=?2) AND (?3<=0 OR target_id=?3) "
-		"ORDER BY create_time DESC,id DESC LIMIT ?4",
+	[AUDIT_LIST] = AUDIT_ROW AUDIT_PAGE,
+	[AUDIT_TARGET] = AUDIT_ROW " WHERE target_type=?1 AND target_id=?3 AND (?2='' OR action=?2)" AUDIT_PAGE,
+	[AUDIT_TYPE] = AUDIT_BY_TARGET("target_type=?1"),
+	[AUDIT_ID] = AUDIT_BY_TARGET("target_id=?3"),
+	[AUDIT_ACTION] = AUDIT_ROW " WHERE action=?2" AUDIT_PAGE,
+	[AUDIT_MIXED] = AUDIT_ROW " NOT INDEXED WHERE (?1='' OR target_type=?1) AND (?3<=0 OR target_id=?3) AND action=?2" AUDIT_PAGE,
 	[AUDIT_DETAIL] = AUDIT_ROW " WHERE id=?1",
 	[AUDIT_TOTAL] = "SELECT count(*),coalesce(max(create_time),0),count(DISTINCT operator_type||':'||operator_id),"
 		"count(DISTINCT target_type||':'||target_id) FROM content_audit_log",
@@ -22,6 +35,8 @@ static const char* const AUDIT_SQL[AUDIT_STATEMENT_COUNT] = {
 	[AUDIT_CLEANUP] = "DELETE FROM content_audit_log WHERE id IN (SELECT id FROM content_audit_log WHERE create_time<?1 "
 		"ORDER BY create_time,id LIMIT ?2)"
 };
+#undef AUDIT_BY_TARGET
+#undef AUDIT_PAGE
 
 static struct {
 	sqlite3* db;
@@ -335,7 +350,14 @@ void AuditLog_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	char* action = Core_QueryText(req, "action", actionBuf, sizeof(actionBuf));
 	int64 id = Core_QueryInteger(req, "targetId", 0), limit = AuditBound(Core_QueryInteger(req, "limit", 0), Audit.listRows, Audit.listRows);
 	xvalue* rows = ValueArray(), *result = ValueObject();
-	sqlite3_stmt* stmt = Audit.statements[AUDIT_LIST];
+	enum AuditStatement query = AUDIT_LIST;
+	if (target && action) {
+		if (*target && id > 0) query = AUDIT_TARGET;
+		else if (*action) query = (*target || id > 0) ? AUDIT_MIXED : AUDIT_ACTION;
+		else if (*target) query = AUDIT_TYPE;
+		else if (id > 0) query = AUDIT_ID;
+	}
+	sqlite3_stmt* stmt = Audit.statements[query];
 	bool ok = target && action && rows && result && AuditText(stmt, 1, target) && AuditText(stmt, 2, action) &&
 		sqlite3_bind_int64(stmt, 3, id) == SQLITE_OK && sqlite3_bind_int64(stmt, 4, limit) == SQLITE_OK;
 	int rc = SQLITE_ERROR;
