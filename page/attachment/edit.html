@@ -166,13 +166,19 @@ layui.use(['form'], function(){
 	// 提交事件
 	form.on('submit(submit)', function(formData){
 		var field = formData.field;
+		var price = formData.form.elements.price.valueAsNumber;
+		var level = formData.form.elements.accessLevel.valueAsNumber;
+		if (!Number.isSafeInteger(price) || price < 0 || !Number.isSafeInteger(level) || level < 0) {
+			layer.msg('价格（分）和权限级别须为非负整数', {icon: 2});
+			return false;
+		}
 		
 		var postData = {
 			xid: field.xid,
 			allowHotlink: field.allowHotlink ? true : false,
 			accessType: parseInt(field.accessType),
-			accessLevel: parseInt(field.accessLevel) || 0,
-			price: parseInt(field.price) || 0,
+			accessLevel: level,
+			price: price,
 			remark: field.remark || ''
 		};
 		
