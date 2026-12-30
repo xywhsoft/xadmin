@@ -1,3 +1,5 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
 <div style="padding: 16px;">
 	<div id="Mail_Queue_Status" class="layui-card" style="margin-bottom: 12px;">
 		<div class="layui-card-body" style="padding: 10px 14px;">
@@ -36,7 +38,19 @@
 </script>
 
 <script>
-layui.use(['table', 'layer'], function(){
+// 内置菜单用 iframe 打开。已有组件菜单继续复用后台的 Layui。
+(function(render){
+	function start() { layui.use(['table', 'layer'], render); }
+	if (window.layui) return start();
+	var css = document.createElement('link');
+	css.rel = 'stylesheet';
+	css.href = '/layui/css/layui.css';
+	document.head.appendChild(css);
+	var script = document.createElement('script');
+	script.src = '/layui/layui.js';
+	script.onload = start;
+	document.head.appendChild(script);
+})(function(){
 	var table = layui.table;
 	var layer = layui.layer;
 
