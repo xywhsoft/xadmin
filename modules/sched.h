@@ -162,17 +162,16 @@ static bool Sched_ParseCronNumber(const char* text, int min, int max, bool weekd
 	return true;
 }
 
-static bool Sched_ParseCronField(const char* field, bool* allowed, int min, int max, bool* wildcard, bool weekday)
+/* Tokens are writable slices of the private expression copy. */
+static bool Sched_ParseCronField(char* field, bool* allowed, int min, int max, bool* wildcard, bool weekday)
 {
-	char* copy;
 	char* part;
 	char* context = NULL;
 
 	if (!field || !field[0]) return false;
 	memset(allowed, 0, (size_t)(max + 1) * sizeof(bool));
 	*wildcard = false;
-	copy = xrtStrDup(field);
-	part = Sched_StrTokNext(copy, ",", &context);
+	part = Sched_StrTokNext(field, ",", &context);
 	while (part) {
 		char* slash = strchr(part, '/');
 		char* dash = strchr(part, '-');
@@ -181,7 +180,7 @@ static bool Sched_ParseCronField(const char* field, bool* allowed, int min, int 
 		if (slash) {
 			*slash = '\0';
 			step = atoi(slash + 1);
-			if (step <= 0) { xrtFree(copy); return false; }
+			if (step <= 0) return false;
 		}
 		if (strcmp(part, "*") == 0) {
 			start = min; end = max; *wildcard = true;
@@ -189,14 +188,11 @@ static bool Sched_ParseCronField(const char* field, bool* allowed, int min, int 
 			int vs, ve;
 			*dash = '\0';
 			if (!Sched_ParseCronNumber(part, min, max, weekday, &vs)
-				|| !Sched_ParseCronNumber(dash + 1, min, max, weekday, &ve) || ve < vs) {
-				xrtFree(copy);
-				return false;
-			}
+				|| !Sched_ParseCronNumber(dash + 1, min, max, weekday, &ve) || ve < vs) return false;
 			start = vs; end = ve;
 		} else {
 			int v;
-			if (!Sched_ParseCronNumber(part, min, max, weekday, &v)) { xrtFree(copy); return false; }
+			if (!Sched_ParseCronNumber(part, min, max, weekday, &v)) return false;
 			start = end = v;
 		}
 		{
@@ -205,13 +201,11 @@ static bool Sched_ParseCronField(const char* field, bool* allowed, int min, int 
 		}
 		part = Sched_StrTokNext(NULL, ",", &context);
 	}
-	xrtFree(copy);
 	return true;
 }
 
-static bool Sched_ParseCronYearField(const char* field, SchedCronExpr* cron)
+static bool Sched_ParseCronYearField(char* field, SchedCronExpr* cron)
 {
-	char* copy;
 	char* part;
 	char* context = NULL;
 
@@ -221,8 +215,7 @@ static bool Sched_ParseCronYearField(const char* field, SchedCronExpr* cron)
 		memset(cron->year, 1, sizeof(cron->year));
 		return true;
 	}
-	copy = xrtStrDup(field);
-	part = Sched_StrTokNext(copy, ",", &context);
+	part = Sched_StrTokNext(field, ",", &context);
 	while (part) {
 		char* slash = strchr(part, '/');
 		char* dash = strchr(part, '-');
@@ -231,7 +224,7 @@ static bool Sched_ParseCronYearField(const char* field, SchedCronExpr* cron)
 		if (slash) {
 			*slash = '\0';
 			step = atoi(slash + 1);
-			if (step <= 0) { xrtFree(copy); return false; }
+			if (step <= 0) return false;
 		}
 		if (strcmp(part, "*") == 0) {
 			start = SCHED_YEAR_BASE;
@@ -240,7 +233,7 @@ static bool Sched_ParseCronYearField(const char* field, SchedCronExpr* cron)
 			*dash = '\0';
 			start = atoi(part);
 			end = atoi(dash + 1);
-			if (end < start) { xrtFree(copy); return false; }
+			if (end < start) return false;
 		} else {
 			start = end = atoi(part);
 		}
@@ -252,7 +245,6 @@ static bool Sched_ParseCronYearField(const char* field, SchedCronExpr* cron)
 		}
 		part = Sched_StrTokNext(NULL, ",", &context);
 	}
-	xrtFree(copy);
 	cron->anyYear = false;
 	return true;
 }
