@@ -375,40 +375,36 @@ static xvalue* ContentPack_GetDetail(const char* packId)
 	return row;
 }
 
-/* 收集单个表单字段的默认值（defaultValue/value/default 三键兼容） */
-static void ContentPack_FieldDefault(const xvalue* field, xvalue* defaults)
+/* 字段名也供 HTML 和生成器按 C 字符串使用，不能接受截断后同名的键。 */
+static bool ContentPack_AddDefaults(xvalue* defaults, const xvalue* group)
 {
-	str name;
-	const xvalue* dv;
-	if (!field || xrtValueType(field) != XVALUE_OBJECT) return;
-	name = ValueText(field, "name");
-	if (!name || !name[0]) return;
-	dv = ValueGet(field, "defaultValue");
-	if (!dv) dv = ValueGet(field, "value");
-	if (!dv) dv = ValueGet(field, "default");
-	if (dv) ValueSetRef(defaults, name, dv);
+	const xvalue* fields = ValueGet(group, "fields");
+	if (xrtValueType(fields) != XVALUE_ARRAY) return true;
+	for (size_t i = 0; i < ValueCount(fields); i++) {
+		const xvalue* field = xrtValueArrayGet(fields, i);
+		xstrview name = Content_ModelText(field, "name");
+		if (!name.Size) continue;
+		if (memchr(name.Data, 0, name.Size)) return false;
+		const xvalue* dv = ValueGet(field, "defaultValue");
+		if (!dv) dv = ValueGet(field, "value");
+		if (!dv) dv = ValueGet(field, "default");
+		if (dv && !xrtValueObjectSet(defaults, name, dv)) return false;
+	}
+	return true;
 }
 
-/* 遍历表单 schema（groups[]/fields[] 两种形态）收集字段默认值 */
+/* 保留分组顺序，顶层 fields 最后覆盖。任何写入失败都丢弃整份默认值。 */
 static xvalue* ContentPack_FormDefaults(const xvalue* schema)
 {
 	xvalue* defaults = ValueObject();
 	const xvalue* groups = ValueGet(schema, "groups");
-	const xvalue* fields;
-	uint32 i, j;
-	if (groups && xrtValueType(groups) == XVALUE_ARRAY) {
-		for (i = 0; i < ValueCount(groups); i++) {
-			const xvalue* group = xrtValueArrayGet(groups, i);
-			fields = group ? ValueGet(group, "fields") : NULL;
-			if (!fields || xrtValueType(fields) != XVALUE_ARRAY) continue;
-			for (j = 0; j < ValueCount(fields); j++) ContentPack_FieldDefault(xrtValueArrayGet(fields, j), defaults);
-		}
-	}
-	fields = ValueGet(schema, "fields");
-	if (fields && xrtValueType(fields) == XVALUE_ARRAY) {
-		for (j = 0; j < ValueCount(fields); j++) ContentPack_FieldDefault(xrtValueArrayGet(fields, j), defaults);
-	}
-	return defaults;
+	size_t count = xrtValueType(groups) == XVALUE_ARRAY ? ValueCount(groups) : 0;
+	bool ok = defaults != NULL;
+	for (size_t i = 0; ok && i < count; i++)
+		ok = ContentPack_AddDefaults(defaults, xrtValueArrayGet(groups, i));
+	if (ok && ContentPack_AddDefaults(defaults, schema)) return defaults;
+	xrtValueRelease(defaults);
+	return NULL;
 }
 
 static bool ContentPack_SaveOptions(const char* packId, const xvalue* options)

@@ -175,6 +175,19 @@ void TestCommentDirectSave(XS_ServerObject server, XS_HostObject host, XS_Reques
             assert f'static/{css}' in output and (target / 'static' / css).is_file()
             source = (target / 'generated/main.c').read_text(encoding='utf-8')
             assert f'#include "packs/{code_pack}/code/comment.h"' in source and 'sqlite3_step(Proof)' not in source
+            # A second key must not overwrite schemaVersion after a C string truncation.
+            form = (package / 'instance.xform.json').read_text(encoding='utf-8')
+            bad = dict(json.loads(form), fields=[dict(name='schemaVersion\0suffix', default=99)])
+            with closing(sqlite3.connect(site / 'data/db/main.db')) as db:
+                update = 'UPDATE content_pack SET instance_form_json=? WHERE pack_id=?'
+                with db:
+                    db.execute(update, (json.dumps(bad), code_pack))
+                assert 'data' not in call('GET', '/admin/content/pack/form?packId=' + code_pack, success=False)
+                assert call('POST', '/admin/content/advisor', model)['data']['errorCount']
+                assert 'configure' in build(success=False)['message']
+                assert (target / 'generated/main.c').read_text(encoding='utf-8') == source
+                with db:
+                    db.execute(update, (form, code_pack))
             manifest = target / 'plugin.json'
             metadata = json.loads(manifest.read_bytes())
             assert metadata['runtime']['contentEngine'] == 'native-core'
