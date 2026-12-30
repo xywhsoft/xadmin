@@ -148,18 +148,20 @@ static const char* AuditKind(const xvalue* value)
 	}
 }
 
-static char* AuditValueText(const xvalue* value)
+static xvalue* AuditValueText(const xvalue* value)
 {
-	const char* text = ValueTextOf(value);
-	if (text) return xrtStrDup(text);
-	return !value || xrtValueType(value) == XVALUE_NULL ? xrtStrDup("") : xrtJsonStringify(value, false, NULL);
+	if (!value || xrtValueType(value) == XVALUE_NULL) return xrtValueString(XRT_STR_LITERAL(""));
+	if (xrtValueType(value) == XVALUE_STRING) return xrtValueRetain(value);
+	size_t size = 0;
+	char* json = xrtJsonStringify(value, false, &size);
+	xvalue* text = json ? xrtValueStringTakeTerminated(&json, size) : NULL;
+	xrtFree(json);
+	return text;
 }
 
-static size_t AuditLineCount(const char* text)
+static size_t AuditLineCount(xstrview text)
 {
-	size_t lines = *text ? 1 : 0;
-	for (; *text; text++) if (*text == '\n') lines++;
-	return lines;
+	return text.Size ? 1 + xrtStrCount(text, XRT_STR_LITERAL("\n")) : 0;
 }
 
 static bool AuditNumber(const xvalue* value, double* number)
@@ -171,7 +173,7 @@ static bool AuditNumber(const xvalue* value, double* number)
 	return true;
 }
 
-static const char* AuditDiffMode(const char* type, const char* before, const char* after, size_t oldLines, size_t newLines,
+static const char* AuditDiffMode(const char* type, xstrview before, xstrview after, size_t oldLines, size_t newLines,
 	bool numeric, bool boolean)
 {
 	if (!strcmp(type, "category") || !strcmp(type, "relation") || !strcmp(type, "reference")) return "relation";
@@ -180,14 +182,19 @@ static const char* AuditDiffMode(const char* type, const char* before, const cha
 	if (!strcmp(type, "image") || !strcmp(type, "file")) return "media";
 	if (numeric) return "numeric";
 	if (boolean) return "boolean";
-	return oldLines > 1 || newLines > 1 || strlen(before) > 160 || strlen(after) > 160 ? "longText" : "text";
+	return oldLines > 1 || newLines > 1 || before.Size > 160 || after.Size > 160 ? "longText" : "text";
 }
 
 static bool AuditAppendChange(xvalue* changes, const ContentFieldInfo* field, const xvalue* before, const xvalue* after)
 {
 	if (xrtValueEqual(before, after)) return true;
-	char* oldText = AuditValueText(before), *newText = AuditValueText(after);
-	if (!oldText || !newText) { xrtFree(oldText); xrtFree(newText); return false; }
+	xvalue* oldLabel = AuditValueText(before), *newLabel = AuditValueText(after);
+	xstrview oldText, newText;
+	if (!xrtValueGetString(oldLabel, &oldText) || !xrtValueGetString(newLabel, &newText)) {
+		xrtValueRelease(oldLabel);
+		xrtValueRelease(newLabel);
+		return false;
+	}
 	const char* oldKind = AuditKind(before), *newKind = AuditKind(after);
 	const char* changeKind = !strcmp(oldKind, "null") ? "added" : !strcmp(newKind, "null") ? "removed" : "modified";
 	double oldNumber = 0, newNumber = 0;
@@ -201,8 +208,8 @@ static bool AuditAppendChange(xvalue* changes, const ContentFieldInfo* field, co
 		ValueSetText(row, "fieldType", field->type) && ValueSetText(row, "diffMode", mode) &&
 		ValueSetText(row, "beforeKind", oldKind) && ValueSetText(row, "afterKind", newKind) &&
 		ValueSetText(row, "changeKind", changeKind) && ValueSetBool(row, "typeChanged", strcmp(oldKind, newKind) != 0) &&
-		ValueSetText(row, "before", oldText) && ValueSetText(row, "after", newText) &&
-		ValueSetInt(row, "beforeLength", strlen(oldText)) && ValueSetInt(row, "afterLength", strlen(newText)) &&
+		ValueSetRef(row, "before", oldLabel) && ValueSetRef(row, "after", newLabel) &&
+		ValueSetInt(row, "beforeLength", oldText.Size) && ValueSetInt(row, "afterLength", newText.Size) &&
 		ValueSetInt(row, "beforeLineCount", oldLines) && ValueSetInt(row, "afterLineCount", newLines) &&
 		(!oldNumeric || ValueSetFloat(row, "beforeNumber", oldNumber)) &&
 		(!newNumeric || ValueSetFloat(row, "afterNumber", newNumber)) &&
@@ -212,8 +219,8 @@ static bool AuditAppendChange(xvalue* changes, const ContentFieldInfo* field, co
 		(after ? ValueSetRef(row, "afterValue", after) : ValueSetOwn(row, "afterValue", xrtValueNull())) &&
 		ValueSetBool(row, "changed", true) && ValueArrayRef(changes, row);
 	xrtValueRelease(row);
-	xrtFree(oldText);
-	xrtFree(newText);
+	xrtValueRelease(oldLabel);
+	xrtValueRelease(newLabel);
 	return ok;
 }
 

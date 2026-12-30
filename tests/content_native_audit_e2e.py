@@ -18,7 +18,7 @@ def main():
     audit = api + '/audit-log'
     model = {
         'xid': xid, 'title': 'Audit migration',
-        'fields': [{'name': 'title', 'type': 'text'}, {'name': 'score', 'type': 'integer'}],
+        'fields': [{'name': 'title', 'type': 'text'}, {'name': 'score', 'type': 'integer'}, {'name': 'memo', 'type': 'text'}],
         'capabilities': [{'key': CONTENT_COMPAT_PACK},
                          {'key': 'content.audit-log', 'config': {'maxListRows': 50, 'maxCleanupRows': 100}}],
     }
@@ -67,12 +67,17 @@ def main():
             denied, _, unauthenticated = request(port, 'GET', audit + '/list')
             assert denied in (301, 302, 303, 401, 403, 404) and b'Legacy record' not in unauthenticated
 
-            new = call('POST', api + '/save', {'isDraft': True, 'data': {'title': 'Native record', 'score': 4}})['id']
-            call('POST', api + '/save', {'id': new, 'data': {'title': 'Native revised', 'score': 8}})
+            before, after = 'memo\0one\n中', 'memo\0two\n\n文'
+            new = call('POST', api + '/save', {'isDraft': True, 'data': {'title': 'Native record', 'score': 4, 'memo': before}})['id']
+            call('POST', api + '/save', {'id': new, 'data': {'title': 'Native revised', 'score': 8, 'memo': after}})
             updated = call('GET', audit + f'/list?action=content.update&targetId={new}&limit=999')['data']
             assert len(updated) == 1 and updated[0]['operatorType'] == 'admin' and updated[0]['ip']
             response = call('GET', audit + f'/detail?id={updated[0]["id"]}')['data']
             fields = {change['field']: change for change in response['detail']}
+            memo = fields['memo']
+            assert memo['before'] == memo['beforeValue'] == before and memo['after'] == memo['afterValue'] == after
+            assert (memo['beforeLength'], memo['afterLength']) == (len(before.encode()), len(after.encode()))
+            assert (memo['beforeLineCount'], memo['afterLineCount'], memo['diffMode']) == (2, 3, 'longText')
             assert fields['score']['beforeValue'] == 4 and fields['score']['afterValue'] == 8
             assert fields['title']['before'] == 'Native record' and fields['title']['after'] == 'Native revised'
             assert call('GET', audit + f'/list?action=content.publish&targetId={new}')['data']
