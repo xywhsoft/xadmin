@@ -22,6 +22,21 @@ const url = 'http://127.0.0.1:' + port;
             assert.ok(reply.ok() && body.result !== false, path + ': ' + body.message);
             return body;
         }
+        const schedPath = '/admin/sched/task';
+        const job = {name:'edit-check', enabled:false, scheduleType:'once', onceAt:2051222423123456,
+            codeText:'# disabled', retryCount:3, retryDelaySec:0, intervalValue:0};
+        const jobId = (await post(schedPath + '/save', job)).id;
+        await page.goto(url + '/admin/view/sched/edit?id=' + jobId);
+        await page.waitForFunction(() => document.querySelector('[name=name]').value === 'edit-check');
+        await page.fill('[name=name]', 'renamed');
+        const jobSaved = page.waitForResponse(r => r.url().endsWith(schedPath + '/save'));
+        await page.click('#btn_sched_save');
+        assert.ok((await (await jobSaved).json()).result);
+        const updated = (await (await ctx.request.get(url + schedPath + '?id=' + jobId)).json()).data;
+        assert.equal(updated.name, 'renamed');
+        assert.equal(updated.enabled, false);
+        assert.equal(updated.retryDelaySec, 0);
+        assert.equal(updated.intervalValue, 0);
         const xid = 'qa.readers';
         const admin = '/admin/api/plugin/' + xid;
         await post('/admin/content/save', {xid, title:'读者专栏', fields:[{name:'title', type:'text'}],

@@ -486,7 +486,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 				enabled: result.data.enabled ? 'on' : '',
 				scheduleType: result.data.scheduleType || 'once',
 				onceAtText: result.data.onceAtText || '',
-				intervalValue: result.data.intervalValue || 60,
+				intervalValue: result.data.intervalValue,
 				intervalUnit: result.data.intervalUnit || 'minute',
 				startAtText: result.data.startAtText || '',
 				cronExpr: result.data.cronExpr || '',
@@ -497,7 +497,7 @@ layui.use(['form', 'layer', 'laydate'], function(){
 				parallelLimit: result.data.parallelLimit || 0,
 				misfirePolicy: result.data.misfirePolicy || 'skip',
 				retryCount: result.data.retryCount || 0,
-				retryDelaySec: result.data.retryDelaySec || 60,
+				retryDelaySec: result.data.retryDelaySec,
 				workDir: result.data.workDir || '',
 				customText: result.data.customText || '',
 				codeText: result.data.codeText || ''
@@ -585,6 +585,9 @@ layui.use(['form', 'layer', 'laydate'], function(){
 	form.on('select(sched_interval_unit)', refreshPreview);
 
 	form.on('select(sched_schedule_type)', function(data){
+		if ( data.value === 'interval' && $('input[name=intervalValue]').val() === '0' ) {
+			$('input[name=intervalValue]').val(60);
+		}
 		toggleScheduleBlock(data.value);
 		refreshPreview();
 	});
