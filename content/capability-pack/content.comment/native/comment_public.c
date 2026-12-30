@@ -2,9 +2,6 @@
 #ifdef XADMIN_CAP_CONTENT_SENSITIVE
 #include "packs/content.sensitive/native/sensitive.h"
 #endif
-#include <stdlib.h>
-
-static const char* const CommentFields[] = {"id", "contentId", "parentId", "authorName", "body", "status", "createTime"};
 
 xvalue* Comment_ReadRows(int64 contentId, int limit)
 {
@@ -28,50 +25,33 @@ xvalue* Comment_ReadRows(int64 contentId, int limit)
 	return NULL;
 }
 
-typedef struct CommentNode {
-	int64 id;
-	size_t position;
-} CommentNode;
-
-static int Comment_NodeOrder(const void* left, const void* right)
-{
-	int64 a = ((const CommentNode*)left)->id, b = ((const CommentNode*)right)->id;
-	return (a > b) - (a < b);
-}
-
-static xvalue* Comment_Tree(const xvalue* rows)
+/* The flat list has already been encoded. The rows own their child arrays,
+ * and the local map only borrows them until all replies have been linked. */
+static xvalue* Comment_Tree(xvalue* rows)
 {
 	xvalue* roots = ValueArray();
 	size_t count = ValueCount(rows);
 	if (!roots || !count) return roots;
-	CommentNode* index = xrtMalloc(count * sizeof(*index));
-	xvalue** nodes = xrtMalloc(count * sizeof(*nodes));
-	bool ok = index && nodes;
-	size_t built = 0;
-	for (; ok && built < count; built++) {
-		const xvalue* row = xrtValueArrayGet(rows, built);
-		index[built] = (CommentNode){ValueInt(row, "id"), built};
-		xvalue* copy = nodes[built] = ValueObject();
-		xvalue* children = ValueArray();
-		ok = copy && children && ValueSetRef(copy, "children", children);
-		xrtValueRelease(children);
-		for (size_t i = 0; ok && i < sizeof(CommentFields) / sizeof(*CommentFields); i++)
-			ok = ValueSetRef(copy, CommentFields[i], ValueGet(row, CommentFields[i]));
-	}
-	if (ok) qsort(index, count, sizeof(*index), Comment_NodeOrder);
+	xmap* index = xrtMapCreate(sizeof(xvalue*));
+	bool ok = index != NULL;
 	for (size_t i = 0; ok && i < count; i++) {
-		int64 id = ValueInt(nodes[i], "id"), parent = ValueInt(nodes[i], "parentId");
-		if (parent <= 0) ok = ValueArrayRef(roots, nodes[i]);
-		else if (parent < id) {
-			/* Parents precede their replies in ID order. Imported cycles stay out of the tree. */
-			CommentNode key = {.id = parent};
-			const CommentNode* found = bsearch(&key, index, count, sizeof(*index), Comment_NodeOrder);
-			if (found) ok = ValueArrayRef(ValueGet(nodes[found->position], "children"), nodes[i]);
+		xvalue* row = xrtValueArrayGet(rows, i);
+		int64 id = ValueInt(row, "id");
+		xvalue* children = ValueArray();
+		ok = children && ValueSetOwn(row, "children", children) &&
+			xrtMapSet(index, (xbytesview){(cbytes)&id, sizeof(id)}, &children);
+	}
+	for (size_t i = 0; ok && i < count; i++) {
+		xvalue* row = xrtValueArrayGet(rows, i);
+		int64 parent = ValueInt(row, "parentId");
+		if (parent <= 0) ok = ValueArrayRef(roots, row);
+		else if (parent < ValueInt(row, "id")) {
+			/* Never attach cycles or orphaned replies from imports. */
+			xvalue** children = xrtMapGet(index, (xbytesview){(cbytes)&parent, sizeof(parent)});
+			if (children) ok = ValueArrayRef(*children, row);
 		}
 	}
-	for (size_t i = 0; i < built; i++) xrtValueRelease(nodes[i]);
-	xrtFree(nodes);
-	xrtFree(index);
+	xrtMapDestroy(index);
 	if (ok) return roots;
 	xrtValueRelease(roots);
 	return NULL;
@@ -92,12 +72,23 @@ void Comment_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject r
 	int64 content = Comment_ReadTarget(req, resp, session);
 	if (!content) return;
 	int limit = Comment_Limit(req, CommentConfig.maxPublic);
-	xvalue* rows = Comment_ReadRows(content, limit), *tree = rows ? Comment_Tree(rows) : NULL, *result = ValueObject();
-	bool ok = result && rows && tree && ValueSetRef(result, "data", rows) && ValueSetRef(result, "tree", tree) &&
-		ValueSetInt(result, "limit", limit) && ValueSetInt(result, "maxPublicRows", CommentConfig.maxPublic);
+	xvalue* rows = Comment_ReadRows(content, limit);
+	xjsonwriteconfig config;
+	xrtJsonWriteConfigInit(&config);
+	xjsonwriter* writer = rows ? xrtJsonWriterCreate(&config) : NULL;
+	bool ok = writer && xrtJsonWriterObject(writer) && xrtJsonWriterName(writer, XRT_STR_LITERAL("data")) &&
+		xrtJsonWriterValue(writer, rows);
+	xvalue* tree = ok ? Comment_Tree(rows) : NULL;
+	ok = tree && xrtJsonWriterName(writer, XRT_STR_LITERAL("tree")) && xrtJsonWriterValue(writer, tree) &&
+		XP_JsonInt(writer, "limit", limit) && XP_JsonInt(writer, "maxPublicRows", CommentConfig.maxPublic) &&
+		XP_JsonBool(writer, "result", true) && XP_JsonString(writer, "message", "ok") && xrtJsonWriterEnd(writer);
 	xrtValueRelease(rows);
 	xrtValueRelease(tree);
-	Comment_Reply(resp, ok ? 200 : 500, result, ok ? "ok" : "could not read comments", ok);
+	size_t size = 0;
+	char* json = ok && xrtJsonWriterFinish(writer) ? xrtJsonWriterTake(writer, &size) : NULL;
+	xrtJsonWriterFree(writer);
+	if (json) Comment_SendJson(resp, 200, json, size);
+	else Comment_Reply(resp, 500, NULL, "could not read comments", false);
 }
 
 void Comment_Count(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)

@@ -217,6 +217,12 @@ def main():
             recovered = read(f'{imported}&limit=2')
             assert recovered['tree'][0]['children'][0]['id'] == start+1
             assert all('children' not in item for item in recovered['data'])
+            # An imported reply can sort before its parent, or lose that parent at the page boundary.
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute('UPDATE comment_item SET create_time=-1 WHERE id=?', (start+1,))
+            assert read(f'{imported}&limit=1')['tree'] == []
+            mixed = read(f'{imported}&limit=2')
+            assert mixed['data'][0]['id'] == start+1 and mixed['tree'][0]['children'][0]['id'] == start+1
     except Exception:
         log = site / 'mainline-recovery.log'
         if log.exists():

@@ -53,6 +53,7 @@ bool Comment_Done(sqlite3_stmt* stmt, bool bound);
 int Comment_Limit(XS_RequestObject req, int max);
 bool Comment_Method(XS_RequestObject req, XS_ResponseObject resp, int method);
 xvalue* Comment_Body(XS_RequestObject req, XS_ResponseObject resp);
+void Comment_SendJson(XS_ResponseObject resp, int status, char* json, size_t size);
 void Comment_Reply(XS_ResponseObject resp, int status, xvalue* result, const char* message, bool success);
 bool Comment_Time(xvalue* row, const char* key, int64 time);
 bool Comment_Counters(int64 contentId, int total, int visible, int64 now);

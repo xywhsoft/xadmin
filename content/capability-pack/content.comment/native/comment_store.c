@@ -171,6 +171,13 @@ int Comment_Limit(XS_RequestObject req, int max)
 	return limit > 0 && limit < max ? (int)limit : max;
 }
 
+void Comment_SendJson(XS_ResponseObject resp, int status, char* json, size_t size)
+{
+	xsHttpReplyAuto(resp, json ? status : 500, "Content-Type: application/json; charset=utf-8\r\nCache-Control: private, no-store\r\n",
+		json ? json : "{\"result\":false}", json ? size : 0);
+	xrtFree(json);
+}
+
 void Comment_Reply(XS_ResponseObject resp, int status, xvalue* result, const char* message, bool success)
 {
 	if (!success) { xrtValueRelease(result); result = NULL; }
@@ -178,9 +185,7 @@ void Comment_Reply(XS_ResponseObject resp, int status, xvalue* result, const cha
 	bool ok = result && ValueSetBool(result, "result", success) && (!message || ValueSetText(result, "message", message));
 	size_t size = 0;
 	char* json = ok ? xrtJsonStringify(result, false, &size) : NULL;
-	xsHttpReplyAuto(resp, json ? status : 500, "Content-Type: application/json; charset=utf-8\r\nCache-Control: private, no-store\r\n",
-		json ? json : "{\"result\":false}", json ? size : 0);
-	xrtFree(json);
+	Comment_SendJson(resp, status, json, size);
 	xrtValueRelease(result);
 }
 
