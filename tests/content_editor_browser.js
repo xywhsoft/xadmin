@@ -52,6 +52,9 @@ const url = 'http://127.0.0.1:' + port;
         await list.locator('[lay-event="Auth_URIs_Search"]').click();
         assert.equal(new URL((await filtered).url()).searchParams.get('page'), '1');
         await list.locator('tbody').getByText('/admin/content/generate', {exact:true}).waitFor();
+        const allRoutes = page.waitForResponse(r => r.url().includes('/admin/auth/uris?') && r.url().includes('plugin=__all__'));
+        await list.locator('#Search_URIs_Plugin').selectOption('__all__', {force:true});
+        assert.equal((await (await allRoutes).json()).count, 1);
         const editorId = 'qa.settings';
         await post('/admin/content/save', {xid:editorId, title:'Settings', fields:[{name:'title', type:'text'}],
             capabilities:[{key:'content.tag', config:{maxDetailTags:5, extra:'keep'}},

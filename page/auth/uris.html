@@ -76,17 +76,15 @@
 			return '<span class="layui-badge ' + (bBackend ? ('backend-auth-color-' + iAuthID) : ('member-auth-color-' + iAuthID)) + '">' + escapeHtml(sName) + '</span>';
 		}
 
-		function currentPluginFilter()
+		function applyFilters()
 		{
-			var el = document.getElementById('Search_URIs_Plugin');
-			return el && el.value ? el.value : '__core__';
-		}
-
-		function applyPluginFilter(sValue)
-		{
+			var keyword = document.getElementById('searchUris').value;
 			table.reloadData('Table_Auth_URIs', {
 				page: { curr: 1 },
-				where: { plugin: sValue || '__core__' },
+				where: {
+					search: keyword ? '%' + keyword + '%' : '',
+					plugin: document.getElementById('Search_URIs_Plugin').value || '__core__'
+				}
 			});
 		}
 
@@ -164,27 +162,16 @@
 		});
 
 		// 下拉筛选即时生效（原生 change + layui form 重建态双保险）
-		document.getElementById('Search_URIs_Plugin').addEventListener('change', function(){
-			applyPluginFilter(this.value);
-		});
+		document.getElementById('Search_URIs_Plugin').addEventListener('change', applyFilters);
 		layui.use('form', function(){
-			layui.form.on('select(uris-plugin-filter)', function(data){
-				applyPluginFilter(data.value);
-			});
+			layui.form.on('select(uris-plugin-filter)', applyFilters);
 		});
 
 		// 工具栏事件
 		table.on('toolbar(Table_Auth_URIs)', function(obj){
 			switch ( obj.event ) {
 				case 'Auth_URIs_Search':
-					// 搜索（带上当前插件筛选）
-					table.reloadData('Table_Auth_URIs', {
-						page: { curr: 1 },
-						where: {
-							search: "%" + document.getElementById('searchUris').value + "%",
-							plugin: currentPluginFilter(),
-						},
-					});
+					applyFilters();
 				break;
 				case 'Auth_URIs_Refresh':
 					// 刷新
