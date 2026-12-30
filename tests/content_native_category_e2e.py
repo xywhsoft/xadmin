@@ -143,15 +143,18 @@ def main():
                     'WHERE delete_time=0 AND is_draft=0 AND status>=1 AND category_id=? '
                     'ORDER BY update_time DESC,id DESC LIMIT ?', (child, 2)))
                 assert 'idx_content_category_order' in plan and 'TEMP B-TREE' not in plan, plan
-                with db:
-                    db.execute("CREATE TRIGGER reject_descendant BEFORE UPDATE OF path ON content_category "
-                               f"WHEN OLD.id={leaf} BEGIN SELECT RAISE(ABORT,'test'); END")
-                failed = call('POST', category + '/sort', {'items': [{'id': child, 'parentId': archive, 'sort': 2}]})
-                assert failed['updated'] == 0 and failed['descendantPathFailures'] == 1
-                assert get_node(child)['path'] == '/report/local_news/'
-                assert get_node(leaf)['path'] == '/report/local_news/archive_leaf/'
-                with db:
-                    db.execute('DROP TRIGGER reject_descendant')
+                for action in ("ABORT,'test'", "IGNORE"):
+                    with db:
+                        db.execute("CREATE TRIGGER reject_descendant BEFORE UPDATE OF path ON content_category "
+                                   f"WHEN OLD.id={leaf} BEGIN SELECT RAISE({action}); END")
+                    failed = call('POST', category + '/sort', {'items': [{'id': child, 'parentId': archive, 'sort': 2}]})
+                    assert failed['updated'] == 0 and failed['descendantPathFailures'] == 1
+                    call('POST', category + '/save', {'id': root, 'title': 'New', 'slug': 'new', 'status': 1}, success=False)
+                    assert get_node(root)['path'] == '/report/'
+                    assert get_node(child)['path'] == '/report/local_news/'
+                    assert get_node(leaf)['path'] == '/report/local_news/archive_leaf/'
+                    with db:
+                        db.execute('DROP TRIGGER reject_descendant')
 
             # The root would fit under Archive by itself, but its children would exceed maxDepth.
             too_deep = call('POST', category + '/sort', {'items': [{'id': root, 'parentId': archive}]})

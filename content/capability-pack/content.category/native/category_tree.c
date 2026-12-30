@@ -15,6 +15,7 @@ typedef struct CategoryPlacement {
 	char* oldEnd;
 	char* path;
 	int64 level;
+	int64 descendants;
 } CategoryPlacement;
 
 static bool Category_LoadNode(int64 id, CategoryNode* node)
@@ -76,6 +77,8 @@ static const char* Category_PlanPlacement(int64 id, int64 parentId, const char* 
 				error = "could not read category depth";
 			else if (sqlite3_column_int64(depth, 0) - placement->old.level >= Category.maxDepth - placement->level)
 				error = "category tree exceeds maxDepth";
+			/* The depth scan includes the node, but the rewrite excludes it. */
+			else placement->descendants = sqlite3_column_int64(depth, 1);
 			Category_Reset(depth);
 		}
 	}
@@ -93,7 +96,8 @@ static bool Category_MoveChildren(int64 id, const CategoryPlacement* placement, 
 	sqlite3_stmt* stmt = Category.stmt[CAT_DESCENDANT_MOVE];
 	bool ok = Category_Text(stmt, 1, placement->old.path) && Category_Text(stmt, 2, placement->oldEnd) &&
 		Category_Text(stmt, 3, placement->path) && Category_Int(stmt, 4, placement->level - placement->old.level) &&
-		Category_Int(stmt, 5, now) && Category_Int(stmt, 6, id) && sqlite3_step(stmt) == SQLITE_DONE;
+		Category_Int(stmt, 5, now) && Category_Int(stmt, 6, id) && sqlite3_step(stmt) == SQLITE_DONE &&
+		sqlite3_changes64(Category.db) == placement->descendants;
 	Category_Reset(stmt);
 	return ok;
 }

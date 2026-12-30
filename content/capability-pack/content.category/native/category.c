@@ -31,7 +31,7 @@ static const char* const CATEGORY_SQL[CAT_STATEMENT_COUNT] = {
 	[CAT_PUBLIC_SLUG] = CAT_PUBLIC_ROW " AND c.slug=?2 ORDER BY c.path,c.id LIMIT 1",
 	[CAT_NAV] = "SELECT id,title FROM content_category WHERE delete_time=0 AND status=1 ORDER BY path,sort,id LIMIT ?1",
 	[CAT_NODE] = "SELECT slug,path,level FROM content_category WHERE id=?1 AND delete_time=0",
-	[CAT_DESCENDANT_LEVEL] = "SELECT coalesce(max(level),?3) FROM content_category WHERE path>=?1 AND path<?2 AND delete_time=0",
+	[CAT_DESCENDANT_LEVEL] = "SELECT coalesce(max(level),?3),count(*)-1 FROM content_category WHERE path>=?1 AND path<?2 AND delete_time=0",
 	[CAT_DESCENDANT_MOVE] = "UPDATE content_category SET path=?3||substr(path,length(?1)+1),level=level+?4,update_time=?5 "
 		"WHERE path>=?1 AND path<?2 AND delete_time=0 AND id<>?6",
 	[CAT_INSERT] = "INSERT INTO content_category(parent_id,title,slug,path,level,sort,status,description,cover_url,"
