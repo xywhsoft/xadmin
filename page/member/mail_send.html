@@ -80,10 +80,10 @@
 			.then(function(response){ return response.json(); })
 			.then(function(result){
 				if ( result && result.result ) {
+					if ( parent.layui && parent.layui.table ) {
+						parent.layui.table.reloadData('Table_Member_Mail', {page: {curr: 1}});
+					}
 					layer.msg(result.message || '创建成功', {icon: 1}, function(){
-						if ( parent.layui && parent.layui.table ) {
-							parent.layui.table.reloadData('Table_Member_Mail');
-						}
 						var frameIndex = parent.layer.getFrameIndex(window.name);
 						parent.layer.close(frameIndex);
 					});

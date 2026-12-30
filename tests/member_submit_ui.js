@@ -8,13 +8,13 @@ async function check(path, field) {
   const html = readFileSync(resolve(__dirname, '..', path), 'utf8');
   const source = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace('{{$id}}', '7');
   const button = {disabled: false};
-  let submit, reply, calls = 0;
+  let submit, reply, calls = 0, reloads = 0;
   const form = {render() {}, on(event, fn) { submit = () => fn({field, elem: button}); }};
   const layer = {msg() {}, getFrameIndex() {}, close() {}};
   vm.runInNewContext(source, {
     layui: {form, layer, use(names, fn) { fn(); }},
     document: {getElementById() { return {}; }, querySelector() { return button; }},
-    parent: {layer, layui: {table: {reloadData() {}}}}, window: {},
+    parent: {layer, layui: {table: {reloadData() { reloads++; }}}}, window: {},
     fetch() { calls++; return new Promise(resolve => { reply = result => resolve({json: () => ({result})}); }); }
   });
   for (const success of [false, true]) {
@@ -24,6 +24,7 @@ async function check(path, field) {
     assert.equal(calls, before + 1, path);
     reply(success);
     await new Promise(setImmediate);
+    assert.equal(reloads, success ? 1 : 0, path);
   }
   // A successful response can arrive before the dialog finishes closing.
   submit();

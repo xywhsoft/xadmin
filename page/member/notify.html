@@ -20,15 +20,6 @@ layui.use(['table', 'layer'], function(){
 	var table = layui.table;
 	var layer = layui.layer;
 
-	function reloadTable(searchText){
-		table.reloadData('Table_Member_Notify', {
-			page: { curr: 1 },
-			where: {
-				search: searchText ? ('%' + searchText + '%') : ''
-			}
-		});
-	}
-
 	table.render({
 		elem: '#Table_Member_Notify',
 		id: 'Table_Member_Notify',
@@ -55,11 +46,15 @@ layui.use(['table', 'layer'], function(){
 
 	table.on('toolbar(Table_Member_Notify)', function(obj){
 		if ( obj.event === 'search' ) {
-			reloadTable(document.getElementById('Search_Member_Notify').value);
+			var keyword = document.getElementById('Search_Member_Notify').value;
+			table.reloadData('Table_Member_Notify', {
+				page: { curr: 1 },
+				where: { search: keyword ? '%' + keyword + '%' : '' }
+			});
 			return;
 		}
 		if ( obj.event === 'refresh' ) {
-			reloadTable('');
+			table.reloadData('Table_Member_Notify');
 			return;
 		}
 		if ( obj.event === 'send' ) {
@@ -68,10 +63,7 @@ layui.use(['table', 'layer'], function(){
 				type: 2,
 				shadeClose: true,
 				area: ['720px', '758px'],
-				content: '/admin/view/member/notify/send',
-				end: function(){
-					reloadTable('');
-				}
+				content: '/admin/view/member/notify/send'
 			});
 		}
 	});

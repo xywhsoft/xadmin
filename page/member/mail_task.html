@@ -258,10 +258,7 @@
 				shadeClose: true,
 				area: ['720px', '726px'],
 				content: '/admin/view/member/mail/send',
-				end: function(){
-					reloadTable(currentSearch());
-					loadQueueStatus();
-				}
+				end: loadQueueStatus
 			});
 		}
 	});
