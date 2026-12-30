@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import os
+import time
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -18,6 +19,17 @@ def exercise(site, port):
     (source / 'marker').write_bytes(b'filemanager-fixture')
     config = dict(rootPath=str(root), toolPath=str(site / 'temp'))
     (site / 'plugin/filemanager/config.defaults.json').write_text(json.dumps(config), encoding='utf-8')
+    # Pause enumeration in the disposable plugin after it has opened the directory.
+    hold, entered = site / 'hold-list', site / 'entered-list'
+    plugin = site / 'plugin/filemanager/main.c'
+    code = plugin.read_text(encoding='utf8')
+    marker = 'xdir dir = xrtDirOpen(path, XDIR_STAT);'
+    assert code.count(marker) == 1
+    plugin.write_text(code.replace(marker, marker + f"""
+    if (dir && xrtFileExists("{hold.as_posix()}")) {{
+        xrtFileWriteAtomic("{entered.as_posix()}", (xbytesview){{(cbytes)"1", 1}});
+        for (int i=0; i<1000 && xrtFileExists("{hold.as_posix()}"); i++) xrtSleep(10);
+    }}"""), encoding='utf8')
     with server(site, port):
         cookie = login(port)
 
@@ -32,6 +44,28 @@ def exercise(site, port):
                 api('/admin/plugin/enable', dict(name='filemanager'))['result'] and
                 api('content?path=source/marker')['content'] == 'filemanager-fixture'):
             raise RuntimeError('File manager fixture root was not activated')
+
+        with ThreadPoolExecutor(2) as pool:
+            hold.touch()
+            pending = pool.submit(api, 'list?path=source')
+            try:
+                deadline = time.monotonic() + 4
+                while not entered.exists():
+                    assert time.monotonic() < deadline and not pending.done()
+                    time.sleep(.01)
+                assert api('content?path=source/marker')['content'] == 'filemanager-fixture'
+                for action in ('disable', 'reload', 'settings'):
+                    assert not api('/admin/plugin/' + action, dict(name='filemanager', config=config))['result']
+                assert not pending.done()
+                write = pool.submit(api, 'create', dict(folderPath='source', fileName='later', isfile=True))
+                time.sleep(.1)
+                assert not write.done() and not (source / 'later').exists()
+            finally:
+                hold.unlink()
+            assert pending.result()['count'] == 1 and write.result()['result']
+            assert (source / 'later').is_file()
+        assert api('/admin/plugin/reload', dict(name='filemanager'))['result']
+        print('PASS unrelated reads and plugin lifetime during directory enumeration')
 
         def create(name, flag):
             return api('create', dict(folderPath='source', fileName=name, isfile=flag))['result']

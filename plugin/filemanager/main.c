@@ -39,6 +39,7 @@ static const char* G_FMRootPath = NULL;
 static const char* G_FMDataPath = NULL;
 static const char* G_FMPrivateDbPath = NULL;
 static FMConfigState G_FMConfig;
+static xrwlock* G_FMFiles;
 
 static void FM_NormalizePath(char* path);
 
@@ -419,8 +420,10 @@ void FM_Req_ApiList(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 	bool ok = writer && xrtJsonWriterObject(writer) && XP_JsonInt(writer, "code", 0) &&
 		XP_JsonString(writer, "msg", "ok") && xrtJsonWriterName(writer, XRT_STR_LITERAL("data")) &&
 		xrtJsonWriterArray(writer);
-	bool listed = ok && (FM_IsFileSystemMode() && bIsRootList ?
+	bool locked = ok && xrtRWLockRead(G_FMFiles);
+	bool listed = locked && (FM_IsFileSystemMode() && bIsRootList ?
 		FM_ListVirtualRoots(&entries) : sPath && FM_ListDirectory(&entries, sPath));
+	if (locked) xrtRWLockReadUnlock(G_FMFiles);
 	xrtFree(entries.time);
 	xrtFree(sPath);
 	size_t size = 0;
@@ -991,6 +994,26 @@ void FM_Req_ApiExtract(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 	xrtValueRelease(tblForm);
 }
 
+/* 目录枚举可并行，插件自身的写操作（包括生成缩略图）不能与枚举交错。
+ * 在回调外配对加解锁，覆盖处理函数的所有提前返回路径。 */
+#define FM_WRITE_HANDLER(name) \
+	static void FM_Write##name(XS_ServerObject server, XS_HostObject host, \
+		XS_RequestObject req, XS_ResponseObject resp, xvalue* session) \
+	{ \
+		if (!xrtRWLockWrite(G_FMFiles)) { FM_SendError(resp, 500, "cannot lock files"); return; } \
+		FM_Req_Api##name(server, host, req, resp, session); \
+		xrtRWLockWriteUnlock(G_FMFiles); \
+	}
+FM_WRITE_HANDLER(Create)
+FM_WRITE_HANDLER(Upload)
+FM_WRITE_HANDLER(Delete)
+FM_WRITE_HANDLER(Copy)
+FM_WRITE_HANDLER(Save)
+FM_WRITE_HANDLER(Compress)
+FM_WRITE_HANDLER(Extract)
+FM_WRITE_HANDLER(Thumbnail)
+#undef FM_WRITE_HANDLER
+
 int FM_OnLoad(XAdminPluginHandle* out_handle)
 {
 	if ( out_handle ) G_FMHandle = *out_handle;
@@ -1012,6 +1035,8 @@ int FM_OnStart(XAdminPluginHandle handle)
 	XAdminAuthDecl auth;
 
 	G_FMHandle = handle;
+	G_FMFiles = xrtRWLockCreate();
+	if (!G_FMFiles) return -1;
 
 	memset(&authGroup, 0, sizeof(authGroup));
 	authGroup.scope = XADMIN_AUTH_SCOPE_ADMIN;
@@ -1031,20 +1056,23 @@ int FM_OnStart(XAdminPluginHandle handle)
 	const XAdminRouteDecl routes[] = {
 		{"/admin/view/plugin/filemanager", FM_Req_ViewPage, true, true, iAuthId},
 		{"/admin/api/plugin/filemanager/list", FM_Req_ApiList, true, true, iAuthId},
-		{"/admin/api/plugin/filemanager/upload", FM_Req_ApiUpload, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/upload", FM_WriteUpload, true, true, iAuthId},
 		{"/admin/api/plugin/filemanager/download", FM_Req_ApiDownload, true, true, iAuthId},
-		{"/admin/api/plugin/filemanager/create", FM_Req_ApiCreate, true, true, iAuthId},
-		{"/admin/api/plugin/filemanager/delete", FM_Req_ApiDelete, true, true, iAuthId},
-		{"/admin/api/plugin/filemanager/copy", FM_Req_ApiCopy, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/create", FM_WriteCreate, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/delete", FM_WriteDelete, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/copy", FM_WriteCopy, true, true, iAuthId},
 		{"/admin/api/plugin/filemanager/content", FM_Req_ApiContent, true, true, iAuthId},
-		{"/admin/api/plugin/filemanager/save", FM_Req_ApiSave, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/save", FM_WriteSave, true, true, iAuthId},
 		{"/admin/api/plugin/filemanager/image", FM_Req_ApiImage, true, true, iAuthId},
-		{"/admin/api/plugin/filemanager/thumbnail", FM_Req_ApiThumbnail, true, true, iAuthId},
-		{"/admin/api/plugin/filemanager/compress", FM_Req_ApiCompress, true, true, iAuthId},
-		{"/admin/api/plugin/filemanager/extract", FM_Req_ApiExtract, true, true, iAuthId}
+		{"/admin/api/plugin/filemanager/thumbnail", FM_WriteThumbnail, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/compress", FM_WriteCompress, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/extract", FM_WriteExtract, true, true, iAuthId}
 	};
 	for (size_t i = 0; i < sizeof(routes)/sizeof(routes[0]); i++) {
-		if (XAdmin_RegisterRoute(handle, &routes[i], NULL) != 0) return -1;
+		const XAdminRouteDecl* route = &routes[i];
+		int rc = route->proc == FM_Req_ApiList ? XAdmin_RegisterParallelReadRoute(handle, route)
+			: XAdmin_RegisterRoute(handle, route, NULL);
+		if (rc != 0) return -1;
 	}
 
 	memset(&menu, 0, sizeof(menu));
@@ -1105,6 +1133,8 @@ void FM_OnStop(XAdminPluginHandle handle)
 {
 	(void)handle;
 	G_FMHandle = NULL;
+	if (G_FMFiles) xrtRWLockDestroy(G_FMFiles);
+	G_FMFiles = NULL;
 	printf("[filemanager] stopped\n");
 }
 
