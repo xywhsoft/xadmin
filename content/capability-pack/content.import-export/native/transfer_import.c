@@ -5,7 +5,6 @@ typedef enum ImportMode { IMPORT_INSERT, IMPORT_UPDATE, IMPORT_SKIP } ImportMode
 typedef struct ImportRequest {
 	const xvalue* items;
 	const char* name;
-	const char* modeName;
 	ImportMode mode;
 	int total, success, failures;
 	bool commit;
@@ -16,14 +15,12 @@ typedef struct ImportRequest {
 static const char* Import_Read(ImportRequest* import, const xvalue* body)
 {
 	import->items = ValueGet(body, "items");
-	import->name = ValueText(body, "sourceName");
-	if (Transfer_Blank(import->name)) import->name = import->commit ? "json-import" : "json-preview";
-	import->modeName = ValueText(body, "conflictMode");
-	if (Transfer_Blank(import->modeName) || !strcmp(import->modeName, "insert")) {
-		import->mode = IMPORT_INSERT;
-		import->modeName = "insert";
-	} else if (!strcmp(import->modeName, "update")) import->mode = IMPORT_UPDATE;
-	else if (!strcmp(import->modeName, "skip")) import->mode = IMPORT_SKIP;
+	import->name = Transfer_Option(body, "sourceName", import->commit ? "json-import" : "json-preview");
+	const char* mode = Transfer_Option(body, "conflictMode", "insert");
+	if (!import->name || !mode) return "sourceName and conflictMode must be valid text";
+	if (!strcmp(mode, "insert")) import->mode = IMPORT_INSERT;
+	else if (!strcmp(mode, "update")) import->mode = IMPORT_UPDATE;
+	else if (!strcmp(mode, "skip")) import->mode = IMPORT_SKIP;
 	else return "conflictMode must be insert, update, or skip";
 	if (xrtValueType(import->items) != XVALUE_ARRAY || (import->commit && !ValueBool(body, "confirm")))
 		return import->commit ? "confirm=true and items array are required" : "items array is required";

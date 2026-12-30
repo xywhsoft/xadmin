@@ -230,6 +230,14 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
             return [rows('SELECT COUNT(*) FROM ' + table) for table in tables]
 
         baseline = counts()
+        for bad in ({'conflictMode': 'update\0other'}, {'conflictMode': False},
+                    {'sourceName': 'test\0suffix'}, {'sourceName': None}):
+            payload = dict(items=[{'id': beta, 'title': 'unwanted edit'}], confirm=True, **bad)
+            for path in ('preview', 'commit'):
+                api('POST', transfer + '/import/' + path, payload, ok=False)
+            if 'sourceName' in bad:
+                api('POST', transfer + '/import/stage', payload, ok=False)
+        assert rows('SELECT title FROM content_item WHERE id=?', (beta,)) == [('edited beta',)]
         # Only an omitted field list or [] may select all fields.
         for fields in (None, 'title', ['title', 7], ['title\0suffix']):
             for path in ('field-plan', 'export/json', 'import/preview', 'import/commit'):

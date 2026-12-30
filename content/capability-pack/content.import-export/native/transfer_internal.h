@@ -36,6 +36,16 @@ xvalue* Transfer_ImportFields(const TransferSelection* selection, const xvalue* 
 xvalue* Transfer_ExportFields(const TransferSelection* selection, TransferPage* page);
 
 bool Transfer_Blank(const char* text);
+
+static inline const char* Transfer_Option(const xvalue* body, const char* key, const char* fallback)
+{
+	const xvalue* field = ValueGet(body, key);
+	xstrview value;
+	if (!field) return fallback;
+	if (!xrtValueGetString(field, &value) || memchr(value.Data, 0, value.Size)) return NULL;
+	return Transfer_Blank(value.Data) ? fallback : value.Data;
+}
+
 xvalue* Transfer_Body(XS_RequestObject req, XS_ResponseObject resp);
 int64 Transfer_SaveImport(const char* name, const char* status, int total, int good, int failed,
 	const char* report, const xvalue* session);

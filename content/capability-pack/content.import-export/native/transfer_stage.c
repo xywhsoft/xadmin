@@ -158,10 +158,10 @@ void Transfer_Stage(XS_ServerObject server, XS_HostObject host, XS_RequestObject
 	(void)server; (void)host;
 	xvalue* body = Transfer_Body(req, resp);
 	if (!body) return;
-	const char* name = ValueText(body, "sourceName");
+	const char* name = Transfer_Option(body, "sourceName", "staged-upload");
 	xvalue* reply = ValueObject();
-	bool ok = reply && Pack_Exec(TransferDb, "BEGIN IMMEDIATE");
-	if (ok) ok = Pack_Commit(TransferDb, Transfer_WriteStage(req, Transfer_Blank(name) ? "staged-upload" : name, reply, session));
+	bool ok = name && reply && Pack_Exec(TransferDb, "BEGIN IMMEDIATE");
+	if (ok) ok = Pack_Commit(TransferDb, Transfer_WriteStage(req, name, reply, session));
 	xrtValueRelease(body);
 	if (!ok) { xrtValueRelease(reply); reply = NULL; }
 	Pack_Reply(resp, 200, reply, ok, ok ? "import payload staged" : "could not stage import payload");
