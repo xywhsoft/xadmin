@@ -92,6 +92,20 @@ def exercise(site, port):
 
         target = root / 'target'
         target.mkdir()
+        assert not create('new\0suffix', 1) and not (source / 'new').exists()
+        assert not api('create', dict(folderPath='source\0suffix', fileName='new', isfile=1))['result']
+        assert not (source / 'new').exists()
+        assert not api('save', dict(path='source/marker\0suffix', content='changed'))['result']
+        assert not api('copy', dict(targetPath='target\0suffix', items=[dict(sourcePath='source/marker')]))['result']
+        assert not api('copy', dict(targetPath='target', items=[
+            dict(sourcePath='source/marker\0suffix'), dict(sourcePath='source/item0')]))['result']
+        assert [f.name for f in target.iterdir()] == ['item0']
+        assert not api('delete', dict(folderPath='source\0suffix', items=[dict(name='marker')]))['result']
+        assert not api('delete', dict(folderPath='source', items=[dict(name='marker\0suffix'), dict(name='item0')]))['result']
+        assert not (source / 'item0').exists() and (source / 'marker').read_bytes() == b'filemanager-fixture'
+        (target / 'item0').unlink()
+        print('PASS complete path fields and independent valid batch items')
+
         (source / 'item3/child').write_bytes(b'child')
         directory = dict(sourcePath='source/item3', isdir=1)
         entry = dict(sourcePath='source/marker', isdir=0)

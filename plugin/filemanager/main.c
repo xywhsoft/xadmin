@@ -442,7 +442,6 @@ static bool FM_Flag(const xvalue* form, const char* key)
 void FM_Req_ApiCreate(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblForm;
-	str sName, sFolderPath;
 	str sPath, sPathName;
 
 	(void)objServer; (void)objHost; (void)objSession;
@@ -450,21 +449,21 @@ void FM_Req_ApiCreate(XS_ServerObject objServer, XS_HostObject objHost, XS_Reque
 	tblForm = FM_ParseJsonBody(objReq);
 	if ( !tblForm ) { FM_SendError(objResp, 400, "invalid json"); return; }
 
-	sName = ValueText(tblForm, "fileName");
-	sFolderPath = ValueText(tblForm, "folderPath");
+	const char* sName = XP_Text(tblForm, "fileName", SIZE_MAX);
+	const char* sFolderPath = XP_Text(tblForm, "folderPath", SIZE_MAX);
 	if ( !sName || !sName[0] || !sFolderPath ) {
 		xrtValueRelease(tblForm);
 		FM_SendError(objResp, 400, "fileName and folderPath required");
 		return;
 	}
 
-	if ( !FM_IsPathSafe((char*)sFolderPath) || !FM_IsPathSafe((char*)sName) ) {
+	if ( !FM_IsPathSafe(sFolderPath) || !FM_IsPathSafe(sName) ) {
 		xrtValueRelease(tblForm);
 		FM_SendError(objResp, 400, "invalid path");
 		return;
 	}
 
-	sPath = FM_ResolvePath((char*)sFolderPath);
+	sPath = FM_ResolvePath(sFolderPath);
 	if ( !sPath || !xrtDirExists(sPath) ) {
 		if ( sPath ) xrtFree(sPath);
 		xrtValueRelease(tblForm);
@@ -492,7 +491,7 @@ void FM_Req_ApiCreate(XS_ServerObject objServer, XS_HostObject objHost, XS_Reque
 static bool FM_ApplyItem(const xvalue* item, const char* target, bool deleting, bool cut)
 {
 	if ( xrtValueType(item) != XVALUE_OBJECT ) return false;
-	const char* path = ValueText(item, deleting ? "name" : "sourcePath");
+	const char* path = XP_Text(item, deleting ? "name" : "sourcePath", SIZE_MAX);
 	if ( !path || !*path || !strcmp(path, ".") || !FM_IsPathSafe(path) ) return false;
 	bool directory = FM_Flag(item, "isdir");
 	if ( deleting ) {
@@ -523,7 +522,7 @@ static void FM_Batch(XS_RequestObject req, XS_ResponseObject resp, bool deleting
 {
 	xvalue* form = FM_ParseJsonBody(req);
 	if ( !form ) { FM_SendError(resp, 400, "invalid json"); return; }
-	const char* folder = ValueText(form, deleting ? "folderPath" : "targetPath");
+	const char* folder = XP_Text(form, deleting ? "folderPath" : "targetPath", SIZE_MAX);
 	xvalue* items = ValueGet(form, "items");
 	str base = NULL;
 	if ( !FM_IsPathSafe(folder) ) {
@@ -603,7 +602,7 @@ void FM_Req_ApiContent(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 void FM_Req_ApiSave(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblForm;
-	str sRelPath, sPath;
+	str sPath;
 	xstrview content;
 
 	(void)objServer; (void)objHost; (void)objSession;
@@ -611,14 +610,14 @@ void FM_Req_ApiSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Request
 	tblForm = FM_ParseJsonBody(objReq);
 	if ( !tblForm ) { FM_SendError(objResp, 400, "invalid json"); return; }
 
-	sRelPath = ValueText(tblForm, "path");
+	const char* sRelPath = XP_Text(tblForm, "path", SIZE_MAX);
 	if ( !FM_IsPathSafe(sRelPath) || !xrtValueGetString(ValueGet(tblForm, "content"), &content) ) {
 		xrtValueRelease(tblForm);
 		FM_SendError(objResp, 400, "invalid path or content");
 		return;
 	}
 
-	sPath = FM_ResolvePath((char*)sRelPath);
+	sPath = FM_ResolvePath(sRelPath);
 	if ( !sPath || !xrtFileExists(sPath) || xrtDirExists(sPath) ) {
 		if ( sPath ) xrtFree(sPath);
 		xrtValueRelease(tblForm);
