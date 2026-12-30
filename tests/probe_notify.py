@@ -517,8 +517,11 @@ def main(tls=False):
         send('all\0invalid', ok=False)
         send('groups', '2\0,1', ok=False)
         send('users', f'{mid}\0,9101', ok=False)
+        for ids in (f'{mid},9101', f'{mid}\n9101', f'{mid}.9101', f'-{mid}', f'{mid}x', '9223372036854775808'):
+            for mail in (False, True):
+                send('single', ids, mail=mail, ok=False)
         assert counts() == before
-        assert send('single', str(mid))['recipientCount'] == 1
+        assert send('single', f'  00{mid}\n')['recipientCount'] == 1
         send('users', '9102 9103 9223372036854775808', ok=False)
         for kind, ids, expected in [('all', '', sorted([mid, 9101, 9104])),
                                     ('groups', f'2,2 {group}', [9101, 9104, mid]),

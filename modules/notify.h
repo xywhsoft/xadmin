@@ -90,12 +90,15 @@ static sqlite3_stmt* Notify_RecipientQuery(const char* select, const char* join,
 static sqlite3_stmt* Notify_OpenRecipients(const char* sendType, const char* memberIds, const char* groupIds,
 	sqlite3_stmt** insert)
 {
-	bool all = sendType && !strcmp(sendType, "all");
-	bool groups = sendType && !strcmp(sendType, "groups");
+	if (!sendType) return NULL;
+	bool all = !strcmp(sendType, "all");
+	bool groups = !strcmp(sendType, "groups");
 	char* json = NULL;
 	size_t size = 0;
 	if (!all) {
-		if (!groups && (!sendType || (strcmp(sendType, "single") && strcmp(sendType, "users")))) return NULL;
+		if (!strcmp(sendType, "single")) {
+			if (Util_ParseI64(memberIds) <= 0) return NULL;
+		} else if (!groups && strcmp(sendType, "users")) return NULL;
 		json = Notify_IDJson(NULL, groups ? groupIds : memberIds, &size);
 		if (!json) return NULL;
 	}
