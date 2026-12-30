@@ -41,25 +41,36 @@ void Request_View_Home(XS_ServerObject objServer, XS_HostObject objHost, XS_Requ
 // 无权限者可见入口名，点入由路由层 403 拦截）
 void Request_Menu(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	if ( (xsReqMethodID(objReq) == XHTTP_METHOD_GET) ) {
-		
-		// 从数据库动态获取菜单树
-		xvalue* arrMenu = Menu_BuildTree();
-		
-		// 生成 JSON 并返回
-		size_t iRetSize = 0;
-		char* sRet = Http_JsonBody(objResp, arrMenu, &iRetSize);
-		xrtValueRelease(arrMenu);
-		if (sRet) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, sRet, iRetSize);
-		else xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Menu unavailable\"}", 0);
-		xrtFree(sRet);
-		
-	} else {
-		
-		// 其他请求方法返回 404 页面
+	if (xsReqMethodID(objReq) != XHTTP_METHOD_GET) {
 		LoadPage(objResp, 404, HTTP_CT_HTML, "status/404.html");
-		
+		return;
 	}
+
+	/* 先读版本再构树，避免给旧树标上并发提交后的版本。请求锁保护缓存至响应复制完毕。 */
+	sqlite3_stmt* stmt = stmt_menu_version;
+	int64 version[3];
+	bool cache = !objResp->deferred && stmt && sqlite3_get_autocommit(G_DB) && sqlite3_step(stmt) == SQLITE_ROW;
+	if (cache) {
+		for (int i = 0; i < 3; i++) version[i] = sqlite3_column_int64(stmt, i);
+	}
+	if (stmt) sqlite3_reset(stmt);
+	if (cache && menuCache.json && !memcmp(version, menuCache.version, sizeof(version)) &&
+		menuCache.size <= Http_JsonConfig(objResp).MaxOutputBytes) {
+		xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, menuCache.json, menuCache.size);
+		return;
+	}
+	xvalue* tree = Menu_BuildTree();
+	size_t size = 0;
+	char* json = Http_JsonBody(objResp, tree, &size);
+	xrtValueRelease(tree);
+	if (json) xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, json, size);
+	else xsHttpReplyAuto(objResp, 500, HTTP_CT_JSON, "{\"result\":false,\"message\":\"Menu unavailable\"}", 0);
+	if (cache && json && size <= 1024u * 1024u) {
+		xrtFree(menuCache.json);
+		menuCache.json = json;
+		menuCache.size = size;
+		memcpy(menuCache.version, version, sizeof(version));
+	} else xrtFree(json);
 }
 
 

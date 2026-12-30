@@ -179,7 +179,9 @@ def check_menu_tree(port, db, cookie):
     rows = {row['id']: row for row in edit('GET')}
     assert rows[root]['title'] == 'root' and rows[root+1]['parent'] == root
     assert request(port, 'GET', f'/admin/view/option/menu/edit?id={root+1}', cookie=cookie)[0] == 200
+    assert request(port, 'GET', '/admin/menu', cookie=cookie)[2] == raw
     edit('PUT', dict(rows[root], title='updated'))
+    assert json.loads(request(port, 'GET', '/admin/menu', cookie=cookie)[2])[2]['title'] == 'updated'
     edit('POST', dict(parent=root, title='added', type=1, visible=1))
     edit('DELETE', query=f'?id={root}', expected=False)
     edit('DELETE', query=f'?id={root+1}x', expected=False)

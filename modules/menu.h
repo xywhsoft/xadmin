@@ -4,7 +4,12 @@
 #define MENU_OPTION_LINKS "isDelete=0 AND href GLOB '" MENU_OPTION_PATH "[?]file=*'"
 
 static sqlite3_stmt *stmt_menu_all, *stmt_menu_get, *stmt_menu_add, *stmt_menu_put;
-static sqlite3_stmt *stmt_menu_del, *stmt_menu_chk, *stmt_menu_tree;
+static sqlite3_stmt *stmt_menu_del, *stmt_menu_chk, *stmt_menu_tree, *stmt_menu_version;
+static struct {
+	int64 version[3];
+	char* json;
+	size_t size;
+} menuCache;
 
 /* 只接受沿未删除父节点能到达根的路径。移动时截断经过自身的路径，UNION 终止旧环。 */
 #define MENU_PARENT_OK(exclude) "(?1=0 OR ?12 OR EXISTS(WITH RECURSIVE chain(id) AS (VALUES(?1) UNION " \
@@ -214,6 +219,10 @@ static bool Menu_Init(void)
 	printf("        Menu_Init \n");
 	if (sqlite3_exec(G_DB, "CREATE INDEX IF NOT EXISTS idx_menu_option ON menu(href,sort) WHERE " MENU_OPTION_LINKS,
 		NULL, NULL, NULL) != SQLITE_OK) printf("[menu] option index: %s\n", sqlite3_errmsg(G_DB));
+	/* 分别检测本连接的数据写入、其他连接的提交及表结构变化。
+	 * 版本查询不可用时仍逐次构建菜单。 */
+	sqlite3_prepare_v2(G_DB, "SELECT total_changes(),data_version,schema_version "
+		"FROM pragma_data_version,pragma_schema_version", -1, &stmt_menu_version, NULL);
 	return Menu_CompileSQL();
 }
 
@@ -230,4 +239,7 @@ void Menu_Unit()
 	sqlite3_finalize(stmt_menu_del);
 	sqlite3_finalize(stmt_menu_chk);
 	sqlite3_finalize(stmt_menu_tree);
+	sqlite3_finalize(stmt_menu_version);
+	xrtFree(menuCache.json);
+	menuCache.json = NULL;
 }
