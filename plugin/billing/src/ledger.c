@@ -64,6 +64,34 @@ static bool Billing_Allocation(const char* request_id,int64_t bucket,int64_t amo
     sqlite3_stmt* s=XP_SQL(G_DB,"INSERT INTO allocation(request_id,credit_id,amount) VALUES(?,?,?)");
     XP_Bind(s,1,request_id);if(s){sqlite3_bind_int64(s,2,bucket);sqlite3_bind_int64(s,3,amount);}return Billing_WriteOne(s);
 }
+/* Read just enough buckets in spend order. Close the cursor before updating credit. */
+static bool Billing_HoldCredit(const XBillingReservation* r,int64_t now,int64_t* remaining)
+{
+    typedef struct { int64_t id,amount; } Bucket;
+    xarray buckets={0};
+    sqlite3_stmt* s=XP_SQL(G_DB,"SELECT id,balance-reserved FROM credit WHERE member_id=? AND balance>0 "
+        "AND balance>reserved AND (expires_at=0 OR expires_at>?) ORDER BY " BILLING_EXPIRY ",id");
+    bool ok=s && sqlite3_bind_int64(s,1,r->member_id)==SQLITE_OK && sqlite3_bind_int64(s,2,now)==SQLITE_OK &&
+        xrtArrayInit(&buckets,sizeof(Bucket));
+    while(ok && *remaining){
+        int rc=sqlite3_step(s);
+        if(rc==SQLITE_DONE)break;
+        if(rc!=SQLITE_ROW){ok=false;break;}
+        Bucket part={sqlite3_column_int64(s,0),sqlite3_column_int64(s,1)};
+        if(part.amount>*remaining)part.amount=*remaining;
+        ok=part.amount>0 && xrtArrayPush(&buckets,&part);
+        if(ok)*remaining-=part.amount;
+    }
+    if(sqlite3_finalize(s)!=SQLITE_OK)ok=false;
+    for(size_t i=0;ok && i<buckets.Count;i++){
+        Bucket* part=xrtArrayGet(&buckets,i);
+        s=XP_SQL(G_DB,"UPDATE credit SET reserved=reserved+?1 WHERE id=?2 AND balance-reserved>=?1");
+        if(s){sqlite3_bind_int64(s,1,part->amount);sqlite3_bind_int64(s,2,part->id);}
+        ok=Billing_WriteOne(s) && Billing_Allocation(r->request_id,part->id,part->amount);
+    }
+    xrtArrayUnit(&buckets);
+    return ok;
+}
 static int Billing_Reserve(const XBillingReservation* r)
 {
     int64_t now=(int64_t)time(NULL);
@@ -81,16 +109,8 @@ static int Billing_Reserve(const XBillingReservation* r)
     s=XP_SQL(G_DB,"INSERT INTO reservation(request_id,member_id,amount,service,model,state,expires_at,created_at)VALUES(?,?,?,?,?,'reserved',?,?)");
     XP_Bind(s,1,r->request_id);if(s){sqlite3_bind_int64(s,2,r->member_id);sqlite3_bind_int64(s,3,r->amount);
         sqlite3_bind_int64(s,6,r->expires_at);sqlite3_bind_int64(s,7,now);}XP_Bind(s,4,r->service);XP_Bind(s,5,r->model);
-    bool ok=Billing_WriteOne(s);int64_t remaining=r->amount;
-    s=ok?XP_SQL(G_DB,"SELECT id,balance-reserved AS available FROM credit WHERE member_id=? AND balance>0 "
-        "AND balance>reserved AND (expires_at=0 OR expires_at>?) ORDER BY " BILLING_EXPIRY ",id"):NULL;
-    if(s){sqlite3_bind_int64(s,1,r->member_id);sqlite3_bind_int64(s,2,now);}xvalue* buckets=XP_Rows(s);ok=ok && buckets;
-    uint32 i;for(i=0;ok && remaining>0 && i<ValueCount(buckets);i++){
-        xvalue* bucket=xrtValueArrayGet(buckets,i);int64_t id=ValueInt(bucket,"id"),amount=ValueInt(bucket,"available");if(amount>remaining)amount=remaining;
-        s=XP_SQL(G_DB,"UPDATE credit SET reserved=reserved+? WHERE id=? AND balance-reserved>=?");
-        if(s){sqlite3_bind_int64(s,1,amount);sqlite3_bind_int64(s,2,id);sqlite3_bind_int64(s,3,amount);}
-        ok=Billing_WriteOne(s) && Billing_Allocation(r->request_id,id,amount);remaining-=amount;
-    }xrtValueRelease(buckets);
+    int64_t remaining=r->amount;
+    bool ok=Billing_WriteOne(s) && (!remaining || Billing_HoldCredit(r,now,&remaining));
     if(ok && remaining){
         s=XP_SQL(G_DB,"UPDATE account SET reserved=reserved+? WHERE member_id=? AND cash-reserved>=?");
         if(s){sqlite3_bind_int64(s,1,remaining);sqlite3_bind_int64(s,2,r->member_id);sqlite3_bind_int64(s,3,remaining);}

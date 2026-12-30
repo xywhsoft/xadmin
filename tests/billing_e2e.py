@@ -178,6 +178,25 @@ def main():
         sql(db,"UPDATE allocation SET charged=3 WHERE request_id='request.1'")
         mutate('/admin/billing/refund',refund);mutate('/admin/billing/refund',refund)
         assert account()['cash_micros']==2230000
+        # Spend by expiry, then id. Permanent and maximum-expiry credits tie.
+        soon=int(time.time())+600
+        for i,expires in enumerate((0,soon,soon,2**63-1)):
+            mutate('/admin/billing/grant',dict(member_id=owner,amount_micros=100,expires_at=expires,
+                                              operation_id=f'part.{i}',reason='split'))
+        operation('reserve','split.zero')
+        operation('finalize','split.zero')
+        assert not sql(db,"SELECT 1 FROM allocation WHERE request_id='split.zero'")
+        with ignored("INSERT ON allocation WHEN NEW.request_id='split.fail' AND NEW.amount=50"):
+            operation('reserve','split.fail',250,status=503)
+        operation('reserve','split.hold',250)
+        assert sql(db,"SELECT operation_id,reserved FROM credit WHERE source='split' ORDER BY id")==[
+            ('part.0',50),('part.1',100),('part.2',100),('part.3',0)]
+        operation('reserve','split.rest',150)
+        assert account()['credit_reserved_micros']==400
+        operation('finalize','split.hold',250)
+        operation('finalize','split.rest',150)
+        assert account()['credit_micros']==0 and account()['cash_micros']==2230000
+
         grant={'member_id':owner,'amount_micros':1000000,'expires_at':int(time.time())+3600,'operation_id':'grant.1','reason':'Test credit'}
         with ignored('INSERT ON credit'):
             mutate('/admin/billing/grant',grant,status=409)
