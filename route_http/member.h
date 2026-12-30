@@ -271,11 +271,12 @@ void Request_Member_User_Balance(XS_ServerObject objServer, XS_HostObject objHos
 		xvalue* tblForm = JsonParseN((str)xsReqBody(objReq), xsReqBodyLen(objReq));
 		if ( xrtValueType(tblForm) != XVALUE_OBJECT ) { xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": false, \"message\": \"无效的请求数据！\"}", 0); xrtValueRelease(tblForm); return; }
 		int64 memberId = ValueInt(tblForm, "id");
-		int type = ValueInt(tblForm, "type");
+		int type = 0;
 		int64 amount = ValueInt(tblForm, "amount");
-		str remark = ValueText(tblForm, "remark");
-		str operator = ValueText(objSession, "user");
-		bool bOK = Member_ChangeBalance(memberId, type, amount, remark, operator);
+		const char* remark = NULL;
+		bool bOK = amount != 0 && Http_OptionalInt(tblForm, "type", &type) &&
+			Http_OptionalText(tblForm, "remark", &remark) &&
+			Member_ChangeBalance(memberId, type, amount, remark, ValueText(objSession, "user"));
 		xrtValueRelease(tblForm);
 		if ( bOK ) {
 			xsHttpReplyAuto(objResp, 200, HTTP_CT_JSON, "{\"result\": true, \"message\": \"余额调整成功！\"}", 0);

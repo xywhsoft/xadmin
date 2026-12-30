@@ -646,6 +646,12 @@ def checks(port, target, cookie, login_path, request, client_hash, admin, passwo
             assert access(cookie) == 503
             assert request(port, 'GET', '/admin/menu', cookie=cookie)[0] == 200
         assert snapshot('member') == before_member and snapshot('memberBalanceLog') == before_logs
+    # No zero-value ledger entries, truncated reasons or wrapped debit codes.
+    for fields in (dict(amount=0), dict(amount=1.8), dict(amount='3'), dict(type='2'),
+                   dict(type=2**32+2), dict(type=2-2**32), dict(remark='a\0b')):
+        call('POST', balance_path, dict(payload, **fields), success=False)
+    call('POST', balance_path, {'id': member_id}, success=False)
+    assert snapshot('member') == before_member and snapshot('memberBalanceLog') == before_logs
     # A failed balance ledger insert must roll back the preceding balance update.
     with fail('memberBalanceLog', 'INSERT'):
         call('POST', balance_path, payload, success=False)

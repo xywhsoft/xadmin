@@ -1,3 +1,4 @@
+#include <limits.h>
 /* 保留 v1 业务处理函数的参数形式，集中接入新版 XS_HttpReq。
  * 一个请求一个栈上视图；不使用线程局部/全局的“当前请求”。
  * path/query/body 等字符串只在处理函数返回之前有效。
@@ -77,6 +78,27 @@ static char* Http_JsonBody(XS_ResponseObject resp, const xvalue* data, size_t* s
 		xrtJsonWriterTake(writer, size) : NULL;
 	xrtJsonWriterFree(writer);
 	return json;
+}
+
+/* 缺省字段保持原默认值。显式提供的字段不能截短或溢出后再保存。 */
+static bool Http_OptionalText(const xvalue* body, const char* key, const char** out)
+{
+	xvalue* value = ValueGet(body, key);
+	if (!value || xrtValueType(value) == XVALUE_NULL) return true;
+	xstrview text;
+	if (!xrtValueGetString(value, &text) || memchr(text.Data, 0, text.Size)) return false;
+	*out = text.Data;
+	return true;
+}
+
+static bool Http_OptionalInt(const xvalue* body, const char* key, int* out)
+{
+	xvalue* value = ValueGet(body, key);
+	int64 n;
+	if (!value) return true;
+	if (!xrtValueGetInt(value, &n) || n < INT_MIN || n > INT_MAX) return false;
+	*out = (int)n;
+	return true;
 }
 
 /* SDK callers keep bounded copies. Host callers can take ownership of a

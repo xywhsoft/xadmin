@@ -123,6 +123,10 @@ def main():
         print('PASS concurrent wallet snapshot, atomic expiry and first read after cutover')
         def change(kind,amount):
             return call('POST',balance_path,{'id':owner,'type':kind,'amount':amount,'remark':'admin test'},admin)[2]['result']
+        before=snapshot()
+        for invalid in (dict(type=2**32+2),dict(type='2'),dict(remark='partial\0reason')):
+            assert not call('POST',balance_path,dict(id=owner,amount=25,**invalid),admin)[2]['result']
+        assert snapshot()==before
         assert change(2,30) and account()['cash_micros']==930000
         assert change(2,-10) and account()['cash_micros']==830000
         before=snapshot()
