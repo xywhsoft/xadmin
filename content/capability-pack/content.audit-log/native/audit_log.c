@@ -131,7 +131,7 @@ bool AuditLog_Record(const char* target, int64 id, const char* action, const cha
 	bool ok = AuditText(stmt, 1, target) && sqlite3_bind_int64(stmt, 2, id) == SQLITE_OK &&
 		AuditText(stmt, 3, action) && AuditText(stmt, 4, summary) && AuditText(stmt, 5, detail ? detail : "{}") &&
 		AuditText(stmt, 6, operatorType) && sqlite3_bind_int64(stmt, 7, operatorId) == SQLITE_OK && AuditText(stmt, 8, ip) &&
-		sqlite3_bind_int64(stmt, 9, xrtNow()) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
+		sqlite3_bind_int64(stmt, 9, xrtNow()) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(Audit.db) == 1;
 	AuditReset(stmt);
 	return ok;
 }

@@ -85,12 +85,16 @@ def main():
 
             with closing(sqlite3.connect(database)) as db:
                 with db:
-                    db.execute("CREATE TRIGGER reject_audit BEFORE INSERT ON content_audit_log BEGIN SELECT RAISE(ABORT,'test'); END")
-                call('POST', api + '/save', {'data': {'title': 'Must roll back'}}, success=False)
-                assert db.execute("SELECT count(*) FROM content_item WHERE title='Must roll back'").fetchone()[0] == 0
-                with db:
-                    db.execute('DROP TRIGGER reject_audit')
                     db.execute("INSERT INTO content_audit_log(action,create_time) VALUES('old',1)")
+                for failure in ("ABORT,'test'", "IGNORE"):
+                    db.execute(f"CREATE TRIGGER reject_audit BEFORE INSERT ON content_audit_log BEGIN SELECT RAISE({failure}); END")
+                    call('POST', api + '/save', {'data': {'title': 'Must roll back'}}, success=False)
+                    assert not db.execute("SELECT 1 FROM content_item WHERE title='Must roll back'").fetchone()
+                    call('POST', audit + '/cleanup', {'beforeTime': 2, 'limit': 1}, success=False)
+                    assert db.execute("SELECT 1 FROM content_audit_log WHERE action='old'").fetchone()
+                    assert not db.execute("SELECT 1 FROM content_background_task WHERE task_type='content.audit.cleanup'").fetchone()
+                    db.execute('DROP TRIGGER reject_audit')
+                with db:
                     db.execute("CREATE TRIGGER reject_task BEFORE INSERT ON content_background_task BEGIN SELECT RAISE(ABORT,'test'); END")
                 call('POST', audit + '/cleanup', {'beforeTime': 2, 'limit': 1}, success=False)
                 assert db.execute("SELECT count(*) FROM content_audit_log WHERE action='old'").fetchone()[0] == 1
