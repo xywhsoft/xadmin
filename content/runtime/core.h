@@ -83,7 +83,8 @@ static bool Core_MigratePacks(sqlite3* db, const ContentPackMigration* migration
 			if (sqlite3_set_authorizer(db, NULL, NULL) != SQLITE_OK) ok = false;
 			ok = ok && sqlite3_bind_text(record, 1, migration->package, -1, SQLITE_STATIC) == SQLITE_OK &&
 				sqlite3_bind_int64(record, 2, migration->version) == SQLITE_OK &&
-				sqlite3_bind_text(record, 3, migration->digest, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_step(record) == SQLITE_DONE;
+				sqlite3_bind_text(record, 3, migration->digest, -1, SQLITE_STATIC) == SQLITE_OK &&
+				sqlite3_step(record) == SQLITE_DONE && sqlite3_changes(db) == 1;
 			sqlite3_reset(record);
 		}
 		if (!ok) printf("[content] package migration failed: %s/%lld\n", migration->package, (long long)migration->version);

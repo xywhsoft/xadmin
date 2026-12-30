@@ -159,6 +159,13 @@ void TestCommentDirectSave(XS_ServerObject server, XS_HostObject host, XS_Reques
 
             call('POST', '/admin/content/pack/options', {'packId': code_pack, 'options': {'expectedScore': 99, 'globalOption': True}})
             call('POST', '/admin/content/save', model)
+            # The schema creates tables unconditionally. A lost marker must roll it back before retry.
+            original = schema.read_bytes()
+            schema.write_bytes(original + b'CREATE TRIGGER omit_version BEFORE INSERT ON content_pack_migration '
+                                          b'BEGIN SELECT RAISE(IGNORE); END;')
+            build()
+            call('POST', '/admin/plugin/enable', {'name': model_id}, success=False)
+            schema.write_bytes(original)
             output = json.loads(build()['data']['outputJson'])['files']
             prefix = f'generated/packs/{code_pack}/'
             private_files = ['code/score.c', 'code/comment.h', 'code/comment.c', 'view/comment.html', 'schema.sql']
