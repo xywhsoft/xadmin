@@ -322,6 +322,12 @@ def main():
             assert len(dates) == 5, b
             assert days == '*' or all(d.tm_mday % 3 == 1 for d in dates), b
             assert weekdays == '*' or all(d.tm_wday in (6, 1, 3, 5) for d in dates), b
+        # Keep Sunday as the last day when stepping from Friday.
+        for days, allowed in [('5-7', {4, 5, 6}), ('5-7/2', {4, 6}), ('7-7', {6}), ('7-1', {6, 0}), ('0-7', None)]:
+            s, _, b = r(PORT, 'POST', '/admin/sched/preview', {
+                'scheduleType': 'cron', 'cronExpr': f'0 0 12 * * {days}'}, cookie=ck)
+            dates = [time.localtime(row['at'] // 1000000).tm_wday for row in json.loads(b)['data']]
+            assert len(dates) == 5 and (set(dates) == allowed if allowed else len(set(dates)) == 5), b
         # 预览间隔
         s, _, b = r(PORT, 'POST', '/admin/sched/preview', {
             'scheduleType': 'interval', 'intervalValue': 30, 'intervalUnit': 'second',

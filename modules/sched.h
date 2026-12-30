@@ -156,8 +156,7 @@ static bool Sched_ParseCronNumber(const char* text, int min, int max, bool weekd
 
 	if (!text || !text[0]) return false;
 	v = atoi(text);
-	if (weekday && v == 7) v = 0;
-	if (v < min || v > max) return false;
+	if (v < min || v > (weekday ? 7 : max)) return false;
 	*value = v;
 	return true;
 }
@@ -185,11 +184,13 @@ static bool Sched_ParseCronField(char* field, bool* allowed, int min, int max, b
 		if (strcmp(part, "*") == 0) {
 			start = min; end = max; *wildcard = true;
 		} else if (dash) {
-			int vs, ve;
 			*dash = '\0';
-			if (!Sched_ParseCronNumber(part, min, max, weekday, &vs)
-				|| !Sched_ParseCronNumber(dash + 1, min, max, weekday, &ve) || ve < vs) return false;
-			start = vs; end = ve;
+			if (!Sched_ParseCronNumber(part, min, max, weekday, &start)
+				|| !Sched_ParseCronNumber(dash + 1, min, max, weekday, &end)) return false;
+			/* Apply the Sunday alias after stepping through a range ending in 7.
+			 * Keep the existing 7-1 through 7-6 shorthand for a Sunday start. */
+			if (weekday && start == 7 && end < 7) start = 0;
+			if (end < start) return false;
 		} else {
 			int v;
 			if (!Sched_ParseCronNumber(part, min, max, weekday, &v)) return false;
@@ -197,7 +198,7 @@ static bool Sched_ParseCronField(char* field, bool* allowed, int min, int max, b
 		}
 		{
 			int i;
-			for (i = start; i <= end; i += step) allowed[i] = true;
+			for (i = start; i <= end; i += step) allowed[weekday && i == 7 ? 0 : i] = true;
 		}
 		part = Sched_StrTokNext(NULL, ",", &context);
 	}
