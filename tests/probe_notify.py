@@ -520,11 +520,15 @@ def main(tls=False):
         for ids in (f'{mid},9101', f'{mid}\n9101', f'{mid}.9101', f'-{mid}', f'{mid}x', '9223372036854775808'):
             for mail in (False, True):
                 send('single', ids, mail=mail, ok=False)
+        for mail in (False, True):
+            send('users', f'{mid}.9101', mail=mail, ok=False)
+            send('users', f'{mid},-9101', mail=mail, ok=False)
+            send('groups', '2x', mail=mail, ok=False)
         assert counts() == before
         assert send('single', f'  00{mid}\n')['recipientCount'] == 1
         send('users', '9102 9103 9223372036854775808', ok=False)
         for kind, ids, expected in [('all', '', sorted([mid, 9101, 9104])),
-                                    ('groups', f'2,2 {group}', [9101, 9104, mid]),
+                                    ('groups', f'2，2、{group}', [9101, 9104, mid]),
                                     ('users', f'0009101,{mid},9101 9103 9223372036854775808', [9101, mid])]:
             sent = send(kind, ids)
             recipients = sql('SELECT memberId FROM notify_recipient WHERE messageId=? ORDER BY id', (sent['id'],))
@@ -667,6 +671,10 @@ def main(tls=False):
                         {'ids': '0 9223372036854775808'}, {'id': 0, 'ids': str(chosen[0])}):
             update('read', invalid, (200, 400))
         assert receipts() == before
+        for text in (f'-{chosen[0]}', f'{chosen[0]}.{chosen[1]}', f'{chosen[0]},bad'):
+            for action in ('read', 'delete'):
+                update(action, {'ids': text}, (200, 400))
+                assert receipts() == before
         concurrent_update('read', {'ids': ids}, 'isRead=1,readTime=123', 'readTime')
         assert [row[0] for row, old in zip(receipts(), before) if row != old] == chosen
         assert all(row[1:3] == (1, 0) for row in receipts() if row[0] in chosen)

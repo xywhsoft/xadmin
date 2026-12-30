@@ -59,9 +59,20 @@ static char* Notify_IDJson(const xvalue* form, const char* text, size_t* size)
 	} else {
 		const char* p = Notify_StrOrEmpty(form ? XA_Text(form, "ids", INT_MAX) : text);
 		while (ok && *p) {
-			if (*p < '0' || *p > '9') { ++p; continue; }
+			if (*p < '0' || *p > '9') {
+				if (*p == ',' || *p == ' ' || strchr(";|\t\r\n\f\v", *p)) { ++p; continue; }
+				if (!strncmp(p, "，", 3) || !strncmp(p, "、", 3) ||
+					!strncmp(p, "；", 3) || !strncmp(p, "　", 3)) { p += 3; continue; }
+				if (*p == '+') ++p;
+			}
 			const char* begin = p;
-			do { ++p; } while (*p >= '0' && *p <= '9');
+			while (*p >= '0' && *p <= '9') ++p;
+			/* 符号、小数或混杂文字不能拆成多个收件人，也不能只处理合法前缀。 */
+			if (p == begin || *p == '+') {
+				xrtJsonWriterFree(writer);
+				*size = 2;
+				return form ? xrtStrDup("[]") : NULL;
+			}
 			int64 id;
 			if (xrtIntParse(xrtStrViewN(begin, p - begin), 10, 0, &id) && id > 0) ok = xrtJsonWriterInt(writer, id);
 		}
