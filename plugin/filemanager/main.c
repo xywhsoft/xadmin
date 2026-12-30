@@ -1006,7 +1006,6 @@ int FM_OnInstall(XAdminPluginHandle handle)
 int FM_OnStart(XAdminPluginHandle handle)
 {
 	XAdminMenuDecl menu;
-	XAdminRouteDecl route;
 	int iAuthGroupId = 0;
 	int iAuthId = 0;
 	XAdminAuthGroupDecl authGroup;
@@ -1029,109 +1028,24 @@ int FM_OnStart(XAdminPluginHandle handle)
 	auth.sort = 400001;
 	if ( XAdmin_RegisterAuth(handle, &auth, &iAuthId, NULL) != 0 ) return -1;
 
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/view/plugin/filemanager";
-	route.proc = FM_Req_ViewPage;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/list";
-	route.proc = FM_Req_ApiList;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/upload";
-	route.proc = FM_Req_ApiUpload;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/download";
-	route.proc = FM_Req_ApiDownload;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/create";
-	route.proc = FM_Req_ApiCreate;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/delete";
-	route.proc = FM_Req_ApiDelete;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/copy";
-	route.proc = FM_Req_ApiCopy;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/content";
-	route.proc = FM_Req_ApiContent;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/save";
-	route.proc = FM_Req_ApiSave;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/image";
-	route.proc = FM_Req_ApiImage;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/thumbnail";
-	route.proc = FM_Req_ApiThumbnail;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/compress";
-	route.proc = FM_Req_ApiCompress;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
-
-	memset(&route, 0, sizeof(route));
-	route.path = "/admin/api/plugin/filemanager/extract";
-	route.proc = FM_Req_ApiExtract;
-	route.need_auth = true;
-	route.admin_only = true;
-	route.auth_id = iAuthId;
-	if ( XAdmin_RegisterRoute(handle, &route, NULL) != 0 ) return -1;
+	const XAdminRouteDecl routes[] = {
+		{"/admin/view/plugin/filemanager", FM_Req_ViewPage, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/list", FM_Req_ApiList, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/upload", FM_Req_ApiUpload, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/download", FM_Req_ApiDownload, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/create", FM_Req_ApiCreate, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/delete", FM_Req_ApiDelete, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/copy", FM_Req_ApiCopy, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/content", FM_Req_ApiContent, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/save", FM_Req_ApiSave, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/image", FM_Req_ApiImage, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/thumbnail", FM_Req_ApiThumbnail, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/compress", FM_Req_ApiCompress, true, true, iAuthId},
+		{"/admin/api/plugin/filemanager/extract", FM_Req_ApiExtract, true, true, iAuthId}
+	};
+	for (size_t i = 0; i < sizeof(routes)/sizeof(routes[0]); i++) {
+		if (XAdmin_RegisterRoute(handle, &routes[i], NULL) != 0) return -1;
+	}
 
 	memset(&menu, 0, sizeof(menu));
 	menu.title = "File Manager";
