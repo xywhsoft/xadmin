@@ -60,12 +60,10 @@
 		table.on('toolbar(Table_Logs)', function(obj){
 			switch ( obj.event ) {
 				case 'Logs_Search':
-					// 搜索
+					var keyword = document.getElementById('searchLogs').value;
 					table.reloadData('Table_Logs', {
 						page: { curr: 1 },
-						where: {
-							search: "%" + document.getElementById('searchLogs').value + "%",
-						},
+						where: { search: keyword ? '%' + keyword + '%' : '' }
 					});
 				break;
 				case 'Logs_Refresh':

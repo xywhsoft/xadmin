@@ -68,12 +68,10 @@
 		table.on('toolbar(Table_Auth_Group)', function(obj){
 			switch ( obj.event ) {
 				case 'Auth_Group_Search':
-					// 搜索
+					var keyword = document.getElementById('searchAuthGroup').value;
 					table.reloadData('Table_Auth_Group', {
 						page: { curr: 1 },
-						where: {
-							search: "%" + document.getElementById('searchAuthGroup').value + "%",
-						},
+						where: { search: keyword ? '%' + keyword + '%' : '' }
 					});
 				break;
 				case 'Auth_Group_Refresh':

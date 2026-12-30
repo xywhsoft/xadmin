@@ -68,12 +68,10 @@
 		table.on('toolbar(Table_Auth_Auth)', function(obj){
 			switch ( obj.event ) {
 				case 'Auth_Auth_Search':
-					// 搜索
+					var keyword = document.getElementById('searchAuth').value;
 					table.reloadData('Table_Auth_Auth', {
 						page: { curr: 1 },
-						where: {
-							search: "%" + document.getElementById('searchAuth').value + "%",
-						},
+						where: { search: keyword ? '%' + keyword + '%' : '' }
 					});
 				break;
 				case 'Auth_Auth_Refresh':

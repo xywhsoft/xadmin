@@ -118,9 +118,10 @@
 					layer.open({title:'网站账户与登录',type:2,shadeClose:true,area:['min(1000px, 94vw)','90vh'],content:'/admin/view/member/identity'});
 					break;
 				case 'Member_User_Search':
+					var keyword = document.getElementById('Search_Member_User').value;
 					table.reloadData('Table_Member_User', {
 						page: { curr: 1 },
-						where: { search: "%" + document.getElementById('Search_Member_User').value + "%" },
+						where: { search: keyword ? '%' + keyword + '%' : '' }
 					});
 				break;
 				case 'Member_User_Refresh':

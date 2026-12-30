@@ -70,12 +70,10 @@
 		table.on('toolbar(Table_Auth_Role)', function(obj){
 			switch ( obj.event ) {
 				case 'Auth_Role_Search':
-					// 搜索
+					var keyword = document.getElementById('searchAuthRole').value;
 					table.reloadData('Table_Auth_Role', {
 						page: { curr: 1 },
-						where: {
-							search: "%" + document.getElementById('searchAuthRole').value + "%",
-						},
+						where: { search: keyword ? '%' + keyword + '%' : '' }
 					});
 				break;
 				case 'Auth_Role_Refresh':

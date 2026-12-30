@@ -58,9 +58,10 @@
 		table.on('toolbar(Table_Member_Auth)', function(obj){
 			switch ( obj.event ) {
 				case 'Member_Auth_Search':
+					var keyword = document.getElementById('Search_Member_Auth').value;
 					table.reloadData('Table_Member_Auth', {
 						page: { curr: 1 },
-						where: { search: '%' + document.getElementById('Search_Member_Auth').value + '%' },
+						where: { search: keyword ? '%' + keyword + '%' : '' }
 					});
 				break;
 				case 'Member_Auth_Refresh':
