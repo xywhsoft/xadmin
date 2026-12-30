@@ -21,6 +21,16 @@ def main():
     original = hashlib.sha256((ROOT / 'data/db/main.db').read_bytes()).digest()
     target = fixture(args.port)
     shutil.copytree(ROOT / 'tests/plugins/billing-sdk', target / 'plugin/billing-sdk')
+    # Force a real SQLITE_TOOBIG during filename binding, without limiting the audit log or other requests.
+    route = target / 'route_http/attachment.h'
+    code = route.read_text(encoding='utf8')
+    call_upload = 'Attachment_HandleUpload(objReq, objResp, objSession, 1);'
+    assert code.count(call_upload) == 1
+    route.write_text(code.replace(call_upload, f'''
+        int prior = sqlite3_limit(G_DB, SQLITE_LIMIT_LENGTH, XA_QueryInteger(objReq, "smallLimit") ? 512 : -1);
+        {call_upload}
+        sqlite3_limit(G_DB, SQLITE_LIMIT_LENGTH, prior);
+    '''), encoding='utf8')
     main_db = target / 'data/db/main.db'
     wallet_db = target / 'data/db/plugin/billing/plugin.db'
     origin = f'http://127.0.0.1:{args.port}'
@@ -144,6 +154,11 @@ def main():
         stats = '/admin/attachment/stats'
         assert call('GET', stats, cookie=admin)[0]['data'] == {
             'total': {'count': 0, 'size': 0, 'sizeText': '0 B'}, 'byModel': [], 'byExt': []}
+        mime, upload = multipart({}, 'file', '文' * 185 + '.zip', b'test')
+        result, _ = call('POST', '/admin/attachment/upload?smallLimit=1', upload, admin, {'Content-Type': mime})
+        assert not result['result'] and result['message'] == 'Failed to save record', result
+        assert sql(main_db, 'SELECT COUNT(*) FROM attachment') == [(0,)]
+        assert not list((target / 'data/uploads').rglob('*.zip'))
         sql(main_db, "INSERT INTO attachment(xid,modelName,ext,size,isDelete) VALUES "
                      "('a','one','txt',123,0),('b','','zip',901,0),('c','','txt',2000,1)")
         page = call('GET', '/admin/attachment/list?modelName=one&ext=txt', cookie=admin)[0]

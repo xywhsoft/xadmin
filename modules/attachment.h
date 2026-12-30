@@ -225,23 +225,28 @@ static bool Attachment_Add(const char* xid, const char* filename, const char* ex
 	int64 uploaderId, int uploaderType, int allowHotlink, int accessType,
 	int accessLevel, int64 price, int priceType)
 {
-	sqlite3_bind_text(stmt_attachment_add, 1, xid, -1, NULL);
-	sqlite3_bind_text(stmt_attachment_add, 2, filename, -1, NULL);
-	sqlite3_bind_text(stmt_attachment_add, 3, ext, -1, NULL);
-	sqlite3_bind_text(stmt_attachment_add, 4, mime, -1, NULL);
-	sqlite3_bind_int64(stmt_attachment_add, 5, size);
-	sqlite3_bind_text(stmt_attachment_add, 6, path, -1, NULL);
-	sqlite3_bind_text(stmt_attachment_add, 7, modelName ? modelName : "", -1, NULL);
-	sqlite3_bind_int64(stmt_attachment_add, 8, recordId);
-	sqlite3_bind_int64(stmt_attachment_add, 9, uploaderId);
-	sqlite3_bind_int(stmt_attachment_add, 10, uploaderType);
-	sqlite3_bind_int(stmt_attachment_add, 11, allowHotlink);
-	sqlite3_bind_int(stmt_attachment_add, 12, accessType);
-	sqlite3_bind_int(stmt_attachment_add, 13, accessLevel);
-	sqlite3_bind_int64(stmt_attachment_add, 14, price);
-	sqlite3_bind_int(stmt_attachment_add, 15, priceType);
-	sqlite3_bind_int64(stmt_attachment_add, 16, XAdmin_UnixNowUs());
-	return DB_Write(stmt_attachment_add, true);
+	sqlite3_stmt* stmt = stmt_attachment_add;
+	if (!stmt ||
+		sqlite3_bind_text(stmt, 1, xid, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 2, filename, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 3, ext, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 4, mime, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 5, size) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 6, path, -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_text(stmt, 7, modelName ? modelName : "", -1, SQLITE_STATIC) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 8, recordId) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 9, uploaderId) != SQLITE_OK ||
+		sqlite3_bind_int(stmt, 10, uploaderType) != SQLITE_OK ||
+		sqlite3_bind_int(stmt, 11, allowHotlink) != SQLITE_OK ||
+		sqlite3_bind_int(stmt, 12, accessType) != SQLITE_OK ||
+		sqlite3_bind_int(stmt, 13, accessLevel) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 14, price) != SQLITE_OK ||
+		sqlite3_bind_int(stmt, 15, priceType) != SQLITE_OK ||
+		sqlite3_bind_int64(stmt, 16, XAdmin_UnixNowUs()) != SQLITE_OK) {
+		DB_ResetStatement(stmt);
+		return false;
+	}
+	return DB_Write(stmt, true);
 }
 
 /* Only SQLITE_DONE confirms the order is absent. */
