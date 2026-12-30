@@ -277,8 +277,7 @@ void Request_Sched_Task_Batch(XS_ServerObject objServer, XS_HostObject objHost, 
 		xvalue* flag = ValueGet(form, "enabled");
 		int64 on = Sched_TextEquals(op, "enable") ? 1 : Sched_TextEquals(op, "disable") ? 0 : -1;
 		if (flag) {
-			int64 value = xrtValueType(flag) == XVALUE_BOOL ? ValueBool(form, "enabled") :
-				xrtValueType(flag) == XVALUE_INT ? ValueInt(form, "enabled") : -1;
+			int64 value = Sched_ReadEnabled(flag);
 			if (op && value != on) value = -1;
 			on = value;
 		}

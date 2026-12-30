@@ -426,7 +426,8 @@ def main():
         interval = dict(scheduleType='interval', intervalValue=13, intervalUnit='second')
         times = [row['at'] for row in admin('POST', preview, interval)['data']]
         assert len(times) == 5 and all(b - a == 13_000_000 for a, b in zip(times, times[1:]))
-        for invalid in (dict(interval, startAtText='bad'), dict(interval, intervalValue=0), {'scheduleType': 'cron'}):
+        for invalid in (dict(interval, startAtText='bad'), dict(interval, startAtText=123),
+                        dict(interval, intervalValue=0), {'scheduleType': 'cron'}):
             admin('POST', preview, invalid, False)
         admin('POST', preview, dict(task, onceAtText=when + '\0bad'), False)
         admin('POST', '/admin/sched/task/save', interval, False)
@@ -439,6 +440,8 @@ def main():
         detail = admin('GET', f'/admin/sched/task?id={once}')['data']
         assert detail['enabled'] and detail['onceAtText'] == when
         admin('PUT', '/admin/sched/task/save', dict(task, id=once, name='review-edited'))
+        for flag in (2, -1, 'true', None, []):
+            admin('PUT', '/admin/sched/task/save', dict(task, id=once, enabled=flag), False)
         assert admin('GET', f'/admin/sched/task?id={once}')['data']['enabled']
         dashboard = admin('GET', '/admin/sched/dashboard')['data']
         assert dashboard['total'] == dashboard['stats']['totalTasks']
@@ -455,7 +458,9 @@ def main():
                       cronExpr='0 */5 * * * *', intervalUnit='second')
         for key, value in fields.items():
             if isinstance(value, str):
-                admin('PUT', save, dict(fields, id=other, **{key: value + '\0bad'}), False)
+                for invalid in (value + '\0bad', None, 1):
+                    admin('PUT', save, dict(fields, id=other, **{key: invalid}), False)
+        admin('PUT', save, dict(task, id=other, intervalValue='60'), False)
         admin('POST', '/admin/sched/task/batch_enable', {'ids': [other], 'op': 'enable\0bad'}, False)
         assert sql('SELECT name,enabled,configRevision FROM sched_task WHERE id=?', (other,)) == [('other', 0, 0)]
         copy = f'/admin/sched/task/copy?id={once}'
@@ -643,6 +648,9 @@ def main():
         admin('POST', transfer, dict(record, conflictPolicy='overwrite\0bad'), False)
         invalid = admin('POST', transfer, dict(record, codeText='changed\0bad', conflictPolicy='overwrite'), False)
         assert (invalid['count'], invalid['failed']) == (0, 1)
+        malformed = [dict(record, enabled='true'), dict(record, customText={}), dict(record, shellType=None)]
+        invalid = admin('POST', transfer, dict(tasks=malformed, conflictPolicy='overwrite'), False)
+        assert (invalid['count'], invalid['failed']) == (0, len(malformed))
         assert sql('SELECT codeText FROM sched_task WHERE id=?', (other,)) == [(task['codeText'],)]
         assert admin('POST', transfer, [record])['skipped'] == 1
         renamed = admin('POST', transfer, dict(tasks=[record, record], conflictPolicy='rename'))

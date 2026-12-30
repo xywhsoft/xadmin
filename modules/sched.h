@@ -1103,7 +1103,7 @@ static bool Sched_TaskIsValidForSave(SchedTaskSnapshot* task, str* outMessage)
 		return false;
 	}
 	if (task->onceAt < 0 || task->intervalValue < 0 || task->startAt < 0) {
-		if (outMessage) *outMessage = xrtStrDup("数值字段不允许为负");
+		if (outMessage) *outMessage = xrtStrDup("调度时间和间隔值必须为非负整数");
 		return false;
 	}
 	if (task->timeoutSec == 0) task->timeoutSec = 300;
@@ -1128,16 +1128,23 @@ static int64 Sched_LocalTime(const char* text)
 static str Sched_Field(xvalue* body, const char* key, str fallback)
 {
 	xstrview text;
-	if (!xrtValueGetString(ValueGet(body, key), &text)) return fallback;
+	xvalue* field = ValueGet(body, key);
+	if (!field) return fallback;
+	if (!xrtValueGetString(field, &text)) return NULL;
 	return memchr(text.Data, 0, text.Size) ? NULL : (str)text.Data;
+}
+
+static int64 Sched_ReadNumber(const xvalue* field)
+{
+	int64 n;
+	if (!field) return 0;
+	return xrtValueGetInt(field, &n) ? n : -1;
 }
 
 static int64 Sched_ReadTime(xvalue* body, const char* numeric, const char* textKey)
 {
-	if (ValueHas(body, numeric)) {
-		int64 value;
-		return xrtValueGetInt(ValueGet(body, numeric), &value) ? value : -1;
-	}
+	xvalue* field = ValueGet(body, numeric);
+	if (field) return Sched_ReadNumber(field);
 	const char* text = Sched_Field(body, textKey, "");
 	return text ? Sched_LocalTime(text) : -1;
 }
@@ -1147,7 +1154,7 @@ static void Sched_BorrowSchedule(xvalue* body, SchedTaskSnapshot* task)
 	task->sScheduleType = Sched_Field(body, "scheduleType", "once");
 	task->sCronExpr = Sched_Field(body, "cronExpr", "");
 	task->onceAt = Sched_ReadTime(body, "onceAt", "onceAtText");
-	task->intervalValue = ValueInt(body, "intervalValue");
+	task->intervalValue = Sched_ReadNumber(ValueGet(body, "intervalValue"));
 	task->sIntervalUnit = Sched_Field(body, "intervalUnit", "second");
 	task->startAt = Sched_ReadTime(body, "startAt", "startAtText");
 }
@@ -1155,17 +1162,25 @@ static void Sched_BorrowSchedule(xvalue* body, SchedTaskSnapshot* task)
 /* 缺省为 0。先校验再转成 int，避免溢出把并行上限变成无限制。 */
 static int Sched_ReadLimit(xvalue* body, const char* key)
 {
-	xvalue* field = ValueGet(body, key);
-	int64 n;
-	if (!field) return 0;
-	return xrtValueGetInt(field, &n) && n >= 0 && n <= INT_MAX ? (int)n : -1;
+	int64 n = Sched_ReadNumber(ValueGet(body, key));
+	return n >= 0 && n <= INT_MAX ? (int)n : -1;
 }
 
-static void Sched_BorrowTask(xvalue* body, SchedTaskSnapshot* task)
+static int64 Sched_ReadEnabled(const xvalue* field)
 {
+	return field && xrtValueType(field) == XVALUE_BOOL ? ValueBoolOf(field) : Sched_ReadNumber(field);
+}
+
+static bool Sched_BorrowTask(xvalue* body, SchedTaskSnapshot* task, str* message)
+{
+	int64 enabled = Sched_ReadEnabled(ValueGet(body, "enabled"));
+	if (enabled != 0 && enabled != 1) {
+		if (message) *message = xrtStrDup("启用状态必须为布尔值或 0/1");
+		return false;
+	}
 	Sched_BorrowSchedule(body, task);
 	task->sName = Sched_Field(body, "name", "");
-	task->enabled = ValueBool(body, "enabled") || ValueInt(body, "enabled") == 1;
+	task->enabled = enabled == 1;
 	task->sExecType = Sched_Field(body, "execType", "shell");
 	task->sShellType = Sched_Field(body, "shellType", "cmd");
 	task->sCodeText = Sched_Field(body, "codeText", "");
@@ -1177,6 +1192,7 @@ static void Sched_BorrowTask(xvalue* body, SchedTaskSnapshot* task)
 	task->parallelLimit = Sched_ReadLimit(body, "parallelLimit");
 	task->retryCount = Sched_ReadLimit(body, "retryCount");
 	task->retryDelaySec = Sched_ReadLimit(body, "retryDelaySec");
+	return Sched_TaskIsValidForSave(task, message);
 }
 
 static bool Sched_WriteTask(sqlite3_stmt** statement, const SchedTaskSnapshot* task, int64 id, bool keepEnabled)
@@ -1235,8 +1251,7 @@ static bool Sched_SaveTaskRequest(xvalue* body, bool update, str* message, int64
 		*message = xrtStrDup("任务不存在");
 		return false;
 	}
-	Sched_BorrowTask(body, &task);
-	if (!Sched_TaskIsValidForSave(&task, message)) return false;
+	if (!Sched_BorrowTask(body, &task, message)) return false;
 	bool ok = DB_BeginWrite() && DB_EndWrite(Sched_WriteTask(&stmt, &task, id, update && !ValueHas(body, "enabled")));
 	sqlite3_finalize(stmt);
 	if (!ok) {
@@ -1297,12 +1312,11 @@ static bool Sched_ImportTasks(xvalue* tasks, const char* policy, int64* imported
 		if (ok && id && !overwrite) (*skipped)++;
 		else if (ok) {
 			SchedTaskSnapshot task = {0};
-			Sched_BorrowTask(item, &task);
-			if (copy) task.sName = copy;
-			if (!Sched_TaskIsValidForSave(&task, NULL)) {
+			if (!Sched_BorrowTask(item, &task, NULL)) {
 				if (suffix) --*suffix; /* 未写入的候选名留给下一项。 */
 				(*failed)++;
 			} else {
+				if (copy) task.sName = copy;
 				ok = Sched_WriteTask(id ? &update : &insert, &task, id, false);
 				if (ok) (*imported)++;
 			}
