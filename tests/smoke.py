@@ -556,7 +556,9 @@ def checks(port, target, protected=False, functional_only=False):
     assert {row['file'] for row in listed} == set(files) | {mixed.name}
     # A longer selector must never read, edit, link or delete its 127-byte prefix.
     api = '/admin/option/file'
-    for width in (127, 150):
+    # Leave room for the terminator on Windows, or use the full filename limit on Unix.
+    boundary = min(255, 259 - len(str(folder)) - 1) if os.name == 'nt' else 255
+    for width in sorted({127, 150, boundary}):
         name = 'a' * (width - 5) + '.json'
         payload = {'file': name, 'data': dict(definition, namespace='long_opt')}
         assert json.loads(request(port, 'POST', api, payload, cookie)[2])['result']
@@ -574,8 +576,14 @@ def checks(port, target, protected=False, functional_only=False):
                                   ('DELETE', api + '?file=' + name + '-suffix', None)]:
             assert not json.loads(request(port, method, url, data, cookie)[2])['result']
         assert saved.read_bytes() == before
+        staged = saved.with_suffix('.xdel')
+        if width == boundary:
+            staged.write_bytes(b'previous staged file')
+            assert not json.loads(request(port, 'DELETE', api + '?file=' + name, cookie=cookie)[2])['result']
+            assert saved.read_bytes() == before and staged.read_bytes() == b'previous staged file'
+            staged.unlink()
         assert json.loads(request(port, 'DELETE', api + '?file=' + name, cookie=cookie)[2])['result']
-        assert not saved.exists()
+        assert not saved.exists() and not staged.exists()
     cached = json.loads(request(port, 'GET', '/admin/trace/option', cookie=cookie)[2])['data']
     assert 'long_opt' not in cached and cached['mixed_case']['demo_text'] == 'a'
     backup.unlink()
@@ -699,7 +707,7 @@ def checks(port, target, protected=False, functional_only=False):
             status, _, body = request(port, 'DELETE', '/admin/option/file?file=smoke_opt.json', cookie=cookie, timeout=30)
             db.rollback()
             assert status == 200 and not json.loads(body)['result'] and option.read_bytes() == original
-            assert not option.with_suffix('.json.deleting').exists()
+            assert not option.with_suffix('.xdel').exists()
             assert db.execute('SELECT isDelete FROM menu WHERE id=?', (upper,)).fetchone() == (0,)
             db.execute('DROP TRIGGER IF EXISTS skip_menu')
     status, _, body = request(port, 'DELETE', '/admin/option/file?file=smoke_opt.json', cookie=cookie)

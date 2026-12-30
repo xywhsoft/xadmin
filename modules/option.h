@@ -805,7 +805,8 @@ static bool Option_DeleteFile(str sFileName, xvalue* session, str* psError)
 
 	/* 按链接一次清理全部挂载。提交前只改名，数据库忙或拒写时保留原文件。 */
 	char* href = Option_BuildViewHref(sFileName);
-	char* staged = xrtFormat("%s.deleting", path);
+	/* 替换 .json，避免暂存名超过文件名或完整路径的长度上限。 */
+	char* staged = xrtPathWithExt(path, ".xdel");
 	bool ok = false;
 	if (href && staged && DB_BeginWrite()) {
 		sqlite3_stmt* stmt = NULL;
