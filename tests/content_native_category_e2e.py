@@ -168,12 +168,23 @@ def main():
             assert call('GET', admin + '/audit-log/list?action=category.sort')['data']
 
             with closing(sqlite3.connect(database)) as db:
+                original = db.execute('SELECT * FROM content_category_bind WHERE content_id=?', (story,)).fetchall()
+                for event, action in [('INSERT', "ABORT,'test'"), ('INSERT', 'IGNORE'), ('UPDATE', 'IGNORE')]:
+                    with db:
+                        db.execute(f"CREATE TRIGGER reject_binding BEFORE {event} ON content_category_bind "
+                                   f"BEGIN SELECT RAISE({action}); END")
+                    change = {'categoryId': archive, 'data': {'title': 'Must not survive'}}
+                    call('POST', admin + '/save', dict(change, id=story), success=False)
+                    if event == 'INSERT':
+                        call('POST', admin + '/save', change, success=False)
+                    else:
+                        call('POST', admin + '/delete', {'id': story}, success=False)
+                    assert db.execute("SELECT count(*) FROM content_item WHERE title='Must not survive'").fetchone()[0] == 0
+                    assert db.execute('SELECT category_id,delete_time FROM content_item WHERE id=?', (story,)).fetchone() == (child, 0)
+                    assert db.execute('SELECT * FROM content_category_bind WHERE content_id=?', (story,)).fetchall() == original
+                    with db:
+                        db.execute('DROP TRIGGER reject_binding')
                 with db:
-                    db.execute("CREATE TRIGGER reject_binding BEFORE INSERT ON content_category_bind BEGIN SELECT RAISE(ABORT,'test'); END")
-                call('POST', admin + '/save', {'categoryId': child, 'data': {'title': 'Must not survive'}}, success=False)
-                assert db.execute("SELECT count(*) FROM content_item WHERE title='Must not survive'").fetchone()[0] == 0
-                with db:
-                    db.execute('DROP TRIGGER reject_binding')
                     db.execute('UPDATE content_item SET category_id=? WHERE id=?', (root, story))
                 drift = call('GET', category + '/bind/status')['data']
                 assert drift['mismatchRows'] == 1 and drift['mismatchSamples'][0]['contentId'] == story

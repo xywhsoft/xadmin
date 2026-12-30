@@ -41,10 +41,10 @@ static const char* const CATEGORY_SQL[CAT_STATEMENT_COUNT] = {
 	[CAT_SORT] = "UPDATE content_category SET sort=?1,update_time=?2 WHERE id=?3 AND delete_time=0",
 	[CAT_MOVE] = "UPDATE content_category SET parent_id=?1,path=?2,level=?3,sort=?4,update_time=?5 WHERE id=?6 AND delete_time=0",
 	[CAT_DELETE] = "UPDATE content_category SET delete_time=?1,update_time=?1 WHERE id=?2 AND delete_time=0",
-	[CAT_BIND_RETIRE] = "UPDATE content_category_bind SET status=0,delete_time=?3,update_time=?3 WHERE content_id=?1 AND delete_time=0 "
-		"AND (?2=0 OR category_id<>?2 OR status<>1)",
+	[CAT_BIND_CURRENT] = "SELECT category_id=?2 AND status=1 FROM content_category_bind WHERE content_id=?1 AND delete_time=0",
+	[CAT_BIND_RETIRE] = "UPDATE content_category_bind SET status=0,delete_time=?2,update_time=?2 WHERE content_id=?1 AND delete_time=0",
 	[CAT_BIND_INSERT] = "INSERT INTO content_category_bind(content_id,category_id,status,create_time,update_time,delete_time) "
-		"SELECT ?1,?2,1,?3,?3,0 WHERE NOT EXISTS (SELECT 1 FROM content_category_bind WHERE content_id=?1 AND delete_time=0)",
+		"VALUES(?1,?2,1,?3,?3,0)",
 	[CAT_BIND_STATS] = "SELECT (SELECT count(*) FROM content_item WHERE category_id>0 AND delete_time=0),"
 		"(SELECT count(*) FROM content_category_bind WHERE status=1 AND delete_time=0),"
 		"(SELECT count(*) FROM content_item i WHERE " CAT_MISSING_LINK "),"
@@ -168,18 +168,27 @@ const char* Category_BeforeWrite(sqlite3* db, const ContentMutation* mutation)
 
 const char* Category_AfterWrite(sqlite3* db, const ContentMutation* mutation)
 {
-	(void)db;
 	if (mutation->stateWrite) return NULL;
 	int64 id = mutation->kind == CONTENT_SAVE_ITEM ? mutation->categoryId : 0;
-	int64 now = xrtNow();
-	sqlite3_stmt* stmt = Category.stmt[CAT_BIND_RETIRE];
-	bool ok = Category_Int(stmt, 1, mutation->id) && Category_Int(stmt, 2, id) && Category_Int(stmt, 3, now) &&
-		sqlite3_step(stmt) == SQLITE_DONE;
+	/* The content transaction holds the writer. Distinguish a matching binding from a skipped write. */
+	sqlite3_stmt* stmt = Category.stmt[CAT_BIND_CURRENT];
+	int rc = Category_Int(stmt, 1, mutation->id) && Category_Int(stmt, 2, id) ? sqlite3_step(stmt) : SQLITE_ERROR;
+	bool current = rc == SQLITE_ROW && id > 0 && sqlite3_column_int(stmt, 0);
 	Category_Reset(stmt);
+	if (current || (rc == SQLITE_DONE && !id)) return NULL;
+
+	int64 now = xrtNow();
+	bool ok = rc == SQLITE_DONE;
+	if (rc == SQLITE_ROW) {
+		stmt = Category.stmt[CAT_BIND_RETIRE];
+		ok = Category_Int(stmt, 1, mutation->id) && Category_Int(stmt, 2, now) &&
+			sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+		Category_Reset(stmt);
+	}
 	if (ok && id > 0) {
 		stmt = Category.stmt[CAT_BIND_INSERT];
 		ok = Category_Int(stmt, 1, mutation->id) && Category_Int(stmt, 2, id) && Category_Int(stmt, 3, now) &&
-			sqlite3_step(stmt) == SQLITE_DONE;
+			sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
 		Category_Reset(stmt);
 	}
 	return ok ? NULL : "could not synchronize category binding";
