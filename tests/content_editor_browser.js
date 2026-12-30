@@ -42,7 +42,8 @@ const url = 'http://127.0.0.1:' + port;
         assert.equal((await modified.innerText()).trim(), info.data.updateTime);
         const editorId = 'qa.settings';
         await post('/admin/content/save', {xid:editorId, title:'Settings', fields:[{name:'title', type:'text'}],
-            capabilities:[{key:'content.tag', config:{maxDetailTags:5, extra:'keep'}}]});
+            capabilities:[{key:'content.tag', config:{maxDetailTags:5, extra:'keep'}},
+                          {key:'content.sensitive', config:{fields:['title','summary']}}]});
         await page.goto(url + '/admin/view/content/editor?xid=' + editorId);
         await page.waitForFunction(() => contentState.capabilityConfig['content.tag'] && contentState.capabilities.length);
         await page.click('[data-tab=capabilities]');
@@ -50,7 +51,13 @@ const url = 'http://127.0.0.1:' + port;
         const limit = page.locator('#cap_form_host [name=maxDetailTags]');
         await limit.fill('6');
         await limit.blur();
+        await page.click('#side_capabilities [data-cap="content.sensitive"]');
+        const scan = page.locator('#cap_form_host [name=fields]');
+        await scan.first().waitFor();
+        assert.deepEqual(await scan.evaluateAll(items => items.filter(el => el.checked).map(el => el.value)), ['title','summary']);
+        await scan.first().uncheck();
         const settings = await page.evaluate(() => buildSpec());
+        assert.deepEqual(settings.capabilities.find(c => c.key === 'content.sensitive').config.fields, ['summary']);
         assert.deepEqual(settings.capabilities.find(c => c.key === 'content.tag').config, {maxDetailTags:6, extra:'keep'});
         await post('/admin/content/save', settings);
         await post('/admin/content/generate', {xid:editorId});

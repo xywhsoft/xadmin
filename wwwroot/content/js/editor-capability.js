@@ -135,6 +135,7 @@ function capabilityRange(el) {
 
 /* 把当前配置叠加进渲染产物（值形态与收集端约定一致） */
 function applyCapabilityValues(host, cfg) {
+	var checked = Object.create(null);
 	Array.prototype.forEach.call(host.querySelectorAll('[name]'), function(el) {
 		var name = el.getAttribute('name');
 		if (!name) return;
@@ -142,7 +143,10 @@ function applyCapabilityValues(host, cfg) {
 		var value = cfg[range ? range[1] : name];
 		if (range) value = Array.isArray(value) ? value[range[2] === 'start' ? 0 : 1] : undefined;
 		if (value === undefined || value === null) return;
-		if (el.type === 'checkbox') el.checked = !!value;
+		if (el.type === 'checkbox' && Array.isArray(value)) {
+			if (!checked[name]) checked[name] = new Set(value.map(String));
+			el.checked = checked[name].has(el.value);
+		} else if (el.type === 'checkbox') el.checked = !!value;
 		else if (el.type === 'radio') el.checked = (String(value) === el.value);
 		else el.value = value;
 	});
