@@ -12,20 +12,6 @@ typedef struct {
 	size_t      size;
 } MultipartPart;
 
-static const char* MultipartMemFind(const char* hay, size_t hayLen, const char* needle, size_t needleLen)
-{
-	const char* p = hay;
-	const char* end;
-
-	if (needleLen == 0 || hayLen < needleLen) return NULL;
-	end = hay + hayLen - needleLen;
-	while (p <= end) {
-		if (*p == needle[0] && memcmp(p, needle, needleLen) == 0) return p;
-		p++;
-	}
-	return NULL;
-}
-
 /* 从 Content-Type 提取 boundary（支持 quoted-string），写入 out（NUL 结尾）。 */
 static bool MultipartBoundary(const char* contentType, char* out, size_t cap)
 {
@@ -161,20 +147,20 @@ static bool MultipartNext(const char* body, size_t bodySize, const char* boundar
 	needle[0] = '\r'; needle[1] = '\n'; needle[2] = '-'; needle[3] = '-';
 	memcpy(needle + 4, boundary, boundaryLen);
 	{
-		const char* scan = bodyStart;
-		hit = NULL;
+		xstrview input = xrtStrViewN(body, bodySize), marker = xrtStrViewN(needle, needleLen);
+		size_t scan = (size_t)(bodyStart - body);
 		for (;;) {
-			const char* q;
-			hit = MultipartMemFind(scan, (size_t)(end - scan), needle, needleLen);
-			if (!hit) return false;
-			q = hit + needleLen;
+			size_t at = xrtStrFind(input, marker, scan);
+			if (at == XRT_NPOS) return false;
+			hit = body + at;
+			const char* q = hit + needleLen;
 			while (q < end && (*q == ' ' || *q == '\t')) q++;
 			if (q >= end
 				|| (end - q >= 2 && q[0] == '\r' && q[1] == '\n')
 				|| (end - q >= 2 && q[0] == '-' && q[1] == '-')
 				|| q[0] == '\n')
 				break;
-			scan = hit + 1;
+			scan = at + 1;
 		}
 	}
 	out->data = bodyStart;

@@ -8,8 +8,8 @@ import smoke
 from write_regression import db_transaction
 
 
-def multipart(fields, fileField, filename, content):
-    b = uuid.uuid4().hex[:16]
+def multipart(fields, fileField, filename, content, *, boundary=None):
+    b = boundary or uuid.uuid4().hex[:16]
     parts = []
     for k, v in fields.items():
         parts.append(('--' + b, 'Content-Disposition: form-data; name="%s"' % k, '', v))
@@ -48,7 +48,9 @@ def main():
         # ---- 后台上传（multipart，含中文与二进制内容） ----
         # Exceed the direct write window and finish on a partial file block.
         content = bytes(range(251)) * 8400 + '中文内容测试'.encode()
-        ctype, body = multipart({'modelName': 'probe'}, 'file', '测试 文件.zip', content)
+        boundary = 'x' * 70
+        content += b'\r\n--' + boundary.encode() + b'-part\0tail'
+        ctype, body = multipart({'modelName': 'probe'}, 'file', '测试 文件.zip', content, boundary=boundary)
         s, b = post(PORT, '/admin/attachment/upload', ck, ctype, body)
         ret = json.loads(b)
         assert ret['result'], b
