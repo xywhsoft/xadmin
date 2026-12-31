@@ -23663,7 +23663,8 @@ void Managed_RequestWorkflowActionAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "method not allowed");
 		return;
 	}
-	if ( XAdmin_ReqBodyLen(objReq) > Managed_WorkflowMaxRequestBytes() ) {
+	size_t length = XAdmin_ReqBodyLen(objReq);
+	if ( length > Managed_WorkflowMaxRequestBytes() ) {
 		Managed_SendError(objResp, "workflow request body is too large");
 		return;
 	}
@@ -23672,29 +23673,32 @@ void Managed_RequestWorkflowActionAdmin(XS_ServerObject objServer, XS_HostObject
 		return;
 	}
 	tblBody = Managed_ParseJsonBody(objReq);
-	tblSpec = Managed_LoadSpec();
-	sAction = tblBody ? ValueText(tblBody, "action") : NULL;
-	sReason = tblBody ? ValueText(tblBody, "reason") : NULL;
+	sAction = tblBody ? XP_Text(tblBody, "action", length) : NULL;
 	iId = tblBody ? ValueInt(tblBody, "id") : 0;
-	iPublishAt = tblBody ? ValueInt(tblBody, "publishAt") : 0;
-	iAssigneeId = tblBody ? ValueInt(tblBody, "assigneeId") : 0;
-	if ( (iAssigneeId <= 0) && tblBody ) iAssigneeId = ValueInt(tblBody, "reviewerId");
 	if ( (iId <= 0) || Managed_IsBlank(sAction) ) {
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
+		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "id and action are required");
+		return;
+	}
+	iPublishAt = ValueInt(tblBody, "publishAt");
+	sReason = ValueHas(tblBody, "reason") ? XP_Text(tblBody, "reason", length) : "";
+	if ( !sReason ||
+		(ValueHas(tblBody, "assigneeId") && !XP_Int(tblBody, "assigneeId", 0, INT64_MAX, &iAssigneeId)) ||
+		(!iAssigneeId && ValueHas(tblBody, "reviewerId") && !XP_Int(tblBody, "reviewerId", 0, INT64_MAX, &iAssigneeId)) ) {
+		xrtValueRelease(tblBody);
+		Managed_SendError(objResp, "invalid workflow reason or assignee");
 		return;
 	}
 	if ( iMaxReasonLength <= 0 ) iMaxReasonLength = 1000;
 	if ( iMaxReasonLength > 5000 ) iMaxReasonLength = 5000;
-	if ( sReason && ((int)strlen(sReason) > iMaxReasonLength) ) {
+	if ( (int)strlen(sReason) > iMaxReasonLength ) {
 		str sError = xrtFormat("workflow reason maxLength is %d", iMaxReasonLength);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
+		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, sError ? (const char*)sError : "workflow reason is too long");
 		if ( sError ) xrtFree(sError);
 		return;
 	}
+	tblSpec = Managed_LoadSpec();
 	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
 		if ( tblBody ) xrtValueRelease(tblBody);

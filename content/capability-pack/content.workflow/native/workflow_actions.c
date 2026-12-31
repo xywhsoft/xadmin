@@ -233,7 +233,7 @@ void Workflow_Action(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 	(void)server; (void)host;
 	xvalue* input = Pack_Body(req, resp, Workflow.options.bodyLimit, "workflow request body is too large");
 	if (!input) return;
-	const char* requested = ValueText(input, "action"), *reason = ValueText(input, "reason");
+	const char* requested = XP_Text(input, "action", Workflow.options.bodyLimit);
 	WorkflowAction action = WORKFLOW_ACTION_COUNT;
 	if (requested) for (int i = 0; i < WORKFLOW_SCHEDULED; i++)
 		if (!strcmp(requested, WorkflowActions[i])) { action = (WorkflowAction)i; break; }
@@ -245,13 +245,17 @@ void Workflow_Action(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 		Pack_Reply(resp, 403, NULL, false, "workflow action denied");
 		return;
 	}
+	const char* reason = ValueHas(input, "reason") ? XP_Text(input, "reason", Workflow.options.bodyLimit) : "";
+	int64 assignee = 0;
+	if (!error && (!reason ||
+		(ValueHas(input, "assigneeId") && !XP_Int(input, "assigneeId", 0, INT64_MAX, &assignee)) ||
+		(!assignee && ValueHas(input, "reviewerId") && !XP_Int(input, "reviewerId", 0, INT64_MAX, &assignee))))
+		error = "invalid workflow reason or assignee";
 	char reasonError[80];
-	if (!error && reason && strlen(reason) > (size_t)Workflow.options.reasonLimit) {
+	if (!error && strlen(reason) > (size_t)Workflow.options.reasonLimit) {
 		snprintf(reasonError, sizeof(reasonError), "workflow reason maxLength is %d", Workflow.options.reasonLimit);
 		error = reasonError;
 	}
-	int64 assignee = ValueInt(input, "assigneeId");
-	if (assignee <= 0) assignee = ValueInt(input, "reviewerId");
 	WorkflowChange change = {.id = id, .action = action, .now = xrtNow(), .reason = reason,
 		.assigneeId = assignee, .operatorId = ValueInt(session, "id"), .publishAt = ValueInt(input, "publishAt"),
 		.request = req, .session = session};

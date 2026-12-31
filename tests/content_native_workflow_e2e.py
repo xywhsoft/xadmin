@@ -105,9 +105,16 @@ def main():
                 api('POST', flow + '/scheduled-publish', {'limit': bad}, ok=False)
             api('POST', flow + '/scheduled-publish', b'{', ok=False)
 
+        def reject_bad_actions(item):
+            for bad in ({'action': 'submit\0extra'}, {'reason': 'prefix\0extra'}, {'reason': False},
+                        {'assigneeId': '1', 'reviewerId': 9}, {'assigneeId': -1}, {'reviewerId': -1}):
+                api('POST', flow + '/action', {'id': item, 'action': 'submit', **bad}, ok=False)
+            assert state(item) == (0, 1) and not history(item) and not notifications(item)
+
         generate('managed-compat')
         api('POST', '/admin/plugin/enable', {'name': xid})
         legacy_item = save('Legacy item')
+        reject_bad_actions(legacy_item)
         action(legacy_item, 'submit', reason='legacy history', assigneeId=9)
         old_log, old_notifications = history(legacy_item), notifications(legacy_item)
         assert old_log and old_notifications and state(legacy_item) == (1, 0)
@@ -174,7 +181,7 @@ def main():
 
         category = api('POST', admin + '/category/save', {'title': 'Workflow category', 'slug': 'workflow-category', 'status': 1})['id']
         item = save('Amber quasar', category=category)
-        assert state(item) == (0, 1)
+        reject_bad_actions(item)
         assert action(item, 'approve', ok=False)['message']
         assert action(item, 'submit', reason='x' * 33, ok=False)['message']
         assert action(item, 'submit', ignored='x' * 600, ok=False)['message']
