@@ -16291,71 +16291,47 @@ int Managed_RelatedRuleWeight(sqlite3* pDb, int64 iSourceId, int64 iRelatedId, i
 	return iWeight;
 }
 
-void Managed_RelatedRebuildOne(sqlite3* pDb, int64 iSourceId, int iCategoryId, int iLimit, int64 iNow, int* pCreated)
+static bool Managed_RelatedClearRules(sqlite3* db, int64 id, int64 now)
 {
 	sqlite3_stmt* stmt = NULL;
-	sqlite3_stmt* stmtIns = NULL;
-	int iRank = 0;
-
-	if ( !Managed_AbilityPackMounted("content.category") || (pDb == NULL) || (iSourceId <= 0) || (iCategoryId <= 0) || (iLimit <= 0) ) return;
-	if ( sqlite3_prepare_v2(pDb, "SELECT i.id FROM content_category_bind cb INNER JOIN content_item i ON i.id=cb.content_id WHERE cb.category_id=? AND cb.status=1 AND cb.delete_time=0 AND i.id<>? AND i.delete_time=0 AND i.is_draft=0 AND i.status>=1 AND NOT EXISTS (SELECT 1 FROM content_related m WHERE m.source_content_id=? AND m.related_content_id=i.id AND m.relation_type='manual' AND m.status=1 AND m.delete_time=0) ORDER BY i.update_time DESC,i.id DESC LIMIT ?", -1, &stmt, NULL) != SQLITE_OK ) return;
-	sqlite3_bind_int(stmt, 1, iCategoryId);
-	sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iSourceId);
-	sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iSourceId);
-	sqlite3_bind_int(stmt, 4, iLimit);
-	while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-		int64 iRelatedId = sqlite3_column_int64(stmt, 0);
-		int iWeight = Managed_RelatedRuleWeight(pDb, iSourceId, iRelatedId, iLimit, iRank);
-		iRank++;
-		if ( sqlite3_prepare_v2(pDb, "INSERT OR REPLACE INTO content_related(source_content_id,related_content_id,relation_type,weight,status,create_time,update_time,delete_time) VALUES(?,?,'rule',?,?,?, ?,0)", -1, &stmtIns, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int64(stmtIns, 1, (sqlite3_int64)iSourceId);
-			sqlite3_bind_int64(stmtIns, 2, (sqlite3_int64)iRelatedId);
-			sqlite3_bind_int(stmtIns, 3, iWeight);
-			sqlite3_bind_int(stmtIns, 4, 1);
-			sqlite3_bind_int64(stmtIns, 5, (sqlite3_int64)iNow);
-			sqlite3_bind_int64(stmtIns, 6, (sqlite3_int64)iNow);
-			if ( sqlite3_step(stmtIns) == SQLITE_DONE ) {
-				if ( pCreated ) (*pCreated)++;
-			}
-		}
-		if ( stmtIns ) sqlite3_finalize(stmtIns);
-		stmtIns = NULL;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
+	bool ok = sqlite3_prepare_v2(db, "UPDATE content_related SET delete_time=?1,update_time=?1 "
+		"WHERE source_content_id=?2 AND relation_type='rule' AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, now) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, id) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE;
+	sqlite3_finalize(stmt);
+	return ok;
 }
 
-void Managed_RelatedSyncPeers(sqlite3* pDb, int64 iContentId, int iCategoryId, int iLimit, int64 iNow, int* pCreated)
+/* Check for manual links in the same direction as the rule being generated. */
+static bool Managed_RelatedRebuildOne(sqlite3* db, int64 id, int64 category, int limit, int64 now, bool reverse, int* created)
 {
-	sqlite3_stmt* stmt = NULL;
-	sqlite3_stmt* stmtIns = NULL;
-	int iRank = 0;
-
-	if ( !Managed_AbilityPackMounted("content.category") || (pDb == NULL) || (iContentId <= 0) || (iCategoryId <= 0) || (iLimit <= 0) ) return;
-	/* Keep save-time fan-out bounded: only recent same-category peers get a reverse rule link. */
-	if ( sqlite3_prepare_v2(pDb, "SELECT i.id FROM content_category_bind cb INNER JOIN content_item i ON i.id=cb.content_id WHERE cb.category_id=? AND cb.status=1 AND cb.delete_time=0 AND i.id<>? AND i.delete_time=0 AND i.is_draft=0 AND i.status>=1 AND NOT EXISTS (SELECT 1 FROM content_related m WHERE m.source_content_id=i.id AND m.related_content_id=? AND m.relation_type='manual' AND m.status=1 AND m.delete_time=0) ORDER BY i.update_time DESC,i.id DESC LIMIT ?", -1, &stmt, NULL) != SQLITE_OK ) return;
-	sqlite3_bind_int(stmt, 1, iCategoryId);
-	sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iContentId);
-	sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iContentId);
-	sqlite3_bind_int(stmt, 4, iLimit);
-	while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-		int64 iPeerId = sqlite3_column_int64(stmt, 0);
-		int iWeight = Managed_RelatedRuleWeight(pDb, iPeerId, iContentId, iLimit, iRank);
-		iRank++;
-		if ( sqlite3_prepare_v2(pDb, "INSERT OR REPLACE INTO content_related(source_content_id,related_content_id,relation_type,weight,status,create_time,update_time,delete_time) VALUES(?,?,'rule',?,?,?, ?,0)", -1, &stmtIns, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int64(stmtIns, 1, (sqlite3_int64)iPeerId);
-			sqlite3_bind_int64(stmtIns, 2, (sqlite3_int64)iContentId);
-			sqlite3_bind_int(stmtIns, 3, iWeight);
-			sqlite3_bind_int(stmtIns, 4, 1);
-			sqlite3_bind_int64(stmtIns, 5, (sqlite3_int64)iNow);
-			sqlite3_bind_int64(stmtIns, 6, (sqlite3_int64)iNow);
-			if ( sqlite3_step(stmtIns) == SQLITE_DONE ) {
-				if ( pCreated ) (*pCreated)++;
-			}
-		}
-		if ( stmtIns ) sqlite3_finalize(stmtIns);
-		stmtIns = NULL;
+	if (!Managed_AbilityPackMounted("content.category") || category <= 0) return true;
+	sqlite3_stmt* rows = NULL;
+	sqlite3_stmt* insert = NULL;
+	bool ok = sqlite3_prepare_v2(db, "SELECT i.id FROM content_category_bind cb JOIN content_item i ON i.id=cb.content_id "
+		"WHERE cb.category_id=?1 AND cb.status=1 AND cb.delete_time=0 AND i.id<>?2 AND i.delete_time=0 AND i.is_draft=0 "
+		"AND i.status>=1 AND NOT EXISTS (SELECT 1 FROM content_related m "
+		"WHERE m.source_content_id=CASE WHEN ?4 THEN i.id ELSE ?2 END AND m.related_content_id=CASE WHEN ?4 THEN ?2 ELSE i.id END "
+		"AND m.relation_type='manual' AND m.status=1 AND m.delete_time=0) ORDER BY i.update_time DESC,i.id DESC LIMIT ?3",
+		-1, &rows, NULL) == SQLITE_OK && sqlite3_bind_int64(rows, 1, category) == SQLITE_OK &&
+		sqlite3_bind_int64(rows, 2, id) == SQLITE_OK && sqlite3_bind_int(rows, 3, limit) == SQLITE_OK &&
+		sqlite3_bind_int(rows, 4, reverse) == SQLITE_OK;
+	int rank = 0, rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(rows)) == SQLITE_ROW) {
+		int64 other = sqlite3_column_int64(rows, 0);
+		int64 source = reverse ? other : id, target = reverse ? id : other;
+		int weight = Managed_RelatedRuleWeight(db, source, target, limit, rank++);
+		if (!insert) ok = sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO content_related(source_content_id,related_content_id,"
+			"relation_type,weight,status,create_time,update_time,delete_time) VALUES(?1,?2,'rule',?3,1,?4,?4,0)", -1, &insert, NULL)
+			== SQLITE_OK && sqlite3_bind_int64(insert, 4, now) == SQLITE_OK;
+		ok = ok && sqlite3_bind_int64(insert, 1, source) == SQLITE_OK && sqlite3_bind_int64(insert, 2, target) == SQLITE_OK &&
+			sqlite3_bind_int(insert, 3, weight) == SQLITE_OK && sqlite3_step(insert) == SQLITE_DONE &&
+			sqlite3_changes(db) == 1 && sqlite3_reset(insert) == SQLITE_OK;
+		if (ok && created) ++*created;
 	}
-	if ( stmt ) sqlite3_finalize(stmt);
+	sqlite3_finalize(insert);
+	sqlite3_finalize(rows);
+	return rc == SQLITE_DONE;
 }
 
 void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -16474,29 +16450,14 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 
 bool Managed_RelatedSyncData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, int iCategoryId, int iStatus, bool bDraft, int64 iNow)
 {
-	sqlite3_stmt* stmt = NULL;
-	int iCreated = 0;
-	int iLimit = Managed_AbilityPackConfigInt("content.related", "ruleLimit", 5);
-	bool bOk = true;
-
-	if ( !Managed_AbilityPackMounted("content.related") || (pDb == NULL) || (tblSpec == NULL) || (iContentId <= 0) ) return true;
-	if ( iLimit <= 0 ) iLimit = 5;
-	if ( iLimit > 20 ) iLimit = 20;
-
-	if ( sqlite3_prepare_v2(pDb, "UPDATE content_related SET delete_time=?,update_time=? WHERE source_content_id=? AND relation_type='rule' AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iNow);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iNow);
-		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iContentId);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE) ? true : false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	stmt = NULL;
-	if ( bDraft || (iStatus < Managed_PublicStatusThreshold(tblSpec)) || (iCategoryId <= 0) ) return bOk;
-	Managed_RelatedRebuildOne(pDb, iContentId, iCategoryId, iLimit, iNow, &iCreated);
-	Managed_RelatedSyncPeers(pDb, iContentId, iCategoryId, iLimit, iNow, &iCreated);
-	return bOk;
+	if (!Managed_AbilityPackMounted("content.related")) return true;
+	if (!Managed_RelatedClearRules(pDb, iContentId, iNow)) return false;
+	if (bDraft || iStatus < Managed_PublicStatusThreshold(tblSpec) || iCategoryId <= 0) return true;
+	int limit = Managed_AbilityPackConfigInt("content.related", "ruleLimit", 5);
+	if (limit <= 0) limit = 5;
+	if (limit > 20) limit = 20;
+	return Managed_RelatedRebuildOne(pDb, iContentId, iCategoryId, limit, iNow, false, NULL) &&
+		Managed_RelatedRebuildOne(pDb, iContentId, iCategoryId, limit, iNow, true, NULL);
 }
 
 bool Managed_ContentSyncDerivedData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, const char* sTitle, int iStatus, int iCategoryId, bool bDraft, xvalue* tblData, int64 iNow)
@@ -16512,45 +16473,30 @@ bool Managed_ContentSyncDerivedData(sqlite3* pDb, xvalue* tblSpec, int64 iConten
 	return bOk;
 }
 
-int Managed_RelatedRefreshPublishPeers(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, int iCategoryId, int64 iNow)
+static bool Managed_RelatedRefreshPublishPeers(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, int iCategoryId, int64 iNow)
 {
 	sqlite3_stmt* stmt = NULL;
-	sqlite3_stmt* stmtDel = NULL;
 	int iLimit = Managed_AbilityPackConfigInt("content.related", "publishRefreshLimit", 20);
 	int iRuleLimit = Managed_AbilityPackConfigInt("content.related", "ruleLimit", 5);
-	int iCreated = 0;
-	int iSources = 0;
-
-	if ( !Managed_AbilityPackMounted("content.related") || !Managed_AbilityPackMounted("content.category") || (pDb == NULL) || (tblSpec == NULL) || (iContentId <= 0) || (iCategoryId <= 0) ) return 0;
+	if (!Managed_AbilityPackMounted("content.related") || !Managed_AbilityPackMounted("content.category")) return true;
 	if ( iLimit <= 0 ) iLimit = 20;
 	if ( iLimit > 50 ) iLimit = 50;
 	if ( iRuleLimit <= 0 ) iRuleLimit = 5;
 	if ( iRuleLimit > 20 ) iRuleLimit = 20;
 	/* Publish-time fan-out is bounded and runs only on write/task paths. */
-	if ( sqlite3_prepare_v2(pDb, "SELECT i.id FROM content_category_bind cb INNER JOIN content_item i ON i.id=cb.content_id WHERE cb.category_id=? AND cb.status=1 AND cb.delete_time=0 AND i.id<>? AND i.delete_time=0 AND i.is_draft=0 AND i.status>=? ORDER BY i.update_time DESC,i.id DESC LIMIT ?", -1, &stmt, NULL) != SQLITE_OK ) return 0;
-	sqlite3_bind_int(stmt, 1, iCategoryId);
-	sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iContentId);
-	sqlite3_bind_int(stmt, 3, Managed_PublicStatusThreshold(tblSpec));
-	sqlite3_bind_int(stmt, 4, iLimit);
-	while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-		int64 iPeerId = sqlite3_column_int64(stmt, 0);
-		if ( sqlite3_prepare_v2(pDb, "UPDATE content_related SET delete_time=?,update_time=? WHERE source_content_id=? AND relation_type='rule' AND delete_time=0", -1, &stmtDel, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int64(stmtDel, 1, (sqlite3_int64)iNow);
-			sqlite3_bind_int64(stmtDel, 2, (sqlite3_int64)iNow);
-			sqlite3_bind_int64(stmtDel, 3, (sqlite3_int64)iPeerId);
-			if ( sqlite3_step(stmtDel) != SQLITE_DONE ) {
-				if ( stmtDel ) sqlite3_finalize(stmtDel);
-				stmtDel = NULL;
-				continue;
-			}
-		}
-		if ( stmtDel ) sqlite3_finalize(stmtDel);
-		stmtDel = NULL;
-		Managed_RelatedRebuildOne(pDb, iPeerId, iCategoryId, iRuleLimit, iNow, &iCreated);
-		iSources++;
+	bool ok = sqlite3_prepare_v2(pDb, "SELECT i.id FROM content_category_bind cb JOIN content_item i ON i.id=cb.content_id "
+		"WHERE cb.category_id=? AND cb.status=1 AND cb.delete_time=0 AND i.id<>? AND i.delete_time=0 AND i.is_draft=0 "
+		"AND i.status>=? ORDER BY i.update_time DESC,i.id DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 1, iCategoryId) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, iContentId) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 3, Managed_PublicStatusThreshold(tblSpec)) == SQLITE_OK && sqlite3_bind_int(stmt, 4, iLimit) == SQLITE_OK;
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		int64 peer = sqlite3_column_int64(stmt, 0);
+		ok = Managed_RelatedClearRules(pDb, peer, iNow) &&
+			Managed_RelatedRebuildOne(pDb, peer, iCategoryId, iRuleLimit, iNow, false, NULL);
 	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return iSources;
+	sqlite3_finalize(stmt);
+	return rc == SQLITE_DONE;
 }
 
 void Managed_RequestRelatedRebuildAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -16600,60 +16546,42 @@ void Managed_RequestRelatedRebuildAdmin(XS_ServerObject objServer, XS_HostObject
 		Managed_SendError(objResp, "related rebuild transaction failed");
 		return;
 	}
-	if ( iContentId > 0 ) {
-		if ( sqlite3_prepare_v2(pDb, "UPDATE content_related SET delete_time=?,update_time=? WHERE source_content_id=? AND relation_type='rule' AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iNow);
-			sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iNow);
-			sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iContentId);
-			if ( sqlite3_step(stmt) != SQLITE_DONE ) bRebuildOk = false;
-		} else {
-			bRebuildOk = false;
+	if (iContentId > 0) {
+		bRebuildOk = Managed_RelatedClearRules(pDb, iContentId, iNow) &&
+			sqlite3_prepare_v2(pDb, "SELECT category_id FROM content_item WHERE id=? AND delete_time=0 "
+				"AND is_draft=0 AND status>=1", -1, &stmt, NULL) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 1, iContentId) == SQLITE_OK;
+		int rc = bRebuildOk ? sqlite3_step(stmt) : SQLITE_ERROR;
+		if (rc == SQLITE_ROW) {
+			int64 category = Managed_CategoryBindLoad(pDb, iContentId);
+			if (category <= 0) category = sqlite3_column_int64(stmt, 0);
+			iSources++;
+			bRebuildOk = Managed_RelatedRebuildOne(pDb, iContentId, category, iLimit, iNow, false, &iCreated);
+		} else bRebuildOk = rc == SQLITE_DONE;
+	} else if (Managed_AbilityPackMounted("content.category")) {
+		bRebuildOk = sqlite3_prepare_v2(pDb, "SELECT i.id,cb.category_id FROM content_category_bind cb "
+			"JOIN content_item i ON i.id=cb.content_id WHERE cb.status=1 AND cb.delete_time=0 AND i.delete_time=0 "
+			"AND i.is_draft=0 AND i.status>=1 ORDER BY i.update_time DESC,i.id DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK &&
+			sqlite3_bind_int(stmt, 1, iMaxRebuildSources) == SQLITE_OK;
+		int rc = SQLITE_ERROR;
+		while (bRebuildOk && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+			int64 source = sqlite3_column_int64(stmt, 0);
+			iSources++;
+			bRebuildOk = Managed_RelatedClearRules(pDb, source, iNow) &&
+				Managed_RelatedRebuildOne(pDb, source, sqlite3_column_int64(stmt, 1), iLimit, iNow, false, &iCreated);
 		}
-		if ( stmt ) sqlite3_finalize(stmt);
-		stmt = NULL;
-		if ( sqlite3_prepare_v2(pDb, "SELECT id,category_id{{CONTENT_FIELD_SELECT_COLS}} FROM content_item WHERE id=? AND delete_time=0 AND is_draft=0 AND status>=1 LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-			if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-				int iCategoryId = (int)Managed_CategoryBindLoad(pDb, sqlite3_column_int64(stmt, 0));
-				if ( iCategoryId <= 0 ) iCategoryId = sqlite3_column_int(stmt, 1);
-				iSources++;
-				Managed_RelatedRebuildOne(pDb, sqlite3_column_int64(stmt, 0), iCategoryId, iLimit, iNow, &iCreated);
-			}
-		} else {
-			bRebuildOk = false;
-		}
-	} else {
-		if ( !Managed_ExecSql(pDb, "UPDATE content_related SET delete_time=strftime('%s','now') WHERE relation_type='rule' AND delete_time=0") ) bRebuildOk = false;
-		if ( !Managed_AbilityPackMounted("content.category") ) {
-			/* Without content.category there is no same-category rule source to rebuild. */
-		} else if ( sqlite3_prepare_v2(pDb, "SELECT i.id,cb.category_id FROM content_category_bind cb INNER JOIN content_item i ON i.id=cb.content_id WHERE cb.status=1 AND cb.delete_time=0 AND i.delete_time=0 AND i.is_draft=0 AND i.status>=1 ORDER BY i.update_time DESC,i.id DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int(stmt, 1, iMaxRebuildSources);
-			while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-				iSources++;
-				Managed_RelatedRebuildOne(pDb, sqlite3_column_int64(stmt, 0), sqlite3_column_int(stmt, 1), iLimit, iNow, &iCreated);
-			}
-		} else {
-			bRebuildOk = false;
-		}
+		bRebuildOk = rc == SQLITE_DONE;
 	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( !bRebuildOk ) {
-		sqlite3_exec(pDb, "ROLLBACK", NULL, NULL, NULL);
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
+	sqlite3_finalize(stmt);
+	bRebuildOk = bRebuildOk && Managed_AuditLogWithRequest(pDb, "related", iContentId, "related.rebuild",
+		"rebuild related rules", NULL, objReq, objSession) && Managed_ExecSql(pDb, "COMMIT");
+	if (!bRebuildOk && !sqlite3_get_autocommit(pDb)) Managed_ExecSql(pDb, "ROLLBACK");
+	Managed_CloseDb(pDb);
+	xrtValueRelease(tblBody);
+	if (!bRebuildOk) {
 		Managed_SendError(objResp, "related rebuild write failed");
 		return;
 	}
-	if ( sqlite3_exec(pDb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK ) {
-		sqlite3_exec(pDb, "ROLLBACK", NULL, NULL, NULL);
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "related rebuild commit failed");
-		return;
-	}
-	Managed_AuditLogWithRequest(pDb, "related", iContentId, "related.rebuild", "rebuild related rules", NULL, objReq, objSession);
-	Managed_CloseDb(pDb);
-	if ( tblBody ) xrtValueRelease(tblBody);
 	tblRet = Managed_CreateResult(true, "related rules rebuilt");
 	ValueSetInt(tblRet, "sources", iSources);
 	ValueSetInt(tblRet, "created", iCreated);

@@ -87,6 +87,22 @@ def main():
             api('POST', admin + '/access/rule/save', {'contentId': private, 'accessMode': 'private', 'status': 1})
             old_rows = {row['relatedContentId']: row['id'] for row in relations(source, 'manual')}
             assert len(old_rows) == 3
+            rebuild = admin + '/related/rebuild'
+            before = all_relations()
+            for table, condition in (('content_related', "NEW.relation_type='rule'"),
+                                     ('content_audit_log', "NEW.action='related.rebuild'")):
+                with closing(sqlite3.connect(db_path)) as db, db:
+                    db.execute(f"CREATE TRIGGER skip BEFORE INSERT ON {table} WHEN {condition} BEGIN SELECT RAISE(IGNORE); END")
+                api('POST', rebuild, {'contentId': source}, ok=False)
+                assert all_relations() == before
+                with closing(sqlite3.connect(db_path)) as db, db:
+                    db.execute('DROP TRIGGER skip')
+            assert api('POST', rebuild, {'contentId': source})['created'] == 1
+            kept = relations(source, 'rule')
+            with closing(sqlite3.connect(db_path)) as db, db:
+                db.execute('UPDATE content_item SET update_time=update_time+10000000 WHERE id=?', (outside,))
+            assert api('POST', rebuild, {})['sources'] == 1
+            assert kept and relations(source, 'rule') == kept
             with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
                 view_auth = db.execute('SELECT id FROM auth WHERE plugin_xid=? AND name=? AND isDelete=0',
                     (xid, xid + '.related.view')).fetchone()[0]
