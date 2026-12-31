@@ -15022,6 +15022,12 @@ int Managed_SitemapCacheTtlSeconds()
 	return iTtl;
 }
 
+static int64 Managed_SitemapExpiry(int64 generated, int seconds)
+{
+	int64 ttl = (int64)seconds * XRT_TIME_SECOND;
+	return generated > 0 && ttl > 0 && generated <= INT64_MAX - ttl ? generated + ttl : 0;
+}
+
 xvalue* Managed_SitemapLoadDirtyMeta()
 {
 	str sFilePath = NULL;
@@ -15414,15 +15420,11 @@ void Managed_RequestSitemapStatsAdmin(XS_ServerObject objServer, XS_HostObject o
 	sqlite3_stmt* stmt = NULL;
 	xvalue* tblData = ValueObject();
 	xvalue* tblRet = NULL;
-	xvalue* arrCacheFiles = ValueArray();
 	int64 iEnabled = 0;
 	int64 iDisabled = 0;
 	int64 iLastUpdate = 0;
 	int iCacheEntryCount = 0;
 	int iCacheTtl = Managed_SitemapCacheTtlSeconds();
-	xvalue* tblDirtyMeta = Managed_SitemapLoadDirtyMeta();
-	bool bCacheDirty = tblDirtyMeta ? ValueBool(tblDirtyMeta, "dirty") : false;
-	int64 iDirtyUpdateTime = tblDirtyMeta ? ValueInt(tblDirtyMeta, "updateTime") : 0;
 	int64 iNow = xrtNow();
 
 	(void)objServer; (void)objHost; (void)objReq; (void)objSession;
@@ -15447,6 +15449,12 @@ void Managed_RequestSitemapStatsAdmin(XS_ServerObject objServer, XS_HostObject o
 	if ( stmt ) sqlite3_finalize(stmt);
 	iCacheEntryCount = Managed_SitemapEntryCount(pDb);
 	Managed_CloseDb(pDb);
+	xvalue* arrCacheFiles = ValueArray();
+	xvalue* tblDirtyMeta = Managed_SitemapLoadDirtyMeta();
+	bool bCacheDirty = tblDirtyMeta ? ValueBool(tblDirtyMeta, "dirty") : false;
+	int64 iDirtyUpdateTime = tblDirtyMeta ? ValueInt(tblDirtyMeta, "updateTime") : 0;
+	int64 generated = tblDirtyMeta ? ValueInt(tblDirtyMeta, "generatedAt") : 0;
+	int64 expires = Managed_SitemapExpiry(generated > 0 ? generated : iLastUpdate, iCacheTtl);
 	ValueSetInt(tblData, "enabledCount", iEnabled);
 	ValueSetInt(tblData, "disabledCount", iDisabled);
 	ValueSetInt(tblData, "totalCount", iEnabled + iDisabled);
@@ -15462,8 +15470,8 @@ void Managed_RequestSitemapStatsAdmin(XS_ServerObject objServer, XS_HostObject o
 	Managed_SetContentTimeText(tblData, "dirtyUpdateTimeText", iDirtyUpdateTime);
 	ValueSetInt(tblData, "cacheEntryCount", iCacheEntryCount);
 	ValueSetInt(tblData, "cacheTtlSeconds", iCacheTtl);
-	ValueSetInt(tblData, "cacheExpiresAt", (iLastUpdate > 0 && iCacheTtl > 0) ? (iLastUpdate + iCacheTtl) : 0);
-	ValueSetBool(tblData, "cacheExpired", (iLastUpdate > 0 && iCacheTtl > 0 && iNow > iLastUpdate + iCacheTtl) ? true : false);
+	ValueSetInt(tblData, "cacheExpiresAt", expires);
+	ValueSetBool(tblData, "cacheExpired", expires > 0 && iNow > expires);
 	Managed_SitemapAppendCacheFileStatus(arrCacheFiles, "sitemap/sitemap.xml");
 	Managed_SitemapAppendCacheFileStatus(arrCacheFiles, "sitemap/sitemap-index.xml");
 	Managed_SitemapAppendCacheFileStatus(arrCacheFiles, "sitemap/rss.xml");
@@ -15656,7 +15664,7 @@ bool Managed_SitemapWriteCacheFiles(sqlite3* pDb, xvalue* tblSpec)
 	sIndexXml = Managed_BuildSitemapIndexXmlFromDb(pDb);
 	sRss = Managed_BuildRssXmlFromDb(pDb);
 	sRobots = Managed_BuildRobotsTxt();
-	sCacheMeta = xrtFormat("{\"generatedAt\":%lld,\"entryCount\":%d,\"policy\":\"write-through\",\"ttlSeconds\":%d,\"expiresAt\":%lld}\n", (long long)iGeneratedAt, iEntryCount, iCacheTtl, (long long)((iCacheTtl > 0) ? (iGeneratedAt + iCacheTtl) : 0));
+	sCacheMeta = xrtFormat("{\"generatedAt\":%lld,\"entryCount\":%d,\"policy\":\"write-through\",\"ttlSeconds\":%d,\"expiresAt\":%lld}\n", (long long)iGeneratedAt, iEntryCount, iCacheTtl, (long long)Managed_SitemapExpiry(iGeneratedAt, iCacheTtl));
 	sDirtyMeta = xrtFormat("{\"dirty\":false,\"generatedAt\":%lld,\"entryCount\":%d}\n", (long long)iGeneratedAt, iEntryCount);
 	bOK = Managed_SitemapWriteCacheFile("sitemap/sitemap.xml", sXml ? (const char*)sXml : "")
 		&& Managed_SitemapWriteCacheFile("sitemap/sitemap-index.xml", sIndexXml ? (const char*)sIndexXml : "")

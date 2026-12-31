@@ -114,7 +114,11 @@ def main():
         # Compatibility writes through on save; supply a pending marker as
         # would remain after an interrupted/failed cache refresh.
         dirty = site / 'plugin' / xid / 'static/sitemap/dirty.json'
-        dirty.parent.mkdir(parents=True, exist_ok=True)
+        meta = json.loads(dirty.with_name('cache.json').read_bytes())
+        assert meta['expiresAt'] == meta['generatedAt'] + 60000 == cached['cacheExpiresAt']
+        assert not cached['cacheExpired']
+        dirty.write_text(json.dumps({'dirty': False, 'generatedAt': meta['generatedAt'] - 120000}), encoding='utf-8')
+        assert stats()['cacheExpired']
         dirty.write_text(json.dumps({'dirty': True, 'reason': 'fixture', 'contentId': original}), encoding='utf-8')
         dirty_stats = stats()
         assert dirty_stats['cacheDirty'] and dirty_stats['dirtyContentId'] == original
