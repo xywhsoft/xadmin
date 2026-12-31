@@ -19182,6 +19182,54 @@ void Managed_RequestImportStageAdmin(XS_ServerObject objServer, XS_HostObject ob
 	Managed_SendJsonValue(objResp, tblRet);
 }
 
+static const char* Managed_WriteContentRow(sqlite3* db, xvalue* spec, int64* id, const char* title, int status,
+	int category, bool draft, xvalue* data, const char* payload, int64 now)
+{
+	sqlite3_stmt* stmt = NULL;
+	bool insert = *id <= 0;
+	int64 stored = MANAGED_CONTENT_TIME(now);
+	const char* sql = insert ?
+		"INSERT INTO content_item(title,status,payload_json,category_id,is_draft,create_time,update_time,delete_time,"
+		"publish_time{{CONTENT_FIELD_INSERT_COLS}}) VALUES(?1,?2,?3,?4,?5,?6,?6,0,?7{{CONTENT_FIELD_INSERT_VALS}})" :
+		"UPDATE content_item SET title=?1,status=?2,payload_json=?3,category_id=?4,is_draft=?5,update_time=?6,"
+		"publish_time=coalesce(nullif(publish_time,0),?7){{CONTENT_FIELD_UPDATE_SETS}} WHERE id=? AND delete_time=0";
+	if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
+		return insert ? "failed to prepare insert" : "failed to prepare update";
+	bool ok = title && payload && sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 2, status) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, payload, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 4, category) == SQLITE_OK && sqlite3_bind_int(stmt, 5, draft) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 6, stored) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 7, Managed_FirstPublishTime(spec, draft, status, stored)) == SQLITE_OK;
+	if (ok) {
+		int fields = Managed_BindFieldColumns(stmt, 8, data);
+		ok = insert || sqlite3_bind_int64(stmt, 8 + fields, *id) == SQLITE_OK;
+	}
+	ok = ok && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+	if (ok && insert) *id = sqlite3_last_insert_rowid(db);
+	sqlite3_finalize(stmt);
+	if (ok && *id > 0) return NULL;
+	return insert ? "content save failed" : "content not found or deleted";
+}
+
+/* Never expose uncommitted rows through the sitemap or generated files. */
+static bool Managed_ContentFinish(sqlite3* db, xvalue* spec, bool ok, const int64* ids, int count, bool draft, int status)
+{
+	if (!ok || !Managed_ExecSql(db, "COMMIT")) {
+		if (!sqlite3_get_autocommit(db)) Managed_ExecSql(db, "ROLLBACK");
+		return false;
+	}
+	if (count) Managed_RefreshSitemap(db, spec, ids[count - 1]);
+	/* Batch the optional artifact records separately, only after publication has committed. */
+	if (count && !draft && Managed_AbilityPackMounted("content.static") &&
+		Managed_AbilityPackConfigBool("content.static", "autoGenerate", true) && Managed_ExecSql(db, "BEGIN IMMEDIATE")) {
+		for (int i = 0; i < count && !sqlite3_get_autocommit(db); ++i)
+			Managed_StaticMaybeAutoGenerate(db, ids[i], false, status);
+		if (!sqlite3_get_autocommit(db) && !Managed_ExecSql(db, "COMMIT")) Managed_ExecSql(db, "ROLLBACK");
+	}
+	return true;
+}
+
 void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblBody = NULL;
@@ -22177,9 +22225,10 @@ bool Managed_RevisionSnapshot(sqlite3* pDb, int64 iContentId, const char* sTitle
 	return ok && Managed_RevisionPrune(pDb, iContentId);
 }
 
-void Managed_AppendRevisionRow(xvalue* arrList, sqlite3_stmt* stmt, bool bWithPayload)
+static xvalue* Managed_RevisionRow(sqlite3_stmt* stmt, bool bWithPayload)
 {
 	xvalue* tblItem = ValueObject();
+	if (!tblItem) return NULL;
 
 	ValueSetInt(tblItem, "id", sqlite3_column_int64(stmt, 0));
 	ValueSetInt(tblItem, "contentId", sqlite3_column_int64(stmt, 1));
@@ -22190,8 +22239,9 @@ void Managed_AppendRevisionRow(xvalue* arrList, sqlite3_stmt* stmt, bool bWithPa
 	ValueSetBool(tblItem, "isDraft", sqlite3_column_int(stmt, 6) ? true : false);
 	if ( bWithPayload ) {
 		const char* sPayload = (const char*)sqlite3_column_text(stmt, 7);
-		xvalue* tblData = sPayload ? JsonParseN((str)sPayload, strlen(sPayload)) : NULL;
-		ValueSetText(tblItem, "payloadJson", (str)(sPayload ? sPayload : "{}"));
+		size_t size = sqlite3_column_bytes(stmt, 7);
+		xvalue* tblData = sPayload ? JsonParseN(sPayload, size) : NULL;
+		ValueSetOwn(tblItem, "payloadJson", xrtValueString(sPayload ? xrtStrViewN(sPayload, size) : xrtStrView("{}")));
 		if ( tblData ) {
 			ValueSetOwn(tblItem, "data", tblData);
 		}
@@ -22200,7 +22250,7 @@ void Managed_AppendRevisionRow(xvalue* arrList, sqlite3_stmt* stmt, bool bWithPa
 	ValueSetInt(tblItem, "operatorId", sqlite3_column_int64(stmt, 9));
 	ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 10));
 	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 10));
-	ValueArrayOwn(arrList, tblItem);
+	return tblItem;
 }
 
 int64 Managed_RevisionPrevId(sqlite3* pDb, int64 iContentId, int64 iRevisionNo)
@@ -22226,12 +22276,7 @@ xvalue* Managed_LoadRevisionRecord(sqlite3* pDb, int64 iId)
 	if ( (pDb == NULL) || (iId <= 0) ) return NULL;
 	if ( sqlite3_prepare_v2(pDb, "SELECT id,content_id,revision_no,title,status,category_id,is_draft,payload_json,action,operator_id,create_time FROM content_revision WHERE id=? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iId);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			xvalue* arrTemp = ValueArray();
-			Managed_AppendRevisionRow(arrTemp, stmt, true);
-			tblItem = (ValueCount(arrTemp) > 0) ? xrtValueDeepClone(xrtValueArrayGet(arrTemp, 0)) : NULL;
-			xrtValueRelease(arrTemp);
-		}
+		if (sqlite3_step(stmt) == SQLITE_ROW) tblItem = Managed_RevisionRow(stmt, true);
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
 	return tblItem;
@@ -22622,7 +22667,7 @@ void Managed_RequestRevisionListAdmin(XS_ServerObject objServer, XS_HostObject o
 		sqlite3_bind_int(stmt, 5, iStatusFilter);
 		sqlite3_bind_int(stmt, 6, iStatusFilter);
 		sqlite3_bind_int(stmt, 7, iLimit);
-		while ( sqlite3_step(stmt) == SQLITE_ROW ) Managed_AppendRevisionRow(arrList, stmt, false);
+		while ( sqlite3_step(stmt) == SQLITE_ROW ) ValueArrayOwn(arrList, Managed_RevisionRow(stmt, false));
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
 	Managed_CloseDb(pDb);
@@ -22713,8 +22758,6 @@ void Managed_RequestRevisionDetailAdmin(XS_ServerObject objServer, XS_HostObject
 {
 	char sId[32];
 	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	xvalue* arrList = ValueArray();
 	xvalue* tblRet = NULL;
 	int64 iId = 0;
 
@@ -22722,35 +22765,26 @@ void Managed_RequestRevisionDetailAdmin(XS_ServerObject objServer, XS_HostObject
 	Managed_ReadTextQuery(objReq, "id", sId, sizeof(sId));
 	iId = atoll(sId);
 	if ( !Managed_AbilityPackMounted("content.revision") ) {
-		xrtValueRelease(arrList);
 		Managed_SendError(objResp, "revision ability pack is not enabled");
 		return;
 	}
 	if ( iId <= 0 ) {
-		xrtValueRelease(arrList);
 		Managed_SendError(objResp, "revision id is required");
 		return;
 	}
 	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
-		xrtValueRelease(arrList);
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
 	}
-	if ( sqlite3_prepare_v2(pDb, "SELECT id,content_id,revision_no,title,status,category_id,is_draft,payload_json,action,operator_id,create_time FROM content_revision WHERE id=? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iId);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) Managed_AppendRevisionRow(arrList, stmt, true);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
+	xvalue* row = Managed_LoadRevisionRecord(pDb, iId);
 	Managed_CloseDb(pDb);
-	if ( ValueCount(arrList) <= 0 ) {
-		xrtValueRelease(arrList);
+	if (!row) {
 		Managed_SendError(objResp, "revision not found");
 		return;
 	}
 	tblRet = Managed_CreateResult(true, NULL);
-	ValueSetRef(tblRet, "data", xrtValueArrayGet(arrList, 0));
-	xrtValueRelease(arrList);
+	ValueSetOwn(tblRet, "data", row);
 	Managed_SendJsonValue(objResp, tblRet);
 }
 
@@ -22903,23 +22937,13 @@ int Managed_RevisionMaxRequestBytes()
 
 void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* tblBody = NULL;
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	int64 iId = 0;
-	int64 iContentId = 0;
-	int iStatus = 0;
-	int iCategoryId = 0;
-	bool bDraft = false;
-	str sTitle = NULL;
-	str sPayloadJson = NULL;
-	xvalue* tblSpec = NULL;
-	xvalue* tblData = NULL;
-	xvalue* tblRet = NULL;
-	int64 iNow = xrtNow();
-	bool bUpdated = false;
+	sqlite3* db = NULL;
+	xvalue* row = NULL;
+	xvalue* reply = NULL;
+	str slug = NULL;
+	const char* error = NULL;
 
-	(void)objServer; (void)objHost; (void)objSession;
+	(void)objServer; (void)objHost;
 	if ( XAdmin_ReqBodyLen(objReq) > Managed_RevisionMaxRequestBytes() ) {
 		Managed_SendError(objResp, "revision request body is too large");
 		return;
@@ -22928,117 +22952,67 @@ void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObjec
 		Managed_SendError(objResp, "revision ability pack is not enabled");
 		return;
 	}
-	tblBody = Managed_ParseJsonBody(objReq);
-	iId = tblBody ? ValueInt(tblBody, "id") : 0;
-	if ( iId <= 0 ) {
-		if ( tblBody ) xrtValueRelease(tblBody);
+	xvalue* body = Managed_ParseJsonBody(objReq);
+	int64 revision = body ? ValueInt(body, "id") : 0;
+	xrtValueRelease(body);
+	if (revision <= 0) {
 		Managed_SendError(objResp, "revision id is required");
 		return;
 	}
-	if ( !Managed_OpenReadyDb(&pDb) ) {
-		if ( pDb ) Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "failed to open plugin database");
-		return;
-	}
-	if ( sqlite3_prepare_v2(pDb, "SELECT content_id,title,status,category_id,is_draft,payload_json FROM content_revision WHERE id=? LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iId);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iContentId = sqlite3_column_int64(stmt, 0);
-			sTitle = xrtStrDup((str)sqlite3_column_text(stmt, 1));
-			iStatus = sqlite3_column_int(stmt, 2);
-			iCategoryId = sqlite3_column_int(stmt, 3);
-			bDraft = sqlite3_column_int(stmt, 4) ? true : false;
-			sPayloadJson = xrtStrDup((str)sqlite3_column_text(stmt, 5));
+
+	xvalue* spec = Managed_LoadSpec();
+	if (!spec) error = "spec.json is missing";
+	else if (!Managed_OpenReadyDb(&db)) error = "failed to open plugin database";
+	else if (!Managed_ExecSql(db, "BEGIN IMMEDIATE")) error = "could not begin revision restore";
+	else {
+		row = Managed_LoadRevisionRecord(db, revision);
+		int64 id = ValueInt(row, "contentId");
+		const char* title = ValueText(row, "title");
+		const char* payload = ValueText(row, "payloadJson");
+		xvalue* data = ValueGet(row, "data");
+		int status = (int)ValueInt(row, "status");
+		int category = (int)ValueInt(row, "categoryId");
+		bool draft = ValueBool(row, "isDraft");
+		int64 now = xrtNow();
+		xvalue* current = NULL;
+		if (id <= 0) error = "revision not found";
+		else if (!title || !payload || !data || xrtValueType(data) != XVALUE_OBJECT)
+			error = "revision payload is invalid";
+		else if (Managed_AbilityPackMounted("content.slug")) {
+			slug = Managed_ExtractSlugValue(data, spec);
+			if (!slug) error = "revision payload is invalid";
+			else if (Managed_SlugExists(db, spec, slug, id, NULL)) error = "slug already exists";
+			else if (!(current = Managed_LoadContentItemById(db, spec, id))) error = "content not found or deleted";
 		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	stmt = NULL;
-	if ( iContentId <= 0 ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( sTitle ) xrtFree(sTitle);
-		if ( sPayloadJson ) xrtFree(sPayloadJson);
-		Managed_SendError(objResp, "revision not found");
-		return;
-	}
-	tblSpec = Managed_LoadSpec();
-	if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET title=?,status=?,payload_json=?,category_id=?,is_draft=?,update_time=?,publish_time=coalesce(nullif(publish_time,0),?){{CONTENT_FIELD_UPDATE_SETS}} WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, sTitle ? (const char*)sTitle : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int(stmt, 2, iStatus);
-		sqlite3_bind_text(stmt, 3, sPayloadJson ? (const char*)sPayloadJson : "{}", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int(stmt, 4, iCategoryId);
-		sqlite3_bind_int(stmt, 5, bDraft ? 1 : 0);
-		int64 storedTime = MANAGED_CONTENT_TIME(iNow);
-		sqlite3_bind_int64(stmt, 6, storedTime);
-		sqlite3_bind_int64(stmt, 7, Managed_FirstPublishTime(tblSpec, bDraft, iStatus, storedTime));
-		{
-			int iFieldCols = Managed_BindFieldColumns(stmt, 8, tblData);
-			sqlite3_bind_int64(stmt, 8 + iFieldCols, (sqlite3_int64)iContentId);
+		if (!error) error = Managed_WriteContentRow(db, spec, &id, title, status, category, draft, data, payload, now);
+		if (!error && (!Managed_UpdateContentSlugValue(db, id, slug) ||
+			!Managed_SlugHistoryInsert(db, id, ValueText(current, "slug"), slug, now))) error = "slug sync failed";
+		xrtValueRelease(current);
+		if (!error && !Managed_CategoryBindSet(db, id, category, now)) error = "category bind sync failed";
+		if (!error && !Managed_ContentSyncDerivedData(db, spec, id, title, status, category, draft, data, now, true))
+			error = "content derived sync failed";
+		if (!error && !Managed_RevisionSnapshot(db, id, title, status, category, draft, payload, "restore", now))
+			error = "revision snapshot failed";
+		if (!error && !Managed_AuditLogWithRequest(db, "content", id, "content.restore", title, payload, objReq, objSession))
+			error = "content audit failed";
+		if (!error) {
+			reply = Managed_CreateResult(true, "restored");
+			if (!reply || !ValueSetInt(reply, "revisionId", revision) || !ValueSetInt(reply, "contentId", id) ||
+				!ValueSetText(reply, "title", title) || !ValueSetInt(reply, "status", status) ||
+				!ValueSetInt(reply, "categoryId", category) || !ValueSetBool(reply, "isDraft", draft) ||
+				!ValueSetInt(reply, "updateTime", now)) error = "could not prepare revision restore";
 		}
-		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
-			bUpdated = sqlite3_changes(pDb) > 0 ? true : false;
-		}
+		if (!Managed_ContentFinish(db, spec, !error, &id, 1, draft, status) && !error)
+			error = "revision restore rolled back";
 	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( !bUpdated ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		if ( sTitle ) xrtFree(sTitle);
-		if ( sPayloadJson ) xrtFree(sPayloadJson);
-		Managed_SendError(objResp, "content not found or deleted");
-		return;
-	}
-	if ( !Managed_CategoryBindSet(pDb, iContentId, iCategoryId > 0 ? iCategoryId : 0, iNow) ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		if ( sTitle ) xrtFree(sTitle);
-		if ( sPayloadJson ) xrtFree(sPayloadJson);
-		Managed_SendError(objResp, "category bind sync failed");
-		return;
-	}
-	tblData = Managed_IsBlank(sPayloadJson) ? NULL : JsonParseN(sPayloadJson, (int)strlen((const char*)sPayloadJson));
-	if ( tblData && (xrtValueType(tblData) == XVALUE_OBJECT) ) {
-		if ( tblSpec && !Managed_ContentSyncDerivedData(pDb, tblSpec, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow, false) ) {
-			Managed_CloseDb(pDb);
-			if ( tblBody ) xrtValueRelease(tblBody);
-			if ( tblData ) xrtValueRelease(tblData);
-			if ( tblSpec ) xrtValueRelease(tblSpec);
-			if ( sTitle ) xrtFree(sTitle);
-			if ( sPayloadJson ) xrtFree(sPayloadJson);
-			Managed_SendError(objResp, "content derived sync failed");
-			return;
-		}
-	}
-	Managed_StaticMaybeAutoGenerate(pDb, iContentId, bDraft, iStatus);
-	if ( !Managed_RevisionSnapshot(pDb, iContentId, sTitle, iStatus, iCategoryId, bDraft, sPayloadJson, "restore", iNow) ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblData ) xrtValueRelease(tblData);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		if ( sTitle ) xrtFree(sTitle);
-		if ( sPayloadJson ) xrtFree(sPayloadJson);
-		Managed_SendError(objResp, "revision snapshot failed");
-		return;
-	}
-	Managed_AuditLogWithRequest(pDb, "content", iContentId, "content.restore", sTitle ? (const char*)sTitle : "", sPayloadJson ? (const char*)sPayloadJson : "{}", objReq, objSession);
-	Managed_CloseDb(pDb);
-	tblRet = Managed_CreateResult(true, "restored");
-	ValueSetInt(tblRet, "revisionId", iId);
-	ValueSetInt(tblRet, "contentId", iContentId);
-	ValueSetText(tblRet, "title", sTitle ? sTitle : (str)"");
-	ValueSetInt(tblRet, "status", iStatus);
-	ValueSetInt(tblRet, "categoryId", iCategoryId);
-	ValueSetBool(tblRet, "isDraft", bDraft);
-	ValueSetInt(tblRet, "updateTime", iNow);
-	Managed_SendJsonValue(objResp, tblRet);
-	if ( tblBody ) xrtValueRelease(tblBody);
-	if ( tblData ) xrtValueRelease(tblData);
-	if ( tblSpec ) xrtValueRelease(tblSpec);
-	if ( sTitle ) xrtFree(sTitle);
-	if ( sPayloadJson ) xrtFree(sPayloadJson);
+	if (db) Managed_CloseDb(db);
+	xrtFree(slug);
+	xrtValueRelease(row);
+	xrtValueRelease(spec);
+	if (error) {
+		xrtValueRelease(reply);
+		Managed_SendError(objResp, error);
+	} else Managed_SendJsonValue(objResp, reply);
 }
 
 typedef struct ManagedWorkflowChange {
@@ -23147,24 +23121,6 @@ static bool Managed_WorkflowWrite(sqlite3* db, xvalue* spec, const ManagedWorkfl
 	xrtValueRelease(data);
 	sqlite3_finalize(stmt);
 	return ok;
-}
-
-/* Never expose uncommitted rows through the sitemap or generated files. */
-static bool Managed_ContentFinish(sqlite3* db, xvalue* spec, bool ok, const int64* ids, int count, bool draft, int status)
-{
-	if (!ok || !Managed_ExecSql(db, "COMMIT")) {
-		if (!sqlite3_get_autocommit(db)) Managed_ExecSql(db, "ROLLBACK");
-		return false;
-	}
-	if (count) Managed_RefreshSitemap(db, spec, ids[count - 1]);
-	/* Batch the optional artifact records separately, only after publication has committed. */
-	if (count && !draft && Managed_AbilityPackMounted("content.static") &&
-		Managed_AbilityPackConfigBool("content.static", "autoGenerate", true) && Managed_ExecSql(db, "BEGIN IMMEDIATE")) {
-		for (int i = 0; i < count && !sqlite3_get_autocommit(db); ++i)
-			Managed_StaticMaybeAutoGenerate(db, ids[i], false, status);
-		if (!sqlite3_get_autocommit(db) && !Managed_ExecSql(db, "COMMIT")) Managed_ExecSql(db, "ROLLBACK");
-	}
-	return true;
 }
 
 static int64 Managed_WorkflowScheduleTime(const xvalue* value, int* blocked)
@@ -24225,36 +24181,6 @@ void Managed_RequestGetAdmin(XS_ServerObject objServer, XS_HostObject objHost, X
 int Managed_ContentMaxRequestBytes(void)
 {
 	return 1048576;
-}
-
-static const char* Managed_WriteContentRow(sqlite3* db, xvalue* spec, int64* id, const char* title, int status,
-	int category, bool draft, xvalue* data, const char* payload, int64 now)
-{
-	sqlite3_stmt* stmt = NULL;
-	bool insert = *id <= 0;
-	int64 stored = MANAGED_CONTENT_TIME(now);
-	const char* sql = insert ?
-		"INSERT INTO content_item(title,status,payload_json,category_id,is_draft,create_time,update_time,delete_time,"
-		"publish_time{{CONTENT_FIELD_INSERT_COLS}}) VALUES(?1,?2,?3,?4,?5,?6,?6,0,?7{{CONTENT_FIELD_INSERT_VALS}})" :
-		"UPDATE content_item SET title=?1,status=?2,payload_json=?3,category_id=?4,is_draft=?5,update_time=?6,"
-		"publish_time=coalesce(nullif(publish_time,0),?7){{CONTENT_FIELD_UPDATE_SETS}} WHERE id=? AND delete_time=0";
-	if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK)
-		return insert ? "failed to prepare insert" : "failed to prepare update";
-	bool ok = title && payload && sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
-		sqlite3_bind_int(stmt, 2, status) == SQLITE_OK &&
-		sqlite3_bind_text(stmt, 3, payload, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
-		sqlite3_bind_int(stmt, 4, category) == SQLITE_OK && sqlite3_bind_int(stmt, 5, draft) == SQLITE_OK &&
-		sqlite3_bind_int64(stmt, 6, stored) == SQLITE_OK &&
-		sqlite3_bind_int64(stmt, 7, Managed_FirstPublishTime(spec, draft, status, stored)) == SQLITE_OK;
-	if (ok) {
-		int fields = Managed_BindFieldColumns(stmt, 8, data);
-		ok = insert || sqlite3_bind_int64(stmt, 8 + fields, *id) == SQLITE_OK;
-	}
-	ok = ok && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
-	if (ok && insert) *id = sqlite3_last_insert_rowid(db);
-	sqlite3_finalize(stmt);
-	if (ok && *id > 0) return NULL;
-	return insert ? "content save failed" : "content not found or deleted";
 }
 
 static bool Managed_AuditContentUpdate(sqlite3* db, xvalue* spec, int64 id, const char* title, xvalue* before,

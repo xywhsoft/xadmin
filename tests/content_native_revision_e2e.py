@@ -225,6 +225,26 @@ def main():
         build('managed-compat')
         api('POST', '/admin/plugin/reload', {'name': xid})
         assert detail(restore_rows[0]['id'])['data']['score'] == 12
+
+        # Exercise the compatibility writer after a round trip through native migrations.
+        restore_id = save('Archived', category=categories[0], **dict(first_values, slug='archived'))
+        saved = snapshot(restore_id)[0][0]
+        save('Edited', id_=restore_id, category=categories[1], **dict(fresh_values, slug='edited'))
+        damaged = change("INSERT INTO content_revision(content_id,revision_no,payload_json) VALUES(?,3,?)",
+                         (restore_id, '{}\0trailing'))
+        before = saved_state()
+        api('POST', rev + '/restore', {'id': damaged}, ok=False)
+        change("CREATE TRIGGER fail_restore BEFORE INSERT ON content_audit_log BEGIN SELECT RAISE(IGNORE); END")
+        try:
+            api('POST', rev + '/restore', {'id': saved}, ok=False)
+            assert saved_state() == before
+        finally:
+            change('DROP TRIGGER fail_restore')
+            change('DELETE FROM content_revision WHERE id=?', (damaged,))
+        assert api('POST', rev + '/restore', {'id': saved})['contentId'] == restore_id
+        assert select('SELECT title,category_id,slug_value,f_points,f_cover_media_id FROM content_item WHERE id=?',
+                      (restore_id,)) == [('Archived', categories[0], 'archived', 12, first_asset)]
+        assert snapshot(restore_id)[-1][7] == 'restore'
         model['capabilities'].pop()
         build('native-core')
         api('POST', '/admin/plugin/reload', {'name': xid})
