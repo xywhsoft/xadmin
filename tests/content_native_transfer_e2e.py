@@ -299,6 +299,30 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
         api('POST', '/admin/plugin/reload', {'name': xid})
         assert any(row['id'] == partial['jobId'] for row in api('GET', transfer + '/import/jobs?status=partial_failed')['data'])
         assert rows('SELECT f_points FROM content_item WHERE id=?', (beta,)) == [(55,)]
+
+        trial = [{'title': 'Before'}, {'id': beta, 'title': 'Rejected', 'score': 99}, {'title': 'After'}]
+        baseline = counts()
+        for table, condition, cause in [('audit_log', "new.summary='Rejected'", "ROLLBACK,'lost batch'"),
+                                        ('background_task', '1', 'IGNORE'), ('import_job', '1', "ABORT,'job failed'")]:
+            change(f'CREATE TRIGGER reject_batch BEFORE INSERT ON content_{table} WHEN {condition} '
+                   f'BEGIN SELECT RAISE({cause}); END')
+            try:
+                batch(trial, mode='update', ok=False)
+                assert counts() == baseline
+            finally:
+                change('DROP TRIGGER reject_batch')
+        change("CREATE TRIGGER reject_one BEFORE INSERT ON content_audit_log "
+               "WHEN new.summary='Rejected' BEGIN SELECT RAISE(IGNORE); END")
+        try:
+            source = 'source "quoted"\\file'
+            result = batch(trial, mode='update', sourceName=source)
+            assert result['jobStatus'] == 'partial_failed' and [r['ok'] for r in result['data']] == [True, False, True]
+            assert result['data'][1]['contentId'] == 0 and result['data'][1]['data'] == trial[1]
+            assert rows('SELECT f_points FROM content_item WHERE id=?', (beta,)) == [(55,)]
+            payload, = rows('SELECT payload_json FROM content_background_task WHERE id=?', (result['backgroundTaskId'],))[0]
+            assert json.loads(payload)['sourceName'] == source
+        finally:
+            change('DROP TRIGGER reject_one')
         model['capabilities'].pop()
         model['fields'][-1]['public'] = False
         build('native-core')

@@ -16409,20 +16409,15 @@ static void Managed_RefreshSitemap(sqlite3* db, xvalue* spec, int64 id)
 	Managed_SitemapWriteCacheFiles(db, spec);
 }
 
-bool Managed_ContentSyncDerivedData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, const char* sTitle, int iStatus, int iCategoryId, bool bDraft, xvalue* tblData, int64 iNow, bool transactional)
+bool Managed_ContentSyncDerivedData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, const char* sTitle, int iStatus, int iCategoryId, bool bDraft, xvalue* tblData, int64 iNow)
 {
 	if (!pDb || !tblSpec || iContentId <= 0 || !tblData) return false;
-	bool ok = Managed_MediaSyncRefs(pDb, iContentId, tblData, iNow);
 	/* A failed statement may already have rolled back the transaction. */
-	if (!ok && transactional) return false;
-	if (!Managed_SeoSyncData(pDb, iContentId, sTitle, tblData, iNow)) ok = false;
-	if (!ok && transactional) return false;
-	if (!Managed_SearchIndexSyncData(pDb, tblSpec, iContentId, sTitle, iStatus, tblData, iNow)) ok = false;
-	if (!ok && transactional) return false;
-	if (!Managed_SitemapSyncData(pDb, tblSpec, iContentId, sTitle, iStatus, bDraft, tblData, iNow)) ok = false;
-	if (!ok && transactional) return false;
-	if (!transactional) Managed_RefreshSitemap(pDb, tblSpec, iContentId);
-	return Managed_RelatedSyncData(pDb, tblSpec, iContentId, iCategoryId, iStatus, bDraft, iNow) && ok;
+	return Managed_MediaSyncRefs(pDb, iContentId, tblData, iNow) &&
+		Managed_SeoSyncData(pDb, iContentId, sTitle, tblData, iNow) &&
+		Managed_SearchIndexSyncData(pDb, tblSpec, iContentId, sTitle, iStatus, tblData, iNow) &&
+		Managed_SitemapSyncData(pDb, tblSpec, iContentId, sTitle, iStatus, bDraft, tblData, iNow) &&
+		Managed_RelatedSyncData(pDb, tblSpec, iContentId, iCategoryId, iStatus, bDraft, iNow);
 }
 
 static bool Managed_RelatedRefreshPublishPeers(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, int iCategoryId, int64 iNow)
@@ -19098,18 +19093,17 @@ void Managed_RequestImportPreviewAdmin(XS_ServerObject objServer, XS_HostObject 
 	Managed_SendJsonValue(objResp, tblRet);
 }
 
-bool Managed_ContentExists(sqlite3* pDb, int64 iContentId)
+static bool Managed_ImportFind(sqlite3* db, int64 id, bool* exists)
 {
 	sqlite3_stmt* stmt = NULL;
-	bool bExists = false;
-
-	if ( (pDb == NULL) || (iContentId <= 0) ) return false;
-	if ( sqlite3_prepare_v2(pDb, "SELECT 1 FROM content_item WHERE id=? AND delete_time=0 LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		bExists = (sqlite3_step(stmt) == SQLITE_ROW);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return bExists;
+	*exists = false;
+	if (id <= 0) return true;
+	int rc = SQLITE_ERROR;
+	if (sqlite3_prepare_v2(db, "SELECT 1 FROM content_item WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK) rc = sqlite3_step(stmt);
+	sqlite3_finalize(stmt);
+	*exists = rc == SQLITE_ROW;
+	return *exists || rc == SQLITE_DONE;
 }
 
 void Managed_RequestImportStageAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -19213,13 +19207,19 @@ static const char* Managed_WriteContentRow(sqlite3* db, xvalue* spec, int64* id,
 }
 
 /* Never expose uncommitted rows through the sitemap or generated files. */
-static bool Managed_ContentFinish(sqlite3* db, xvalue* spec, bool ok, const int64* ids, int count, bool draft, int status)
+static bool Managed_CommitContent(sqlite3* db, xvalue* spec, bool ok, int64 lastId)
 {
 	if (!ok || !Managed_ExecSql(db, "COMMIT")) {
 		if (!sqlite3_get_autocommit(db)) Managed_ExecSql(db, "ROLLBACK");
 		return false;
 	}
-	if (count) Managed_RefreshSitemap(db, spec, ids[count - 1]);
+	if (lastId > 0) Managed_RefreshSitemap(db, spec, lastId);
+	return true;
+}
+
+static bool Managed_ContentFinish(sqlite3* db, xvalue* spec, bool ok, const int64* ids, int count, bool draft, int status)
+{
+	if (!Managed_CommitContent(db, spec, ok, count ? ids[count - 1] : 0)) return false;
 	/* Batch the optional artifact records separately, only after publication has committed. */
 	if (count && !draft && Managed_AbilityPackMounted("content.static") &&
 		Managed_AbilityPackConfigBool("content.static", "autoGenerate", true) && Managed_ExecSql(db, "BEGIN IMMEDIATE")) {
@@ -19228,6 +19228,33 @@ static bool Managed_ContentFinish(sqlite3* db, xvalue* spec, bool ok, const int6
 		if (!sqlite3_get_autocommit(db) && !Managed_ExecSql(db, "COMMIT")) Managed_ExecSql(db, "ROLLBACK");
 	}
 	return true;
+}
+
+/* A row error may be recoverable. A lost transaction or savepoint never is. */
+static bool Managed_ImportWrite(sqlite3* db, xvalue* spec, int64* id, int status, int category, bool draft,
+	xvalue* data, int64 now, XS_RequestObject req, xvalue* session, const char** failure)
+{
+	if (!Managed_ExecSql(db, "SAVEPOINT import_row")) return false;
+	bool update = *id > 0;
+	str title = Managed_ExtractTitle(data, spec);
+	str slug = Managed_ExtractSlugValue(data, spec);
+	str payload = xrtJsonStringify(data, false, NULL);
+	const char* error = (!slug && Managed_AbilityPackMounted("content.slug")) ? "slug sync failed" :
+		Managed_WriteContentRow(db, spec, id, title, status, category, draft, data, payload, now);
+	if (!error && !Managed_UpdateContentSlugValue(db, *id, slug)) error = "slug sync failed";
+	if (!error && !Managed_CategoryBindSet(db, *id, category, now)) error = "category bind sync failed";
+	if (!error && !Managed_RevisionSnapshot(db, *id, title, status, category, draft, payload, update ? "import-update" : "import", now))
+		error = "revision snapshot failed";
+	if (!error && !Managed_ContentSyncDerivedData(db, spec, *id, title, status, category, draft, data, now))
+		error = "derived sync failed";
+	if (!error && !Managed_AuditLogWithRequest(db, "content", *id, update ? "content.import.update" : "content.import",
+		title, payload, req, session)) error = "content audit failed";
+	xrtFree(title);
+	xrtFree(slug);
+	xrtFree(payload);
+	*failure = error;
+	return !sqlite3_get_autocommit(db) && (!error || Managed_ExecSql(db, "ROLLBACK TO import_row")) &&
+		Managed_ExecSql(db, "RELEASE import_row");
 }
 
 void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -19255,10 +19282,8 @@ void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject o
 	int iSuccess = 0;
 	int iFail = 0;
 	int i;
-	bool bUpdateExisting = !Managed_IsBlank(sConflictMode) && (strcmp(sConflictMode, "update") == 0);
-	bool bSkipExisting = !Managed_IsBlank(sConflictMode) && (strcmp(sConflictMode, "skip") == 0);
-	str sTaskPayloadJson = NULL;
-	str sTaskResultJson = NULL;
+	bool bUpdateExisting, bSkipExisting;
+	int64 lastId = 0;
 
 	(void)objServer; (void)objHost;
 	if ( XAdmin_ReqBodyLen(objReq) > Managed_ImportExportMaxRequestBytes() ) {
@@ -19315,22 +19340,13 @@ void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject o
 		}
 		return;
 	}
-	if ( sqlite3_exec(pDb, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		xrtValueRelease(arrReport);
-		Managed_SendError(objResp, "import commit transaction failed");
-		return;
-	}
-	for ( i = 0; i < iTotal; i++ ) {
+	bool batchOk = arrReport && Managed_ExecSql(pDb, "BEGIN IMMEDIATE");
+	for (i = 0; batchOk && i < iTotal; i++) {
 		xvalue* tblItem = xrtValueArrayGet(arrItems, i);
 		xvalue* tblData = NULL;
 		xvalue* tblRow = ValueObject();
 		str sError = NULL;
-		str sTitle = NULL;
-		str sPayloadJson = NULL;
-		str sNewSlug = NULL;
+		const char* error = NULL;
 		int iCategoryId = 0;
 		int iStatus = 0;
 		bool bDraft = false;
@@ -19346,7 +19362,7 @@ void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject o
 			bDraft = Managed_DraftEnabled(tblSpec) ? ValueBool(tblItem, "isDraft") : false;
 			iCategoryId = (int)ValueInt(tblItem, "categoryId");
 			if ( iCategoryId <= 0 ) iCategoryId = (int)ValueInt(tblData, "categoryId");
-			if ( !bCategoryPack ) iCategoryId = 0;
+			if (!bCategoryPack || iCategoryId < 0) iCategoryId = 0;
 			Managed_ApplyMissingDefaults(tblData, tblSpec);
 			Managed_NormalizeNullableFields(tblData, tblSpec);
 			Managed_CoerceFieldValues(tblData, tblSpec);
@@ -19354,149 +19370,72 @@ void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject o
 			Managed_StoreStatusValue(tblData, tblSpec, iStatus);
 			Managed_EnsurePublishedAtValue(tblData, tblSpec, bDraft, iStatus, iNow);
 			bOk = Managed_ValidateData(tblSpec, tblData, bDraft, &sError);
-			if ( bOk ) {
-				sTitle = Managed_ExtractTitle(tblData, tblSpec);
-				sNewSlug = Managed_ExtractSlugValue(tblData, tblSpec);
-				sPayloadJson = xrtJsonStringify(tblData, false, NULL);
-				if ( bSkipExisting && Managed_ContentExists(pDb, iImportContentId) ) {
-					iContentId = iImportContentId;
-					bSkipped = true;
-				} else if ( bUpdateExisting && Managed_ContentExists(pDb, iImportContentId) ) {
-					if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET title=?,status=?,payload_json=?,category_id=?,is_draft=?,update_time=?,publish_time=coalesce(nullif(publish_time,0),?){{CONTENT_FIELD_UPDATE_SETS}} WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
-						sqlite3_bind_text(stmt, 1, sTitle ? (const char*)sTitle : "", -1, SQLITE_TRANSIENT);
-						sqlite3_bind_int(stmt, 2, iStatus);
-						sqlite3_bind_text(stmt, 3, sPayloadJson ? (const char*)sPayloadJson : "{}", -1, SQLITE_TRANSIENT);
-						sqlite3_bind_int(stmt, 4, iCategoryId > 0 ? iCategoryId : 0);
-						sqlite3_bind_int(stmt, 5, bDraft ? 1 : 0);
-						int64 storedTime = MANAGED_CONTENT_TIME(iNow);
-						sqlite3_bind_int64(stmt, 6, storedTime);
-						sqlite3_bind_int64(stmt, 7, Managed_FirstPublishTime(tblSpec, bDraft, iStatus, storedTime));
-						{
-							int iFieldCols = Managed_BindFieldColumns(stmt, 8, tblData);
-							sqlite3_bind_int64(stmt, 8 + iFieldCols, (sqlite3_int64)iImportContentId);
-						}
-						if ( sqlite3_step(stmt) == SQLITE_DONE ) {
-							iContentId = iImportContentId;
-						} else {
-							bOk = false;
-							sError = xrtStrDup("update failed");
-						}
-					} else {
-						bOk = false;
-						sError = xrtStrDup("prepare update failed");
-					}
-				} else if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_item(title,status,payload_json,category_id,is_draft,create_time,update_time,delete_time,publish_time{{CONTENT_FIELD_INSERT_COLS}}) VALUES(?,?,?,?,?,?,?,0,?{{CONTENT_FIELD_INSERT_VALS}})", -1, &stmt, NULL) == SQLITE_OK ) {
-					sqlite3_bind_text(stmt, 1, sTitle ? (const char*)sTitle : "", -1, SQLITE_TRANSIENT);
-					sqlite3_bind_int(stmt, 2, iStatus);
-					sqlite3_bind_text(stmt, 3, sPayloadJson ? (const char*)sPayloadJson : "{}", -1, SQLITE_TRANSIENT);
-					sqlite3_bind_int(stmt, 4, iCategoryId > 0 ? iCategoryId : 0);
-					sqlite3_bind_int(stmt, 5, bDraft ? 1 : 0);
-					int64 storedTime = MANAGED_CONTENT_TIME(iNow);
-					sqlite3_bind_int64(stmt, 6, storedTime);
-					sqlite3_bind_int64(stmt, 7, storedTime);
-					sqlite3_bind_int64(stmt, 8, Managed_FirstPublishTime(tblSpec, bDraft, iStatus, storedTime));
-					Managed_BindFieldColumns(stmt, 9, tblData);
-					if ( sqlite3_step(stmt) == SQLITE_DONE ) {
-						iContentId = sqlite3_last_insert_rowid(pDb);
-					} else {
-						bOk = false;
-						sError = xrtStrDup("insert failed");
-					}
-				} else {
-					bOk = false;
-					sError = xrtStrDup("prepare insert failed");
+			if (bOk) {
+				bool exists = false;
+				if (bSkipExisting || bUpdateExisting) batchOk = Managed_ImportFind(pDb, iImportContentId, &exists);
+				if (exists) iContentId = iImportContentId;
+				bSkipped = bSkipExisting && exists;
+				if (batchOk && !bSkipped) {
+					batchOk = Managed_ImportWrite(pDb, tblSpec, &iContentId, iStatus, iCategoryId, bDraft,
+						tblData, iNow, objReq, objSession, &error);
+					bOk = batchOk && !error;
+					if (bOk) lastId = iContentId;
 				}
-				if ( stmt ) sqlite3_finalize(stmt);
-				stmt = NULL;
-				if ( (iContentId > 0) && !bSkipped ) {
-					if ( !Managed_UpdateContentSlugValue(pDb, iContentId, (const char*)sNewSlug) ) {
-						bOk = false;
-						if ( sError ) xrtFree(sError);
-						sError = xrtStrDup("slug sync failed");
-					}
-					if ( !Managed_CategoryBindSet(pDb, iContentId, iCategoryId > 0 ? iCategoryId : 0, iNow) ) {
-						bOk = false;
-						if ( sError ) xrtFree(sError);
-						sError = xrtStrDup("category bind sync failed");
-					}
-					if ( bOk && !Managed_RevisionSnapshot(pDb, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, sPayloadJson, bUpdateExisting ? "import-update" : "import", iNow) ) {
-						bOk = false;
-						if ( sError ) xrtFree(sError);
-						sError = xrtStrDup("revision snapshot failed");
-					}
-					if ( bOk && !Managed_ContentSyncDerivedData(pDb, tblSpec, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow, false) ) {
-						bOk = false;
-						if ( sError ) xrtFree(sError);
-						sError = xrtStrDup("derived sync failed");
-					}
-					if ( bOk ) Managed_AuditLogWithRequest(pDb, "content", iContentId, bUpdateExisting ? "content.import.update" : "content.import", sTitle ? (const char*)sTitle : "", sPayloadJson ? (const char*)sPayloadJson : "{}", objReq, objSession);
-				}
-				if ( sTitle ) xrtFree(sTitle);
-				if ( sNewSlug ) xrtFree(sNewSlug);
-				if ( sPayloadJson ) xrtFree(sPayloadJson);
-			}
-		} else {
-			sError = xrtStrDup("row is not an object");
-		}
-		if ( bOk ) iSuccess++;
+			} else error = sError ? sError : "invalid content data";
+		} else error = "row is not an object";
+		if (bOk) iSuccess++;
 		else iFail++;
-		ValueSetInt(tblRow, "rowIndex", i + 1);
-		ValueSetBool(tblRow, "ok", bOk);
-		ValueSetInt(tblRow, "contentId", iContentId);
-		ValueSetText(tblRow, "message", sError ? sError : (bSkipped ? (str)"skipped existing" : (str)"imported"));
-		if ( !bOk && tblItem && (xrtValueType(tblItem) == XVALUE_OBJECT) ) ValueSetOwn(tblRow, "data", xrtValueDeepClone(tblItem));
-		ValueArrayOwn(arrReport, tblRow);
-		if ( tblData ) xrtValueRelease(tblData);
-		if ( sError ) xrtFree(sError);
+		batchOk = batchOk && tblRow && ValueSetInt(tblRow, "rowIndex", i + 1) && ValueSetBool(tblRow, "ok", bOk) &&
+			ValueSetInt(tblRow, "contentId", bOk ? iContentId : 0) &&
+			ValueSetText(tblRow, "message", error ? error : bSkipped ? "skipped existing" : "imported") &&
+			(bOk || !tblItem || xrtValueType(tblItem) != XVALUE_OBJECT || ValueSetRef(tblRow, "data", tblItem)) &&
+			ValueArrayRef(arrReport, tblRow);
+		xrtValueRelease(tblRow);
+		xrtValueRelease(tblData);
+		xrtFree(sError);
 	}
-	if ( sqlite3_exec(pDb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK ) {
-		sqlite3_exec(pDb, "ROLLBACK", NULL, NULL, NULL);
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		xrtValueRelease(arrReport);
-		Managed_SendError(objResp, "import commit transaction commit failed");
-		return;
-	}
-	sReportJson = xrtJsonStringify(arrReport, false, NULL);
+	sReportJson = batchOk ? xrtJsonStringify(arrReport, false, NULL) : NULL;
 	sJobStatus = (iFail <= 0) ? "imported" : ((iSuccess > 0) ? "partial_failed" : "failed");
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_import_job(source_name,status,total_count,success_count,fail_count,report_json,operator_id,create_time,finish_time) VALUES(?,?,?,?,?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, Managed_IsBlank(sSourceName) ? "json-import" : sSourceName, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 2, sJobStatus, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int(stmt, 3, iTotal);
-		sqlite3_bind_int(stmt, 4, iSuccess);
-		sqlite3_bind_int(stmt, 5, iFail);
-		sqlite3_bind_text(stmt, 6, sReportJson ? (const char*)sReportJson : "[]", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 7, (sqlite3_int64)iOperatorId);
-		sqlite3_bind_int64(stmt, 8, (sqlite3_int64)iNow);
-		sqlite3_bind_int64(stmt, 9, (sqlite3_int64)iNow);
-		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
-			iJobId = sqlite3_last_insert_rowid(pDb);
-		}
+	const char* source = Managed_IsBlank(sSourceName) ? "json-import" : sSourceName;
+	if (sReportJson && sqlite3_prepare_v2(pDb, "INSERT INTO content_import_job(source_name,status,total_count,success_count,"
+		"fail_count,report_json,operator_id,create_time,finish_time) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 1, source, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, sJobStatus, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 3, iTotal) == SQLITE_OK && sqlite3_bind_int(stmt, 4, iSuccess) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 5, iFail) == SQLITE_OK && sqlite3_bind_text(stmt, 6, sReportJson, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 7, iOperatorId) == SQLITE_OK && sqlite3_bind_int64(stmt, 8, iNow) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1) iJobId = sqlite3_last_insert_rowid(pDb);
+	sqlite3_finalize(stmt);
+	if (iJobId > 0) {
+		xvalue* task = ValueObject();
+		str payload = task && ValueSetText(task, "sourceName", source) && ValueSetInt(task, "total", iTotal) &&
+			ValueSetBool(task, "sync", true) ? xrtJsonStringify(task, false, NULL) : NULL;
+		str result = xrtFormat("{\"jobId\":%lld,\"success\":%d,\"fail\":%d,\"status\":\"%s\"}",
+			(long long)iJobId, iSuccess, iFail, sJobStatus);
+		if (payload && result) iBackgroundTaskId = Managed_BackgroundTaskCreate(pDb, "content.import.process",
+			"content_import_job", iJobId, iFail ? -1 : 2, iFail ? 0 : 100, payload, result, iFail ? "some import rows failed" : "");
+		xrtFree(result);
+		xrtFree(payload);
+		xrtValueRelease(task);
 	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	sTaskPayloadJson = xrtFormat("{\"sourceName\":\"%s\",\"total\":%d,\"sync\":true}", Managed_IsBlank(sSourceName) ? "json-import" : sSourceName, iTotal);
-	sTaskResultJson = xrtFormat("{\"jobId\":%lld,\"success\":%d,\"fail\":%d,\"status\":\"%s\"}", (long long)iJobId, iSuccess, iFail, sJobStatus ? sJobStatus : "");
-	iBackgroundTaskId = Managed_BackgroundTaskCreate(pDb, "content.import.process", "content_import_job", iJobId, iFail > 0 ? -1 : 2, iFail > 0 ? 0 : 100, sTaskPayloadJson ? (const char*)sTaskPayloadJson : "{}", sTaskResultJson ? (const char*)sTaskResultJson : "{}", iFail > 0 ? "some import rows failed" : "");
-	Managed_AuditLogWithRequest(pDb, "import_job", iJobId, "import.commit", Managed_IsBlank(sSourceName) ? "json-import" : sSourceName, sReportJson ? (const char*)sReportJson : "[]", objReq, objSession);
-	Managed_CloseDb(pDb);
 	tblRet = Managed_CreateResult(true, "import finished");
-	ValueSetInt(tblRet, "jobId", iJobId);
-	ValueSetBool(tblRet, "jobSaved", iJobId > 0 ? true : false);
-	if ( iJobId <= 0 ) ValueSetText(tblRet, "warning", "import job was not saved");
-	ValueSetInt(tblRet, "totalCount", iTotal);
-	ValueSetInt(tblRet, "successCount", iSuccess);
-	ValueSetInt(tblRet, "failCount", iFail);
-	ValueSetText(tblRet, "jobStatus", (str)sJobStatus);
-	ValueSetInt(tblRet, "backgroundTaskId", iBackgroundTaskId);
-	ValueSetBool(tblRet, "queued", iBackgroundTaskId > 0 ? true : false);
-	ValueSetOwn(tblRet, "data", arrReport);
-	if ( tblBody ) xrtValueRelease(tblBody);
-	if ( tblSpec ) xrtValueRelease(tblSpec);
-	if ( sReportJson ) xrtFree(sReportJson);
-	if ( sTaskPayloadJson ) xrtFree(sTaskPayloadJson);
-	if ( sTaskResultJson ) xrtFree(sTaskResultJson);
-	Managed_SendJsonValue(objResp, tblRet);
+	batchOk = iBackgroundTaskId > 0 && Managed_AuditLogWithRequest(pDb, "import_job", iJobId, "import.commit",
+		source, sReportJson, objReq, objSession) && tblRet &&
+		ValueSetInt(tblRet, "jobId", iJobId) && ValueSetBool(tblRet, "jobSaved", true) &&
+		ValueSetInt(tblRet, "totalCount", iTotal) && ValueSetInt(tblRet, "successCount", iSuccess) &&
+		ValueSetInt(tblRet, "failCount", iFail) && ValueSetText(tblRet, "jobStatus", sJobStatus) &&
+		ValueSetInt(tblRet, "backgroundTaskId", iBackgroundTaskId) && ValueSetBool(tblRet, "queued", true) &&
+		ValueSetRef(tblRet, "data", arrReport);
+	batchOk = Managed_CommitContent(pDb, tblSpec, batchOk, lastId);
+	Managed_CloseDb(pDb);
+	xrtValueRelease(tblBody);
+	xrtValueRelease(tblSpec);
+	xrtValueRelease(arrReport);
+	xrtFree(sReportJson);
+	if (!batchOk) {
+		xrtValueRelease(tblRet);
+		Managed_SendError(objResp, "import batch rolled back");
+	} else Managed_SendJsonValue(objResp, tblRet);
 }
 
 void Managed_RequestImportJobListAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -22989,7 +22928,7 @@ void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObjec
 			!Managed_SlugHistoryInsert(db, id, ValueText(current, "slug"), slug, now))) error = "slug sync failed";
 		xrtValueRelease(current);
 		if (!error && !Managed_CategoryBindSet(db, id, category, now)) error = "category bind sync failed";
-		if (!error && !Managed_ContentSyncDerivedData(db, spec, id, title, status, category, draft, data, now, true))
+		if (!error && !Managed_ContentSyncDerivedData(db, spec, id, title, status, category, draft, data, now))
 			error = "content derived sync failed";
 		if (!error && !Managed_RevisionSnapshot(db, id, title, status, category, draft, payload, "restore", now))
 			error = "revision snapshot failed";
@@ -23114,7 +23053,7 @@ static bool Managed_WorkflowWrite(sqlite3* db, xvalue* spec, const ManagedWorkfl
 			if (bound > 0) category = (int)bound;
 		}
 		ok = Managed_ContentSyncDerivedData(db, spec, c->id, title, c->toStatus, category > 0 ? category : 0,
-			c->toDraft, data, now, true);
+			c->toDraft, data, now);
 		if (ok && !c->toDraft && c->toStatus >= Managed_PublicStatusThreshold(spec) && category > 0)
 			ok = Managed_RelatedRefreshPublishPeers(db, spec, c->id, category, now);
 	}
@@ -24306,7 +24245,7 @@ void Managed_RequestSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 			error = "content audit failed";
 		if (!error && bInsert && Managed_AbilityPackMounted("content.sensitive") &&
 			!Managed_SensitivePromotePendingLogs(pDb, iId, iNow)) error = "content side effect failed";
-		if (!error && !Managed_ContentSyncDerivedData(pDb, tblSpec, iId, sTitle, iStatus, iCategoryId, bDraft, tblData, iNow, true))
+		if (!error && !Managed_ContentSyncDerivedData(pDb, tblSpec, iId, sTitle, iStatus, iCategoryId, bDraft, tblData, iNow))
 			error = "content derived sync failed";
 		if (!Managed_ContentFinish(pDb, tblSpec, !error, &iId, 1, bDraft, iStatus) && !error)
 			error = "content save failed";
