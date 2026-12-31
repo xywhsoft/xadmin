@@ -94,15 +94,16 @@ layui.use(['table','layer'], function(){
     var res = await fetch(api(path), {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data || {})});
     return await res.json();
   }
-  function load(){
+  var loadId = 0;
+  async function load(){
+    var current = ++loadId;
+    var res = await getJson('/task/list?' + query()).catch(() => null);
+    if(current !== loadId) return;
+    var ok = res && res.result && Array.isArray(res.data);
     table.render({
       elem:'#TaskTable_' + domBase,
-      url:api('/task/list') + '?' + query(),
-      method:'GET',
-      parseData:function(res){
-        return {code:res && res.result ? 0 : 1,msg:(res && res.message) || '',count:(res && res.data ? res.data.length : 0),data:(res && res.data) || []};
-      },
-      page:{limit:20,limits:[20,50,100]},
+      data:ok ? res.data : [],
+      page:true, limit:20, limits:[20,50,100],
       toolbar:false,
       cols:[[
         {field:'id',title:'ID',width:90,sort:true},
@@ -117,7 +118,7 @@ layui.use(['table','layer'], function(){
         {field:'updateTimeText',title:'更新时间',width:170},
         {title:'操作',toolbar:'#TaskToolbar_' + domBase,width:170}
       ]],
-      text:{none:'暂无任务'}
+      text:{none:ok ? '暂无任务' : esc(res && res.message || '任务列表加载失败')}
     });
   }
   function fillDetail(row){

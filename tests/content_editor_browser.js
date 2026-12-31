@@ -191,6 +191,23 @@ const url = 'http://127.0.0.1:' + port;
         await page.waitForSelector('[data-save]:enabled');
         assert.match(await page.innerText('[data-impact]'), /content.category/);
         await page.click('[data-cancel]');
+        const taskModel = {xid:'qa.tasks', title:'Tasks', fields:[{name:'title', type:'text'},
+            {name:'legacyNote', type:'text', validation:{legacyExtension:1}}], capabilities:[{key:'content.import-export'}]};
+        await post('/admin/content/save', taskModel);
+        await post('/admin/content/generate', {xid:taskModel.xid});
+        await post('/admin/plugin/enable', {name:taskModel.xid});
+        for (let i = 1; i <= 21; i++)
+            await post('/admin/api/plugin/qa.tasks/task/create', {taskType:'qa.test', targetType:'article', targetId:i});
+        await page.goto(url + '/admin');
+        const tasks = page.locator('a[menu-url="/admin/view/plugin/qa.tasks/tasks"]').first();
+        await tasks.waitFor({state:'attached'});
+        await tasks.dispatchEvent('click');
+        const board = page.locator('.managed-task-page');
+        const targets = board.locator('.layui-table-main [data-field="targetId"]');
+        await targets.first().waitFor();
+        assert.equal(await targets.count(), 20);
+        await board.locator('.layui-laypage-next').click();
+        assert.deepEqual(await targets.allTextContents(), ['1']);
         await post('/admin/plugin/enable', {name:'billing'});
         const member = await post('/api/v1/register', {username:'reader_browser',password}, {Origin:url});
         const billing = await (await ctx.request.get(url + '/admin/billing/state')).json();
