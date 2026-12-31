@@ -139,7 +139,7 @@ layui.use(['table','layer'], function(){
     var ret = await getJson('/task/detail?id=' + encodeURIComponent(id));
     var rows = ret && ret.rows ? ret.rows : [];
     fillDetail(rows[0] || {});
-    detailLayerIndex = layer.open({type:1,title:'任务详情',area:['760px','620px'],content:byId('TaskDetail_' + domBase)});
+    detailLayerIndex = layer.open({type:1,title:'任务详情',area:['760px','620px'],content:layui.$(byId('TaskDetail_' + domBase))});
   }
   async function runAction(path, id){
     var ret = await postJson(path, {id:id});
