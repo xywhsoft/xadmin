@@ -16318,9 +16318,29 @@ static bool Managed_RelatedRebuildOne(sqlite3* db, int64 id, int64 category, int
 	return rc == SQLITE_DONE;
 }
 
+static bool Managed_RelatedRuleInput(XS_RequestObject req, XS_ResponseObject resp, int64* id, int* limit)
+{
+	const char* error = NULL;
+	if (xsReqMethodID(req) != XHTTP_METHOD_POST) error = "method not allowed";
+	else if (XAdmin_ReqBodyLen(req) > Managed_RelatedMaxRequestBytes()) error = "related request body is too large";
+	else if (!Managed_AbilityPackMounted("content.related")) error = "related ability pack is not enabled";
+	else {
+		/* Missing or zero contentId selects a batch. Invalid input must never expand the scope. */
+		xvalue* body = Managed_ParseJsonBody(req);
+		int64 requested = 0;
+		*id = 0;
+		if (!body || (ValueHas(body, "contentId") && !XP_Int(body, "contentId", 0, INT64_MAX, id)) ||
+			(ValueHas(body, "limit") && !XP_Int(body, "limit", 0, INT64_MAX, &requested)))
+			error = "invalid contentId or limit";
+		xrtValueRelease(body);
+		*limit = !requested ? 5 : requested > 20 ? 20 : (int)requested;
+	}
+	if (error) Managed_SendError(resp, error);
+	return !error;
+}
+
 void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* tblBody = NULL;
 	sqlite3* pDb = NULL;
 	sqlite3_stmt* stmt = NULL;
 	xvalue* tblRet = NULL;
@@ -16335,28 +16355,11 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 	int iTopicWeight = Managed_AbilityPackConfigInt("content.related", "topicWeight", 20);
 
 	(void)objServer; (void)objHost; (void)objSession;
-	if ( XAdmin_ReqBodyLen(objReq) > Managed_RelatedMaxRequestBytes() ) {
-		Managed_SendError(objResp, "related request body is too large");
-		return;
-	}
-	if ( !Managed_AbilityPackMounted("content.related") ) {
-		Managed_SendError(objResp, "related ability pack is not enabled");
-		return;
-	}
-	if ( !(xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
-		Managed_SendError(objResp, "method not allowed");
-		return;
-	}
-	tblBody = Managed_ParseJsonBody(objReq);
-	iContentId = tblBody ? ValueInt(tblBody, "contentId") : 0;
-	iLimit = tblBody ? (int)ValueInt(tblBody, "limit") : 5;
-	if ( iContentId <= 0 ) {
-		if ( tblBody ) xrtValueRelease(tblBody);
+	if (!Managed_RelatedRuleInput(objReq, objResp, &iContentId, &iLimit)) return;
+	if (!iContentId) {
 		Managed_SendError(objResp, "contentId is required");
 		return;
 	}
-	if ( iLimit <= 0 ) iLimit = 5;
-	if ( iLimit > 20 ) iLimit = 20;
 	if ( iCategoryWeight < 0 ) iCategoryWeight = 0;
 	if ( iTagWeight < 0 ) iTagWeight = 0;
 	if ( iTopicWeight < 0 ) iTopicWeight = 0;
@@ -16365,7 +16368,6 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 	if ( iTopicWeight > 1000 ) iTopicWeight = 1000;
 	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
 	}
@@ -16426,7 +16428,6 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
 	Managed_CloseDb(pDb);
-	if ( tblBody ) xrtValueRelease(tblBody);
 	ValueSetInt(tblRet, "candidateCount", iRank);
 	ValueSetOwn(tblRet, "candidates", arrList);
 	Managed_SendJsonValue(objResp, tblRet);
@@ -16495,7 +16496,6 @@ static bool Managed_RelatedRefreshPublishPeers(sqlite3* pDb, xvalue* tblSpec, in
 
 void Managed_RequestRelatedRebuildAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* tblBody = NULL;
 	sqlite3* pDb = NULL;
 	sqlite3_stmt* stmt = NULL;
 	xvalue* tblRet = NULL;
@@ -16510,33 +16510,14 @@ void Managed_RequestRelatedRebuildAdmin(XS_ServerObject objServer, XS_HostObject
 	(void)objServer; (void)objHost;
 	if ( iMaxRebuildSources <= 0 ) iMaxRebuildSources = 1000;
 	if ( iMaxRebuildSources > 10000 ) iMaxRebuildSources = 10000;
-	if ( XAdmin_ReqBodyLen(objReq) > Managed_RelatedMaxRequestBytes() ) {
-		Managed_SendError(objResp, "related request body is too large");
-		return;
-	}
-	if ( !Managed_AbilityPackMounted("content.related") ) {
-		Managed_SendError(objResp, "related ability pack is not enabled");
-		return;
-	}
-	tblBody = Managed_ParseJsonBody(objReq);
-	iContentId = tblBody ? ValueInt(tblBody, "contentId") : 0;
-	iLimit = tblBody ? (int)ValueInt(tblBody, "limit") : 5;
-	if ( !(xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
-		if ( tblBody ) xrtValueRelease(tblBody);
-		Managed_SendError(objResp, "method not allowed");
-		return;
-	}
-	if ( iLimit <= 0 ) iLimit = 5;
-	if ( iLimit > 20 ) iLimit = 20;
+	if (!Managed_RelatedRuleInput(objReq, objResp, &iContentId, &iLimit)) return;
 	if ( !Managed_OpenReadyDb(&pDb) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
 	}
 	if ( sqlite3_exec(pDb, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK ) {
 		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "related rebuild transaction failed");
 		return;
 	}
@@ -16571,7 +16552,6 @@ void Managed_RequestRelatedRebuildAdmin(XS_ServerObject objServer, XS_HostObject
 		"rebuild related rules", NULL, objReq, objSession) && Managed_ExecSql(pDb, "COMMIT");
 	if (!bRebuildOk && !sqlite3_get_autocommit(pDb)) Managed_ExecSql(pDb, "ROLLBACK");
 	Managed_CloseDb(pDb);
-	xrtValueRelease(tblBody);
 	if (!bRebuildOk) {
 		Managed_SendError(objResp, "related rebuild write failed");
 		return;

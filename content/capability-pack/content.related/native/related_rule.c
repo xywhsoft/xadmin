@@ -178,7 +178,7 @@ static bool Related_RuleInput(XS_RequestObject req, XS_ResponseObject resp, int6
 	int64 count = 0;
 	*id = 0;
 	bool ok = (!ValueHas(input, "contentId") || XP_Int(input, "contentId", 0, INT64_MAX, id)) &&
-		(!ValueHas(input, "limit") || xrtValueGetInt(ValueGet(input, "limit"), &count));
+		(!ValueHas(input, "limit") || XP_Int(input, "limit", 0, INT64_MAX, &count));
 	xrtValueRelease(input);
 	if (!ok) Pack_Reply(resp, 200, NULL, false, "invalid contentId or limit");
 	*limit = Pack_Limit(count, Related.ruleLimit, RELATED_RULE_MAX);

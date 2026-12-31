@@ -87,6 +87,17 @@ def main():
             api('POST', admin + '/access/rule/save', {'contentId': private, 'accessMode': 'private', 'status': 1})
             old_rows = {row['relatedContentId']: row['id'] for row in relations(source, 'manual')}
             assert len(old_rows) == 3
+
+            def reject_bad_scope():
+                before = all_relations()
+                for bad in (str(source), -1, 1.5, True, None):
+                    api('POST', admin + '/related/rebuild', {'contentId': bad}, ok=False)
+                for path in ('rule/preview', 'rebuild'):
+                    for body in (b'{', {'limit': -1}, {'contentId': source, 'limit': '1'}, {'contentId': source, 'limit': 1.5}):
+                        api('POST', admin + '/related/' + path, body, ok=False)
+                assert all_relations() == before
+
+            reject_bad_scope()
             rebuild = admin + '/related/rebuild'
             before = all_relations()
             for table, condition in (('content_related', "NEW.relation_type='rule'"),
@@ -159,10 +170,7 @@ def main():
             candidate = preview['candidates'][0]
             assert [candidate[key] for key in ('relatedContentId', 'rank', 'categoryScore', 'sharedTagCount',
                     'sharedTopicCount', 'weight')] == [peer, 1, 22, 1, 1, 40], preview
-            for bad in (str(source), -1, 1.5, True, None):
-                api('POST', admin + '/related/rebuild', {'contentId': bad}, ok=False)
-            for path in ('rule/preview', 'rebuild'):
-                api('POST', admin + '/related/' + path, {'contentId': source, 'limit': '1'}, ok=False)
+            reject_bad_scope()
             assert all_relations() == before_preview
             assert api('POST', admin + '/related/rebuild', {'contentId': source})['created'] == 1
             active = relations(source, 'rule')
