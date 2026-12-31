@@ -96,6 +96,8 @@
 
     async function jobs(type) {
       const query = new URLSearchParams({status: input('status-filter').value});
+      const full = input('full-jobs');
+      if (full && !full.checked) query.set('summary', '1');
       const reply = await api(type + '/jobs?' + query);
       const columns = {id: '任务 ID', status: '状态', totalCount: '条数', finishTimeText: '结束时间'};
       if (type === 'import') Object.assign(columns, {sourceName: '来源', successCount: '通过', failCount: '失败'});

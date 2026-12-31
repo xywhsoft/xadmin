@@ -178,7 +178,11 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
         assert request(port, 'POST', transfer + '/import/commit', {'items': [], 'confirm': True}, reader)[0] == 403
         assert request(port, 'GET', transfer + '/stats')[0] == 302
         page = f'/admin/view/plugin/{xid}/pack/content_import_export'
-        assert b'data-transfer-workbench' in request(port, 'GET', page, cookie=reader)[2]
+        html = request(port, 'GET', page, cookie=reader)[2]
+        assert b'data-transfer-workbench' in html and b'data-full-jobs' in html
+        script = f'/plugin-static/{xid}/content-packs/content.import-export/native/workbench.js'
+        assert request(port, 'GET', script, cookie=cookie)[2] == (
+            ROOT / 'content/capability-pack/content.import-export/native/workbench.js').read_bytes()
 
         _, headers, raw = request(port, 'GET', transfer + f'/export/download?id={legacy_export["jobId"]}', cookie=cookie)
         assert 'attachment;' in headers['Content-Disposition'] and json.loads(raw) == legacy_export['data']
@@ -236,6 +240,17 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
         assert end['nextOffset'] == export['totalCount'] and end['limit'] == 2
         assert json.loads(request(port, 'GET', transfer + f'/export/download?id={end["jobId"]}', cookie=cookie)[2]) == []
         assert 'hidden' not in api('GET', public + f'/detail?id={beta}', who=None)['data']['data']
+
+        for kind, payload, state in (('import', 'reportJson', 'imported'), ('export', 'resultJson', 'finished')):
+            for status in ('', state):
+                path = transfer + '/' + kind + '/jobs?' + urlencode({'limit': 2, 'status': status})
+                full = api('GET', path)
+                summary = api('GET', path + '&summary=1')
+                assert api('GET', path + '&summary=0') == full
+                assert len(full['data']) == 2
+                for row in full['data']:
+                    assert row.pop(payload) and row['operatorId'] and row['finishTimeText']
+                assert summary == full
 
         def counts():
             tables = ('content_item', 'content_import_job', 'content_export_job', 'content_import_payload',

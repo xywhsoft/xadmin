@@ -9,8 +9,9 @@ sqlite3_stmt* TransferSql[TRANSFER_QUERY_COUNT];
 sqlite3_stmt* TransferPreviewSql;
 int TransferMaxBatch, TransferMaxExport, TransferMaxJobs, TransferMaxRequest;
 
-#define IMPORT_LIST "SELECT id,source_name,status,total_count,success_count,fail_count,report_json,operator_id,create_time,finish_time FROM content_import_job"
-#define EXPORT_LIST "SELECT id,export_type,status,total_count,filter_json,result_json,operator_id,create_time,finish_time FROM content_export_job"
+/* Summary requests skip loading the report and result payloads from SQLite. */
+#define IMPORT_LIST "SELECT id,source_name,status,total_count,success_count,fail_count,CASE WHEN NOT ?3 THEN report_json END,operator_id,create_time,finish_time FROM content_import_job"
+#define EXPORT_LIST "SELECT id,export_type,status,total_count,filter_json,CASE WHEN NOT ?3 THEN result_json END,operator_id,create_time,finish_time FROM content_export_job"
 #define JOB_ORDER " ORDER BY create_time DESC,id DESC LIMIT ?1"
 #define IMPORT_COUNTS "COUNT(*),COALESCE(SUM(total_count),0),COALESCE(SUM(success_count),0),COALESCE(SUM(fail_count),0),COALESCE(MAX(finish_time),0)"
 #define EXPORT_COUNTS "COUNT(*),COALESCE(SUM(total_count),0),COALESCE(MAX(finish_time),0)"

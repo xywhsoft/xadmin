@@ -1,14 +1,15 @@
 #include "transfer_internal.h"
 
 static bool Transfer_TimedRows(sqlite3_stmt* stmt, xvalue* rows, const char* const* keys, int count, unsigned text,
-	const char* firstTime, int first, const char* secondTime, int second)
+	const char* firstTime, int first, bool jobs)
 {
 	int rc;
 	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		xvalue* row = ValueObject();
 		bool ok = row && Pack_ReadColumns(row, stmt, keys, count, text) &&
+			(!jobs || ValueSetInt(row, "operatorId", sqlite3_column_int64(stmt, first - 1))) &&
 			Pack_SetTime(row, firstTime, sqlite3_column_int64(stmt, first)) &&
-			(!secondTime || Pack_SetTime(row, secondTime, sqlite3_column_int64(stmt, second))) && ValueArrayRef(rows, row);
+			(!jobs || Pack_SetTime(row, "finishTimeText", sqlite3_column_int64(stmt, first + 1))) && ValueArrayRef(rows, row);
 		xrtValueRelease(row);
 		if (!ok) return false;
 	}
@@ -18,8 +19,8 @@ static bool Transfer_TimedRows(sqlite3_stmt* stmt, xvalue* rows, const char* con
 static void Transfer_ListJobs(XS_RequestObject req, XS_ResponseObject resp, bool imports)
 {
 	if (!Pack_Method(req, resp, XHTTP_METHOD_GET)) return;
-	static const char* const importKeys[] = {"id", "sourceName", "status", "totalCount", "successCount", "failCount", "reportJson", "operatorId"};
-	static const char* const exportKeys[] = {"id", "exportType", "status", "totalCount", "filterJson", "resultJson", "operatorId"};
+	static const char* const importKeys[] = {"id", "sourceName", "status", "totalCount", "successCount", "failCount", "reportJson"};
+	static const char* const exportKeys[] = {"id", "exportType", "status", "totalCount", "filterJson", "resultJson"};
 	int limit = Pack_Limit(Pack_Query(req, "limit", 0), TransferMaxJobs, TransferMaxJobs);
 	char local[96];
 	char* status = Core_QueryText(req, "status", local, sizeof(local));
@@ -28,10 +29,12 @@ static void Transfer_ListJobs(XS_RequestObject req, XS_ResponseObject resp, bool
 		(*status ? TRANSFER_EXPORT_FILTER : TRANSFER_EXPORT_LIST);
 	sqlite3_stmt* stmt = TransferSql[query];
 	xvalue* rows = ValueArray(), *reply = ValueObject();
-	int count = imports ? 8 : 7;
-	bool ok = rows && reply && Pack_BindInt(stmt, 1, limit) && (!*status || Pack_BindText(stmt, 2, status)) &&
-		Transfer_TimedRows(stmt, rows, imports ? importKeys : exportKeys, count, imports ? 0x46 : 0x36,
-			"createTimeText", count, "finishTimeText", count + 1);
+	int count = imports ? 7 : 6;
+	bool summary = Pack_Query(req, "summary", 0) == 1;
+	bool ok = rows && reply && Pack_BindInt(stmt, 1, limit) && Pack_BindInt(stmt, 3, summary) &&
+		(!*status || Pack_BindText(stmt, 2, status)) &&
+		Transfer_TimedRows(stmt, rows, imports ? importKeys : exportKeys, count - summary, imports ? 0x46 : 0x36,
+			"createTimeText", count + 1, true);
 	Pack_Reset(stmt);
 	ok = ok && ValueSetInt(reply, "limit", limit) && ValueSetInt(reply, "maxJobRows", TransferMaxJobs) &&
 		ValueSetText(reply, "statusFilter", status) && ValueSetRef(reply, "data", rows);
@@ -92,7 +95,7 @@ static bool Transfer_StatsRows(xvalue* data, const char* key, TransferQuery quer
 	int count = failures ? 7 : 6;
 	bool ok = rows && (!failures || Pack_BindInt(stmt, 1, limit)) &&
 		Transfer_TimedRows(stmt, rows, columns, count, failures ? 6 : 1,
-			failures ? "finishTimeText" : "lastFinishTimeText", count - 1, NULL, 0) && ValueSetRef(data, key, rows);
+			failures ? "finishTimeText" : "lastFinishTimeText", count - 1, false) && ValueSetRef(data, key, rows);
 	Pack_Reset(stmt);
 	xrtValueRelease(rows);
 	return ok;

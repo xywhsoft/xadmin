@@ -16,6 +16,7 @@
     "stagedUpload": "native import stage stores the bounded raw import payload in the private database and records a staged job with a permission-checked download",
     "stagedUploadUi": "ability page provides a bounded payload staging action before preview/commit/chunk import",
     "jobListLimit": "admin import/export job lists clamp request limit by maxJobRows",
+    "jobSummary": "native job lists omit reportJson or resultJson when summary=1. The workbench requests summaries by default and offers full JSON on demand.",
     "jobStats": "admin import-export.stats returns import/export totals and status aggregates for operational visibility",
     "jobStatsUi": "ability page renders import/export totals and status aggregates as tables, while retaining raw JSON for diagnostics",
     "backgroundTaskSchema": "content_background_task is created only when static, sitemap or import-export task-capable packs are enabled and contains task_type, target_type, target_id, status, progress, payload, result, error, retry and timestamps",

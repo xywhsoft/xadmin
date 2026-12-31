@@ -25,6 +25,7 @@
   <fieldset>
     <legend>任务</legend>
     <label>状态筛选 <input data-status-filter></label>
+    <label><input type="checkbox" data-full-jobs> 列表 JSON 包含完整报告和导出数据</label>
     <button type="button" data-action="import-jobs">导入任务</button>
     <button type="button" data-action="export-jobs">导出任务</button>
     <button type="button" data-action="stats">任务统计</button>
