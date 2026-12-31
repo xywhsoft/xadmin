@@ -575,12 +575,6 @@ xvalue* Managed_ParseJsonBody(XS_RequestObject objReq)
 	return tblForm;
 }
 
-void Managed_SetTimeText(xvalue* tblItem, const char* sKey, int iKeyLen, xtime iTime)
-{
-	str sValue = (iTime > 0) ? TimeText(iTime, TIME_TEXT_DATETIME) : xrtStrDup("");
-	ValueSetOwnedText(tblItem, sKey, sValue ? sValue : (str)"");
-}
-
 static void Managed_SetContentTimeText(xvalue* item, const char* key, xtime time)
 {
 	ValueSetOwnedText(item, key, time > 0 ? XrtTimeText(time, TIME_TEXT_DATETIME) : xrtStrDup(""));
@@ -2762,7 +2756,7 @@ void Managed_AppendDerivedFields(xvalue* tblItem, xvalue* tblSpec)
 	iPublishedAt = Managed_ValueToInt64(objPublishedAt);
 	if ( iPublishedAt > 0 ) {
 		ValueSetInt(tblItem, "publishedAt", iPublishedAt);
-		Managed_SetTimeText(tblItem, "publishedAtText", 15, iPublishedAt);
+		Managed_SetContentTimeText(tblItem, "publishedAtText", iPublishedAt);
 	}
 }
 
@@ -5041,7 +5035,7 @@ void Managed_AppendCommentAuditLogRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "operatorId", (str)sqlite3_column_text(stmt, 3));
 	ValueSetText(tblRow, "note", (str)sqlite3_column_text(stmt, 4));
 	ValueSetInt(tblRow, "createTime", sqlite3_column_int64(stmt, 5));
-	Managed_SetTimeText(tblRow, "createTimeText", 14, sqlite3_column_int64(stmt, 5));
+	Managed_SetContentTimeText(tblRow, "createTimeText", sqlite3_column_int64(stmt, 5));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -5058,9 +5052,9 @@ void Managed_AppendCommentNotificationRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "body", (str)sqlite3_column_text(stmt, 7));
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 8));
 	ValueSetInt(tblRow, "createTime", sqlite3_column_int64(stmt, 9));
-	Managed_SetTimeText(tblRow, "createTimeText", 14, sqlite3_column_int64(stmt, 9));
+	Managed_SetContentTimeText(tblRow, "createTimeText", sqlite3_column_int64(stmt, 9));
 	ValueSetInt(tblRow, "readTime", sqlite3_column_int64(stmt, 10));
-	Managed_SetTimeText(tblRow, "readTimeText", 12, sqlite3_column_int64(stmt, 10));
+	Managed_SetContentTimeText(tblRow, "readTimeText", sqlite3_column_int64(stmt, 10));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -5399,12 +5393,12 @@ void Managed_AppendCommentModerationQueueRow(xvalue* arrList, sqlite3_stmt* stmt
 	ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 9));
 	ValueSetInt(tblItem, "createTime", iCreateTime);
 	ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 11));
-	Managed_SetTimeText(tblItem, "createTimeText", 14, iCreateTime);
-	Managed_SetTimeText(tblItem, "updateTimeText", 14, sqlite3_column_int64(stmt, 11));
+	Managed_SetContentTimeText(tblItem, "createTimeText", iCreateTime);
+	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 11));
 	ValueSetInt(tblItem, "ageSeconds", (iNow > iCreateTime && iCreateTime > 0) ? (iNow - iCreateTime) : 0);
 	ValueSetInt(tblItem, "auditCount", sqlite3_column_int64(stmt, 12));
 	ValueSetInt(tblItem, "lastAuditTime", iLastAuditTime);
-	Managed_SetTimeText(tblItem, "lastAuditTimeText", 17, iLastAuditTime);
+	Managed_SetContentTimeText(tblItem, "lastAuditTimeText", iLastAuditTime);
 	ValueArrayOwn(arrList, tblItem);
 	if ( sRiskFlags ) xrtFree(sRiskFlags);
 }
@@ -6694,7 +6688,7 @@ void Managed_AppendTagStatusStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastUpdateTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastUpdateTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -6708,7 +6702,7 @@ void Managed_AppendTagTopStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "linkCount", sqlite3_column_int64(stmt, 4));
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 5));
 	ValueSetInt(tblRow, "updateTime", sqlite3_column_int64(stmt, 6));
-	Managed_SetTimeText(tblRow, "updateTimeText", 14, sqlite3_column_int64(stmt, 6));
+	Managed_SetContentTimeText(tblRow, "updateTimeText", sqlite3_column_int64(stmt, 6));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -6751,7 +6745,7 @@ void Managed_RequestTagStatsAdmin(XS_ServerObject objServer, XS_HostObject objHo
 			ValueSetInt(tblData, "disabledCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "totalContentCount", sqlite3_column_int64(stmt, 3));
 			ValueSetInt(tblData, "lastUpdateTime", sqlite3_column_int64(stmt, 4));
-			Managed_SetTimeText(tblData, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 4));
+			Managed_SetContentTimeText(tblData, "lastUpdateTimeText", sqlite3_column_int64(stmt, 4));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -7760,7 +7754,7 @@ void Managed_AppendTopicStatusStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastUpdateTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastUpdateTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -7774,7 +7768,7 @@ void Managed_AppendTopicTopStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "linkCount", sqlite3_column_int64(stmt, 4));
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 5));
 	ValueSetInt(tblRow, "updateTime", sqlite3_column_int64(stmt, 6));
-	Managed_SetTimeText(tblRow, "updateTimeText", 14, sqlite3_column_int64(stmt, 6));
+	Managed_SetContentTimeText(tblRow, "updateTimeText", sqlite3_column_int64(stmt, 6));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -7817,7 +7811,7 @@ void Managed_RequestTopicStatsAdmin(XS_ServerObject objServer, XS_HostObject obj
 			ValueSetInt(tblData, "disabledCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "totalContentCount", sqlite3_column_int64(stmt, 3));
 			ValueSetInt(tblData, "lastUpdateTime", sqlite3_column_int64(stmt, 4));
-			Managed_SetTimeText(tblData, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 4));
+			Managed_SetContentTimeText(tblData, "lastUpdateTimeText", sqlite3_column_int64(stmt, 4));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -10107,7 +10101,7 @@ void Managed_AppendRouteRuleSnapshotRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "compileMessage", (str)sqlite3_column_text(stmt, 14));
 	ValueSetInt(tblRow, "managedFlag", sqlite3_column_int(stmt, 15));
 	ValueSetInt(tblRow, "updateTime", sqlite3_column_int64(stmt, 16));
-	Managed_SetTimeText(tblRow, "updateTimeText", 14, sqlite3_column_int64(stmt, 16));
+	Managed_SetContentTimeText(tblRow, "updateTimeText", sqlite3_column_int64(stmt, 16));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -11101,9 +11095,9 @@ void Managed_AppendBackgroundTaskRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "result", (str)sqlite3_column_text(stmt, 7));
 	ValueSetText(tblRow, "error", (str)sqlite3_column_text(stmt, 8));
 	ValueSetInt(tblRow, "retryCount", sqlite3_column_int(stmt, 9));
-	Managed_SetTimeText(tblRow, "createTimeText", 14, sqlite3_column_int64(stmt, 10));
-	Managed_SetTimeText(tblRow, "updateTimeText", 14, sqlite3_column_int64(stmt, 11));
-	Managed_SetTimeText(tblRow, "finishTimeText", 14, sqlite3_column_int64(stmt, 12));
+	Managed_SetContentTimeText(tblRow, "createTimeText", sqlite3_column_int64(stmt, 10));
+	Managed_SetContentTimeText(tblRow, "updateTimeText", sqlite3_column_int64(stmt, 11));
+	Managed_SetContentTimeText(tblRow, "finishTimeText", sqlite3_column_int64(stmt, 12));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -11319,7 +11313,7 @@ void Managed_AppendRouteRuleGroupStat(xvalue* arrList, sqlite3_stmt* stmt, const
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "warningCount", sqlite3_column_int64(stmt, 2));
 	ValueSetInt(tblRow, "lastUpdateTime", sqlite3_column_int64(stmt, 3));
-	Managed_SetTimeText(tblRow, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 3));
+	Managed_SetContentTimeText(tblRow, "lastUpdateTimeText", sqlite3_column_int64(stmt, 3));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -11366,7 +11360,7 @@ void Managed_RequestRouteRuleStatsAdmin(XS_ServerObject objServer, XS_HostObject
 			ValueSetInt(tblData, "disabledCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "warningCount", sqlite3_column_int64(stmt, 3));
 			ValueSetInt(tblData, "lastUpdateTime", sqlite3_column_int64(stmt, 4));
-			Managed_SetTimeText(tblData, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 4));
+			Managed_SetContentTimeText(tblData, "lastUpdateTimeText", sqlite3_column_int64(stmt, 4));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -11766,7 +11760,7 @@ void Managed_AppendStaticStatusStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastTimeText", 12, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -11803,7 +11797,7 @@ void Managed_RequestStaticStatsAdmin(XS_ServerObject objServer, XS_HostObject ob
 			ValueSetInt(tblData, "enabledRuleCount", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "disabledRuleCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "lastRuleUpdateTime", sqlite3_column_int64(stmt, 3));
-			Managed_SetTimeText(tblData, "lastRuleUpdateTimeText", 22, sqlite3_column_int64(stmt, 3));
+			Managed_SetContentTimeText(tblData, "lastRuleUpdateTimeText", sqlite3_column_int64(stmt, 3));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -11815,9 +11809,9 @@ void Managed_RequestStaticStatsAdmin(XS_ServerObject objServer, XS_HostObject ob
 			ValueSetInt(tblData, "failedTaskCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "pendingTaskCount", sqlite3_column_int64(stmt, 3));
 			ValueSetInt(tblData, "lastTaskCreateTime", sqlite3_column_int64(stmt, 4));
-			Managed_SetTimeText(tblData, "lastTaskCreateTimeText", 22, sqlite3_column_int64(stmt, 4));
+			Managed_SetContentTimeText(tblData, "lastTaskCreateTimeText", sqlite3_column_int64(stmt, 4));
 			ValueSetInt(tblData, "lastTaskFinishTime", sqlite3_column_int64(stmt, 5));
-			Managed_SetTimeText(tblData, "lastTaskFinishTimeText", 22, sqlite3_column_int64(stmt, 5));
+			Managed_SetContentTimeText(tblData, "lastTaskFinishTimeText", sqlite3_column_int64(stmt, 5));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -11827,7 +11821,7 @@ void Managed_RequestStaticStatsAdmin(XS_ServerObject objServer, XS_HostObject ob
 			ValueSetInt(tblData, "artifactCount", sqlite3_column_int64(stmt, 0));
 			ValueSetInt(tblData, "artifactTargetCount", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "lastArtifactUpdateTime", sqlite3_column_int64(stmt, 2));
-			Managed_SetTimeText(tblData, "lastArtifactUpdateTimeText", 26, sqlite3_column_int64(stmt, 2));
+			Managed_SetContentTimeText(tblData, "lastArtifactUpdateTimeText", sqlite3_column_int64(stmt, 2));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -12414,7 +12408,7 @@ void Managed_RequestLikeStatsAdmin(XS_ServerObject objServer, XS_HostObject objH
 			ValueSetInt(tblData, "totalLikes", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "maxLikes", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "lastUpdateTime", sqlite3_column_int64(stmt, 3));
-			Managed_SetTimeText(tblData, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 3));
+			Managed_SetContentTimeText(tblData, "lastUpdateTimeText", sqlite3_column_int64(stmt, 3));
 		}
 		sqlite3_finalize(stmt);
 		stmt = NULL;
@@ -12902,7 +12896,7 @@ void Managed_RequestViewStatsAdmin(XS_ServerObject objServer, XS_HostObject objH
 			ValueSetInt(tblData, "totalViews", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "uniqueViews", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "lastViewTime", sqlite3_column_int64(stmt, 3));
-			Managed_SetTimeText(tblData, "lastViewTimeText", 16, sqlite3_column_int64(stmt, 3));
+			Managed_SetContentTimeText(tblData, "lastViewTimeText", sqlite3_column_int64(stmt, 3));
 		}
 		sqlite3_finalize(stmt);
 		stmt = NULL;
@@ -12912,7 +12906,7 @@ void Managed_RequestViewStatsAdmin(XS_ServerObject objServer, XS_HostObject objH
 			ValueSetInt(tblData, "logCount", sqlite3_column_int64(stmt, 0));
 			ValueSetInt(tblData, "visitorCount", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "lastLogTime", sqlite3_column_int64(stmt, 2));
-			Managed_SetTimeText(tblData, "lastLogTimeText", 15, sqlite3_column_int64(stmt, 2));
+			Managed_SetContentTimeText(tblData, "lastLogTimeText", sqlite3_column_int64(stmt, 2));
 		}
 		sqlite3_finalize(stmt);
 	}
@@ -13743,7 +13737,7 @@ void Managed_RequestSensitiveStatsAdmin(XS_ServerObject objServer, XS_HostObject
 			iLastHitTime = sqlite3_column_int64(stmt, 1);
 			ValueSetInt(tblData, "hitLogCount", sqlite3_column_int64(stmt, 0));
 			ValueSetInt(tblData, "lastHitTime", iLastHitTime);
-			Managed_SetTimeText(tblData, "lastHitTimeText", 15, iLastHitTime);
+			Managed_SetContentTimeText(tblData, "lastHitTimeText", iLastHitTime);
 		}
 		sqlite3_finalize(stmt);
 		stmt = NULL;
@@ -13765,7 +13759,7 @@ void Managed_RequestSensitiveStatsAdmin(XS_ServerObject objServer, XS_HostObject
 			ValueSetText(tblRow, "word", (str)sqlite3_column_text(stmt, 0));
 			ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblRow, "lastHitTime", iLastTime);
-			Managed_SetTimeText(tblRow, "lastHitTimeText", 15, iLastTime);
+			Managed_SetContentTimeText(tblRow, "lastHitTimeText", iLastTime);
 			ValueArrayOwn(arrTopWords, tblRow);
 		}
 		sqlite3_finalize(stmt);
@@ -13780,7 +13774,7 @@ void Managed_RequestSensitiveStatsAdmin(XS_ServerObject objServer, XS_HostObject
 			ValueSetText(tblRow, "groupKey", (str)sqlite3_column_text(stmt, 0));
 			ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblRow, "lastHitTime", iLastTime);
-			Managed_SetTimeText(tblRow, "lastHitTimeText", 15, iLastTime);
+			Managed_SetContentTimeText(tblRow, "lastHitTimeText", iLastTime);
 			ValueArrayOwn(arrTopGroups, tblRow);
 		}
 		sqlite3_finalize(stmt);
@@ -13792,7 +13786,7 @@ void Managed_RequestSensitiveStatsAdmin(XS_ServerObject objServer, XS_HostObject
 	ValueSetInt(tblData, "topLimit", iTopLimit);
 	ValueSetOwn(tblData, "topWords", arrTopWords);
 	ValueSetOwn(tblData, "topGroups", arrTopGroups);
-	Managed_SetTimeText(tblData, "recentSinceText", 15, iRecentTime);
+	Managed_SetContentTimeText(tblData, "recentSinceText", iRecentTime);
 	tblRet = Managed_CreateResult(true, "ok");
 	ValueSetOwn(tblRet, "data", tblData);
 	Managed_SendJsonValue(objResp, tblRet);
@@ -14945,7 +14939,7 @@ void Managed_RequestSearchStatsAdmin(XS_ServerObject objServer, XS_HostObject ob
 	ValueSetInt(tblData, "indexCount", iIndexCount);
 	ValueSetInt(tblData, "missingCount", iContentCount > iIndexCount ? (iContentCount - iIndexCount) : 0);
 	ValueSetInt(tblData, "lastUpdate", iLastUpdate);
-	Managed_SetTimeText(tblData, "lastUpdateText", 14, iLastUpdate);
+	Managed_SetContentTimeText(tblData, "lastUpdateText", iLastUpdate);
 	tblRet = Managed_CreateResult(true, NULL);
 	ValueSetOwn(tblRet, "data", tblData);
 	Managed_SendJsonValue(objResp, tblRet);
@@ -15070,7 +15064,8 @@ void Managed_SitemapAppendCacheFileStatus(xvalue* arrFiles, const char* sRelPath
 	ValueSetBool(tblFile, "exists", bExists);
 	ValueSetInt(tblFile, "sizeBytes", (int64)iSize);
 	ValueSetInt(tblFile, "updateTime", iUpdateTime);
-	Managed_SetTimeText(tblFile, "updateTimeText", 14, iUpdateTime);
+	/* Filesystem timestamps in this response are Unix microseconds. */
+	ValueSetOwnedText(tblFile, "updateTimeText", iUpdateTime > 0 ? TimeText(iUpdateTime, TIME_TEXT_DATETIME) : xrtStrDup(""));
 	ValueArrayOwn(arrFiles, tblFile);
 	if ( sFilePath ) xrtFree(sFilePath);
 }
@@ -15456,7 +15451,7 @@ void Managed_RequestSitemapStatsAdmin(XS_ServerObject objServer, XS_HostObject o
 	ValueSetInt(tblData, "disabledCount", iDisabled);
 	ValueSetInt(tblData, "totalCount", iEnabled + iDisabled);
 	ValueSetInt(tblData, "lastUpdate", iLastUpdate);
-	Managed_SetTimeText(tblData, "lastUpdateText", 14, iLastUpdate);
+	Managed_SetContentTimeText(tblData, "lastUpdateText", iLastUpdate);
 	ValueSetText(tblData, "cachePolicy", "write-through");
 	ValueSetText(tblData, "cacheFile", "sitemap/cache.json");
 	ValueSetText(tblData, "dirtyFile", "sitemap/dirty.json");
@@ -15464,7 +15459,7 @@ void Managed_RequestSitemapStatsAdmin(XS_ServerObject objServer, XS_HostObject o
 	ValueSetText(tblData, "dirtyReason", tblDirtyMeta ? ValueText(tblDirtyMeta, "reason") : (str)"");
 	ValueSetInt(tblData, "dirtyContentId", tblDirtyMeta ? ValueInt(tblDirtyMeta, "contentId") : 0);
 	ValueSetInt(tblData, "dirtyUpdateTime", iDirtyUpdateTime);
-	Managed_SetTimeText(tblData, "dirtyUpdateTimeText", 19, iDirtyUpdateTime);
+	Managed_SetContentTimeText(tblData, "dirtyUpdateTimeText", iDirtyUpdateTime);
 	ValueSetInt(tblData, "cacheEntryCount", iCacheEntryCount);
 	ValueSetInt(tblData, "cacheTtlSeconds", iCacheTtl);
 	ValueSetInt(tblData, "cacheExpiresAt", (iLastUpdate > 0 && iCacheTtl > 0) ? (iLastUpdate + iCacheTtl) : 0);
@@ -15878,7 +15873,7 @@ void Managed_AppendRelatedAdminRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "relationType", (str)sqlite3_column_text(stmt, 5));
 	ValueSetInt(tblRow, "weight", sqlite3_column_int(stmt, 6));
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 7));
-	Managed_SetTimeText(tblRow, "updateTimeText", 14, sqlite3_column_int64(stmt, 8));
+	Managed_SetContentTimeText(tblRow, "updateTimeText", sqlite3_column_int64(stmt, 8));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -15958,7 +15953,7 @@ void Managed_AppendRelatedTypeStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "disabledCount", sqlite3_column_int64(stmt, 3));
 	ValueSetInt(tblRow, "avgWeight", sqlite3_column_int(stmt, 4));
 	ValueSetInt(tblRow, "lastUpdateTime", sqlite3_column_int64(stmt, 5));
-	Managed_SetTimeText(tblRow, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 5));
+	Managed_SetContentTimeText(tblRow, "lastUpdateTimeText", sqlite3_column_int64(stmt, 5));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -16015,7 +16010,7 @@ void Managed_RequestRelatedStatsAdmin(XS_ServerObject objServer, XS_HostObject o
 			ValueSetInt(tblData, "manualCount", sqlite3_column_int64(stmt, 3));
 			ValueSetInt(tblData, "ruleCount", sqlite3_column_int64(stmt, 4));
 			ValueSetInt(tblData, "lastUpdateTime", sqlite3_column_int64(stmt, 5));
-			Managed_SetTimeText(tblData, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 5));
+			Managed_SetContentTimeText(tblData, "lastUpdateTimeText", sqlite3_column_int64(stmt, 5));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -16621,7 +16616,7 @@ void Managed_AppendFormRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "title", (str)sqlite3_column_text(stmt, 3));
 	ValueSetText(tblRow, "schemaJson", (str)sqlite3_column_text(stmt, 4));
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 5));
-	Managed_SetTimeText(tblRow, "updateTimeText", 14, sqlite3_column_int64(stmt, 6));
+	Managed_SetContentTimeText(tblRow, "updateTimeText", sqlite3_column_int64(stmt, 6));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -16640,8 +16635,8 @@ void Managed_AppendFormSubmissionRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "processNote", (str)sqlite3_column_text(stmt, 8));
 	ValueSetText(tblRow, "processedBy", (str)sqlite3_column_text(stmt, 9));
 	ValueSetInt(tblRow, "processTime", sqlite3_column_int64(stmt, 10));
-	Managed_SetTimeText(tblRow, "processTimeText", 15, sqlite3_column_int64(stmt, 10));
-	Managed_SetTimeText(tblRow, "createTimeText", 14, sqlite3_column_int64(stmt, 11));
+	Managed_SetContentTimeText(tblRow, "processTimeText", sqlite3_column_int64(stmt, 10));
+	Managed_SetContentTimeText(tblRow, "createTimeText", sqlite3_column_int64(stmt, 11));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -17088,7 +17083,7 @@ void Managed_AppendFormSubmissionStatusStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastCreateTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastCreateTimeText", 18, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastCreateTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -17101,7 +17096,7 @@ void Managed_AppendFormSubmissionFormStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 3));
 	ValueSetInt(tblRow, "processedCount", sqlite3_column_int64(stmt, 4));
 	ValueSetInt(tblRow, "lastCreateTime", sqlite3_column_int64(stmt, 5));
-	Managed_SetTimeText(tblRow, "lastCreateTimeText", 18, sqlite3_column_int64(stmt, 5));
+	Managed_SetContentTimeText(tblRow, "lastCreateTimeText", sqlite3_column_int64(stmt, 5));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -17142,7 +17137,7 @@ void Managed_RequestFormSubmissionStatsAdmin(XS_ServerObject objServer, XS_HostO
 			ValueSetInt(tblData, "processedCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "unprocessedCount", sqlite3_column_int64(stmt, 3));
 			ValueSetInt(tblData, "lastCreateTime", sqlite3_column_int64(stmt, 4));
-			Managed_SetTimeText(tblData, "lastCreateTimeText", 18, sqlite3_column_int64(stmt, 4));
+			Managed_SetContentTimeText(tblData, "lastCreateTimeText", sqlite3_column_int64(stmt, 4));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -17178,9 +17173,9 @@ void Managed_AppendFormNotificationRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "body", (str)sqlite3_column_text(stmt, 6));
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 7));
 	ValueSetInt(tblRow, "createTime", sqlite3_column_int64(stmt, 8));
-	Managed_SetTimeText(tblRow, "createTimeText", 14, sqlite3_column_int64(stmt, 8));
+	Managed_SetContentTimeText(tblRow, "createTimeText", sqlite3_column_int64(stmt, 8));
 	ValueSetInt(tblRow, "readTime", sqlite3_column_int64(stmt, 9));
-	Managed_SetTimeText(tblRow, "readTimeText", 12, sqlite3_column_int64(stmt, 9));
+	Managed_SetContentTimeText(tblRow, "readTimeText", sqlite3_column_int64(stmt, 9));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -17315,7 +17310,7 @@ void Managed_RequestFormNotificationStatusAdmin(XS_ServerObject objServer, XS_Ho
 	ValueSetInt(tblRet, "id", (int)iId);
 	ValueSetInt(tblRet, "status", iStatus);
 	ValueSetInt(tblRet, "readTime", iReadTime);
-	Managed_SetTimeText(tblRet, "readTimeText", 12, iReadTime);
+	Managed_SetContentTimeText(tblRet, "readTimeText", iReadTime);
 	Managed_SendJsonValue(objResp, tblRet);
 }
 
@@ -17479,7 +17474,7 @@ void Managed_RequestFormNotificationStatsAdmin(XS_ServerObject objServer, XS_Hos
 			ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblRow, "unreadCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblRow, "lastCreateTime", sqlite3_column_int64(stmt, 3));
-			Managed_SetTimeText(tblRow, "lastCreateTimeText", 18, sqlite3_column_int64(stmt, 3));
+			Managed_SetContentTimeText(tblRow, "lastCreateTimeText", sqlite3_column_int64(stmt, 3));
 			ValueArrayOwn(arrEvents, tblRow);
 		}
 	}
@@ -18163,7 +18158,7 @@ void Managed_AppendAccessRuleRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "memberGroupIds", (str)sqlite3_column_text(stmt, 5));
 	ValueSetInt(tblRow, "price", sqlite3_column_int64(stmt, 6));
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 7));
-	Managed_SetTimeText(tblRow, "updateTimeText", 14, sqlite3_column_int64(stmt, 8));
+	Managed_SetContentTimeText(tblRow, "updateTimeText", sqlite3_column_int64(stmt, 8));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -18241,7 +18236,7 @@ void Managed_AppendAccessModeStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "enabledCount", sqlite3_column_int64(stmt, 2));
 	ValueSetInt(tblRow, "disabledCount", sqlite3_column_int64(stmt, 3));
 	ValueSetInt(tblRow, "lastUpdateTime", sqlite3_column_int64(stmt, 4));
-	Managed_SetTimeText(tblRow, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 4));
+	Managed_SetContentTimeText(tblRow, "lastUpdateTimeText", sqlite3_column_int64(stmt, 4));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -18277,7 +18272,7 @@ void Managed_RequestAccessRuleStatsAdmin(XS_ServerObject objServer, XS_HostObjec
 			ValueSetInt(tblData, "contentRuleCount", sqlite3_column_int64(stmt, 3));
 			ValueSetInt(tblData, "categoryRuleCount", sqlite3_column_int64(stmt, 4));
 			ValueSetInt(tblData, "lastUpdateTime", sqlite3_column_int64(stmt, 5));
-			Managed_SetTimeText(tblData, "lastUpdateTimeText", 18, sqlite3_column_int64(stmt, 5));
+			Managed_SetContentTimeText(tblData, "lastUpdateTimeText", sqlite3_column_int64(stmt, 5));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -18609,7 +18604,7 @@ void Managed_AppendAuditLogRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "operatorId", sqlite3_column_int64(stmt, 7));
 	ValueSetText(tblRow, "ip", (str)sqlite3_column_text(stmt, 8));
 	ValueSetInt(tblRow, "createTime", sqlite3_column_int64(stmt, 9));
-	Managed_SetTimeText(tblRow, "createTimeText", 14, sqlite3_column_int64(stmt, 9));
+	Managed_SetContentTimeText(tblRow, "createTimeText", sqlite3_column_int64(stmt, 9));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -18706,7 +18701,7 @@ void Managed_RequestAuditLogDetailAdmin(XS_ServerObject objServer, XS_HostObject
 			ValueSetInt(tblData, "operatorId", sqlite3_column_int64(stmt, 7));
 			ValueSetText(tblData, "ip", (str)sqlite3_column_text(stmt, 8));
 			ValueSetInt(tblData, "createTime", sqlite3_column_int64(stmt, 9));
-			Managed_SetTimeText(tblData, "createTimeText", 14, sqlite3_column_int64(stmt, 9));
+			Managed_SetContentTimeText(tblData, "createTimeText", sqlite3_column_int64(stmt, 9));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -18731,7 +18726,7 @@ void Managed_AppendAuditLogActionStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "action", (str)sqlite3_column_text(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastTimeText", 12, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -18741,7 +18736,7 @@ void Managed_AppendAuditLogTargetTypeStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "targetType", (str)sqlite3_column_text(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastTimeText", 12, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -18752,7 +18747,7 @@ void Managed_AppendAuditLogOperatorStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "operatorId", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 2));
 	ValueSetInt(tblRow, "lastTime", sqlite3_column_int64(stmt, 3));
-	Managed_SetTimeText(tblRow, "lastTimeText", 12, sqlite3_column_int64(stmt, 3));
+	Managed_SetContentTimeText(tblRow, "lastTimeText", sqlite3_column_int64(stmt, 3));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -18793,7 +18788,7 @@ void Managed_RequestAuditLogStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
 			ValueSetInt(tblData, "totalCount", sqlite3_column_int64(stmt, 0));
 			ValueSetInt(tblData, "lastTime", sqlite3_column_int64(stmt, 1));
-			Managed_SetTimeText(tblData, "lastTimeText", 12, sqlite3_column_int64(stmt, 1));
+			Managed_SetContentTimeText(tblData, "lastTimeText", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "operatorCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "targetCount", sqlite3_column_int64(stmt, 3));
 		}
@@ -18854,8 +18849,8 @@ void Managed_AppendImportJobRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "failCount", sqlite3_column_int64(stmt, 5));
 	ValueSetText(tblRow, "reportJson", (str)sqlite3_column_text(stmt, 6));
 	ValueSetInt(tblRow, "operatorId", sqlite3_column_int64(stmt, 7));
-	Managed_SetTimeText(tblRow, "createTimeText", 14, sqlite3_column_int64(stmt, 8));
-	Managed_SetTimeText(tblRow, "finishTimeText", 14, sqlite3_column_int64(stmt, 9));
+	Managed_SetContentTimeText(tblRow, "createTimeText", sqlite3_column_int64(stmt, 8));
+	Managed_SetContentTimeText(tblRow, "finishTimeText", sqlite3_column_int64(stmt, 9));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -18870,8 +18865,8 @@ void Managed_AppendExportJobRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "filterJson", (str)sqlite3_column_text(stmt, 4));
 	ValueSetText(tblRow, "resultJson", (str)sqlite3_column_text(stmt, 5));
 	ValueSetInt(tblRow, "operatorId", sqlite3_column_int64(stmt, 6));
-	Managed_SetTimeText(tblRow, "createTimeText", 14, sqlite3_column_int64(stmt, 7));
-	Managed_SetTimeText(tblRow, "finishTimeText", 14, sqlite3_column_int64(stmt, 8));
+	Managed_SetContentTimeText(tblRow, "createTimeText", sqlite3_column_int64(stmt, 7));
+	Managed_SetContentTimeText(tblRow, "finishTimeText", sqlite3_column_int64(stmt, 8));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -19838,7 +19833,7 @@ void Managed_AppendImportExportStatusStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "successCount", sqlite3_column_int64(stmt, 3));
 	ValueSetInt(tblRow, "failCount", sqlite3_column_int64(stmt, 4));
 	ValueSetInt(tblRow, "lastFinishTime", sqlite3_column_int64(stmt, 5));
-	Managed_SetTimeText(tblRow, "lastFinishTimeText", 18, sqlite3_column_int64(stmt, 5));
+	Managed_SetContentTimeText(tblRow, "lastFinishTimeText", sqlite3_column_int64(stmt, 5));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -19874,7 +19869,7 @@ void Managed_RequestImportExportStatsAdmin(XS_ServerObject objServer, XS_HostObj
 			ValueSetInt(tblData, "importSuccessCount", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "importFailCount", sqlite3_column_int64(stmt, 3));
 			ValueSetInt(tblData, "importLastFinishTime", sqlite3_column_int64(stmt, 4));
-			Managed_SetTimeText(tblData, "importLastFinishTimeText", 24, sqlite3_column_int64(stmt, 4));
+			Managed_SetContentTimeText(tblData, "importLastFinishTimeText", sqlite3_column_int64(stmt, 4));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -19889,7 +19884,7 @@ void Managed_RequestImportExportStatsAdmin(XS_ServerObject objServer, XS_HostObj
 			ValueSetInt(tblData, "exportJobCount", sqlite3_column_int64(stmt, 0));
 			ValueSetInt(tblData, "exportTotalCount", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "exportLastFinishTime", sqlite3_column_int64(stmt, 2));
-			Managed_SetTimeText(tblData, "exportLastFinishTimeText", 24, sqlite3_column_int64(stmt, 2));
+			Managed_SetContentTimeText(tblData, "exportLastFinishTimeText", sqlite3_column_int64(stmt, 2));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -19911,7 +19906,7 @@ void Managed_RequestImportExportStatsAdmin(XS_ServerObject objServer, XS_HostObj
 			ValueSetInt(tblRow, "successCount", sqlite3_column_int64(stmt, 4));
 			ValueSetInt(tblRow, "failCount", sqlite3_column_int64(stmt, 5));
 			ValueSetInt(tblRow, "finishTime", iFinishTime);
-			Managed_SetTimeText(tblRow, "finishTimeText", 14, iFinishTime);
+			Managed_SetContentTimeText(tblRow, "finishTimeText", iFinishTime);
 			ValueArrayOwn(arrImportFailures, tblRow);
 		}
 	}
@@ -20543,7 +20538,7 @@ void Managed_AppendSlugHistoryRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblItem, "newSlug", (str)sqlite3_column_text(stmt, 3));
 	ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 4));
 	ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 5));
-	Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 5));
+	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 5));
 	ValueArrayOwn(arrList, tblItem);
 }
 
@@ -20730,9 +20725,9 @@ void Managed_AppendRedirectRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 6));
 	ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 7));
 	ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 8));
-	Managed_SetTimeText(tblItem, "lastHitTimeText", 15, sqlite3_column_int64(stmt, 5));
-	Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 7));
-	Managed_SetTimeText(tblItem, "updateTimeText", 14, sqlite3_column_int64(stmt, 8));
+	Managed_SetContentTimeText(tblItem, "lastHitTimeText", sqlite3_column_int64(stmt, 5));
+	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 7));
+	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 8));
 	ValueArrayOwn(arrList, tblItem);
 }
 
@@ -21308,8 +21303,8 @@ void Managed_AppendMediaRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 9));
 	ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 10));
 	ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 11));
-	Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 10));
-	Managed_SetTimeText(tblItem, "updateTimeText", 14, sqlite3_column_int64(stmt, 11));
+	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 10));
+	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 11));
 	if ( sqlite3_column_count(stmt) > 12 ) {
 		ValueSetInt(tblItem, "refCount", sqlite3_column_int64(stmt, 12));
 	}
@@ -21509,7 +21504,7 @@ void Managed_AppendMediaRefRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblItem, "contentTitle", (str)sqlite3_column_text(stmt, 5));
 	ValueSetText(tblItem, "refType", (str)sqlite3_column_text(stmt, 6));
 	ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 7));
-	Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 7));
+	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 7));
 	ValueArrayOwn(arrList, tblItem);
 }
 
@@ -22260,7 +22255,7 @@ void Managed_AppendRevisionRow(xvalue* arrList, sqlite3_stmt* stmt, bool bWithPa
 	ValueSetText(tblItem, "action", (str)sqlite3_column_text(stmt, 8));
 	ValueSetInt(tblItem, "operatorId", sqlite3_column_int64(stmt, 9));
 	ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 10));
-	Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 10));
+	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 10));
 	ValueArrayOwn(arrList, tblItem);
 }
 
@@ -22513,8 +22508,8 @@ void Managed_RevisionSetTypedDiffValues(xvalue* tblRow, const char* sDiffMode, x
 		if ( objAfter && (xrtValueType(objAfter) == XVALUE_BOOL) ) ValueSetBool(tblRow, "afterBool", ValueBoolOf(objAfter) ? true : false);
 	}
 	if ( strcmp(sDiffMode, "datetime") == 0 ) {
-		if ( objBefore && (xrtValueType(objBefore) == XVALUE_INT) && (ValueIntOf(objBefore) > 0) ) Managed_SetTimeText(tblRow, "beforeTimeText", 14, ValueIntOf(objBefore));
-		if ( objAfter && (xrtValueType(objAfter) == XVALUE_INT) && (ValueIntOf(objAfter) > 0) ) Managed_SetTimeText(tblRow, "afterTimeText", 13, ValueIntOf(objAfter));
+		if ( objBefore && (xrtValueType(objBefore) == XVALUE_INT) && (ValueIntOf(objBefore) > 0) ) Managed_SetContentTimeText(tblRow, "beforeTimeText", ValueIntOf(objBefore));
+		if ( objAfter && (xrtValueType(objAfter) == XVALUE_INT) && (ValueIntOf(objAfter) > 0) ) Managed_SetContentTimeText(tblRow, "afterTimeText", ValueIntOf(objAfter));
 	}
 }
 
@@ -22702,7 +22697,7 @@ void Managed_AppendRevisionActionStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "action", (str)sqlite3_column_text(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastTimeText", 12, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -22712,7 +22707,7 @@ void Managed_AppendRevisionStatusStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetInt(tblRow, "status", sqlite3_column_int(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastTimeText", 12, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -22749,7 +22744,7 @@ void Managed_RequestRevisionStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 			ValueSetInt(tblData, "contentCount", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "maxRevisionNo", sqlite3_column_int64(stmt, 2));
 			ValueSetInt(tblData, "lastCreateTime", sqlite3_column_int64(stmt, 3));
-			Managed_SetTimeText(tblData, "lastCreateTimeText", 18, sqlite3_column_int64(stmt, 3));
+			Managed_SetContentTimeText(tblData, "lastCreateTimeText", sqlite3_column_int64(stmt, 3));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -23454,7 +23449,7 @@ void Managed_RequestWorkflowActionAdmin(XS_ServerObject objServer, XS_HostObject
 	ValueSetBool(tblRet, "notificationSaved", true);
 	if (!strcmp(change.action, "schedule")) {
 		ValueSetInt(tblRet, "publishAt", change.publishAt);
-		Managed_SetTimeText(tblRet, "publishAtText", 13, change.publishAt);
+		Managed_SetContentTimeText(tblRet, "publishAtText", change.publishAt);
 	}
 	Managed_SendJsonValue(objResp, tblRet);
 	xrtValueRelease(tblBody);
@@ -23516,7 +23511,7 @@ void Managed_RequestWorkflowLogListAdmin(XS_ServerObject objServer, XS_HostObjec
 			ValueSetInt(tblItem, "operatorId", sqlite3_column_int64(stmt, 8));
 			ValueSetInt(tblItem, "assigneeId", sqlite3_column_int64(stmt, 9));
 			ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 10));
-			Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 10));
+			Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 10));
 			ValueArrayOwn(arrList, tblItem);
 		}
 	}
@@ -23664,7 +23659,7 @@ void Managed_RequestWorkflowNotificationListAdmin(XS_ServerObject objServer, XS_
 			ValueSetInt(tblItem, "assigneeId", sqlite3_column_int64(stmt, 4));
 			ValueSetInt(tblItem, "readStatus", sqlite3_column_int(stmt, 5));
 			ValueSetInt(tblItem, "createTime", sqlite3_column_int64(stmt, 6));
-			Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 6));
+			Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 6));
 			ValueArrayOwn(arrList, tblItem);
 		}
 	}
@@ -23687,7 +23682,7 @@ void Managed_AppendWorkflowActionStat(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblRow, "action", (str)sqlite3_column_text(stmt, 0));
 	ValueSetInt(tblRow, "count", sqlite3_column_int64(stmt, 1));
 	ValueSetInt(tblRow, "lastTime", sqlite3_column_int64(stmt, 2));
-	Managed_SetTimeText(tblRow, "lastTimeText", 12, sqlite3_column_int64(stmt, 2));
+	Managed_SetContentTimeText(tblRow, "lastTimeText", sqlite3_column_int64(stmt, 2));
 	ValueArrayOwn(arrList, tblRow);
 }
 
@@ -23819,7 +23814,7 @@ void Managed_RequestWorkflowStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
 			ValueSetInt(tblData, "logCount", sqlite3_column_int64(stmt, 0));
 			ValueSetInt(tblData, "lastLogTime", sqlite3_column_int64(stmt, 1));
-			Managed_SetTimeText(tblData, "lastLogTimeText", 15, sqlite3_column_int64(stmt, 1));
+			Managed_SetContentTimeText(tblData, "lastLogTimeText", sqlite3_column_int64(stmt, 1));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -23834,7 +23829,7 @@ void Managed_RequestWorkflowStatsAdmin(XS_ServerObject objServer, XS_HostObject 
 			ValueSetInt(tblData, "notificationCount", sqlite3_column_int64(stmt, 0));
 			ValueSetInt(tblData, "unreadNotificationCount", sqlite3_column_int64(stmt, 1));
 			ValueSetInt(tblData, "lastNotificationTime", sqlite3_column_int64(stmt, 2));
-			Managed_SetTimeText(tblData, "lastNotificationTimeText", 24, sqlite3_column_int64(stmt, 2));
+			Managed_SetContentTimeText(tblData, "lastNotificationTimeText", sqlite3_column_int64(stmt, 2));
 		}
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -23918,7 +23913,7 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 	ValueSetInt(tblRet, "blockedTimestampCount", blocked);
 	ValueSetInt(tblRet, "published", iPublished);
 	ValueSetInt(tblRet, "limit", iLimit);
-	Managed_SetTimeText(tblRet, "processTimeText", 15, iNow);
+	Managed_SetContentTimeText(tblRet, "processTimeText", iNow);
 	Managed_SendJsonValue(objResp, tblRet);
 	if ( tblSpec ) xrtValueRelease(tblSpec);
 }
@@ -24031,7 +24026,7 @@ void Managed_AppendSeoMetaAdminRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblItem, "canonical", (str)sqlite3_column_text(stmt, 6));
 	ValueSetInt(tblItem, "status", sqlite3_column_int(stmt, 7));
 	ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 8));
-	Managed_SetTimeText(tblItem, "updateTimeText", 14, sqlite3_column_int64(stmt, 8));
+	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 8));
 	ValueArrayOwn(arrList, tblItem);
 }
 
@@ -24638,8 +24633,8 @@ void Managed_AppendCategoryRow(xvalue* arrList, sqlite3_stmt* stmt)
 	ValueSetText(tblItem, "seoTitle", (str)sqlite3_column_text(stmt, 11));
 	ValueSetText(tblItem, "seoKeywords", (str)sqlite3_column_text(stmt, 12));
 	ValueSetText(tblItem, "seoDescription", (str)sqlite3_column_text(stmt, 13));
-	Managed_SetTimeText(tblItem, "createTimeText", 14, sqlite3_column_int64(stmt, 14));
-	Managed_SetTimeText(tblItem, "updateTimeText", 14, sqlite3_column_int64(stmt, 15));
+	Managed_SetContentTimeText(tblItem, "createTimeText", sqlite3_column_int64(stmt, 14));
+	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 15));
 	ValueSetInt(tblItem, "contentCount", sqlite3_column_int(stmt, 16));
 	if ( sqlite3_column_count(stmt) > 17 ) {
 		ValueSetInt(tblItem, "childCount", sqlite3_column_int(stmt, 17));

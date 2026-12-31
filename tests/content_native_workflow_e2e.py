@@ -156,7 +156,18 @@ def main():
         assert api('GET', flow + '/stats')['data']['scheduledDue']['blockedTimestampCount'] == 1
         assert api('POST', flow + '/scheduled-publish', {})['blockedTimestampCount'] == 1
         change('UPDATE content_item SET payload_json=? WHERE id=?', (original, old_due))
-        action(old_due, 'schedule', publishAt=native_time() + 3600000)
+        def check_time(row, name):
+            seconds = (row[name] - 62135596800000) // 1000
+            assert row[name + 'Text'] == time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(seconds))
+
+        check_time(action(old_due, 'schedule', publishAt=native_time() + 3600000), 'publishAt')
+        check_time(cards(old_due)[0], 'createTime')
+        check_time(api('GET', flow + '/notification/list')['data'][0], 'createTime')
+        stats = api('GET', flow + '/stats')['data']
+        check_time(stats, 'lastLogTime')
+        check_time(stats, 'lastNotificationTime')
+        check_time(stats['actionStats'][0], 'lastTime')
+        check_time(api('GET', admin + '/audit-log/list')['data'][0], 'createTime')
         old_date = json.loads(select('SELECT payload_json FROM content_item WHERE id=?', (old_due,))[0][0])['launchAt']
         legacy_seconds = 62167219200 + int(time.time()) + 7200
         blocked = save('Legacy timestamp must stay private')

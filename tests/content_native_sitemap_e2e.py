@@ -3,7 +3,7 @@
 from contextlib import closing
 import json
 import sqlite3
-from time import sleep
+from time import localtime, sleep, strftime
 from urllib.parse import urlencode
 from xml.etree import ElementTree
 
@@ -104,6 +104,10 @@ def main():
         assert api('GET', mounts)['customMounts'] == custom
         assert json.loads(stable.read_bytes()) == custom
         original = article('Original', 'original')['id']
+        cached = stats()
+        assert cached['lastUpdateText'] == strftime('%Y-%m-%d %H:%M:%S', localtime((cached['lastUpdate'] - 62135596800000) // 1000))
+        xml = next(item for item in cached['cacheFiles'] if item['path'] == 'sitemap/sitemap.xml')
+        assert xml['updateTimeText'] == strftime('%Y-%m-%d %H:%M:%S', localtime(xml['updateTime'] // 1000000))
         original_rows = records()
         assert [row[1] for row in original_rows] == [original]
         assert api('GET', admin + '/sitemap/entry/list')['limit'] == 2
