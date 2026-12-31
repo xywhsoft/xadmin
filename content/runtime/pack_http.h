@@ -88,9 +88,11 @@ static bool Pack_MetricKey(const char* value)
 static bool Pack_ReadColumns(xvalue* row, sqlite3_stmt* stmt, const char* const* names, size_t count, unsigned textColumns)
 {
 	for (size_t i = 0; i < count; i++) {
-		bool ok = textColumns & (1u << i) ? ValueSetText(row, names[i], (const char*)sqlite3_column_text(stmt, (int)i)) :
-			ValueSetInt(row, names[i], sqlite3_column_int64(stmt, (int)i));
-		if (!ok) return false;
+		if (textColumns & (1u << i)) {
+			xstrview text = Core_TextView(stmt, (int)i);
+			if (!text.Data && sqlite3_column_type(stmt, (int)i) != SQLITE_NULL) return false;
+			if (!ValueSetOwn(row, names[i], xrtValueString(text.Data ? text : xrtStrView("")))) return false;
+		} else if (!ValueSetInt(row, names[i], sqlite3_column_int64(stmt, (int)i))) return false;
 	}
 	return true;
 }

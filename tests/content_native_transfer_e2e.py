@@ -161,6 +161,8 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
         assert request(port, 'GET', transfer + f'/import/staged/download?id={staged["jobId"]}', cookie=cookie)[2] == new_bytes
         assert request(port, 'GET', transfer + f'/import/staged/download?id={staged["jobId"]}', cookie=reader)[0] == 403
         assert api('GET', transfer + '/import/jobs?status=imported', who=reader)['data'][0]['id'] == original['jobId']
+        change('UPDATE content_import_job SET source_name=? WHERE id=?', ('legacy\0source', original['jobId']))
+        assert api('GET', transfer + '/import/jobs?status=imported')['data'][0]['sourceName'] == 'legacy\0source'
         assert request(port, 'GET', transfer + '/export/jobs', cookie=reader)[0] == 403
         assert request(port, 'POST', transfer + '/import/commit', {'items': [], 'confirm': True}, reader)[0] == 403
         assert request(port, 'GET', transfer + '/stats')[0] == 302
