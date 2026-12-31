@@ -1,5 +1,6 @@
 #include "xs_plugin.h"
 #include "value_util.h"
+#include "plugin_support.h"
 #include "util.h"
 #include "xadmin/content_schedule_time.h"
 #include <sqlite3.h>
@@ -11175,15 +11176,20 @@ void Managed_RequestTaskCreateAdmin(XS_ServerObject objServer, XS_HostObject obj
 	int64 iNow = xrtNow();
 	int64 iTaskId = 0;
 	(void)objServer; (void)objHost;
-	if ( XAdmin_ReqBodyLen(objReq) > Managed_StaticMaxRequestBytes() ) { Managed_SendError(objResp, "task request body is too large"); return; }
+	size_t limit = Managed_StaticMaxRequestBytes();
+	if ( XAdmin_ReqBodyLen(objReq) > limit ) { Managed_SendError(objResp, "task request body is too large"); return; }
 	if ( !Managed_BackgroundTaskPacksEnabled() ) { Managed_SendError(objResp, "background task ability packs are not enabled"); return; }
 	tblBody = Managed_ParseJsonBody(objReq);
 	if ( tblBody == NULL || xrtValueType(tblBody) != XVALUE_OBJECT ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "invalid request body"); return; }
-	sTaskType = ValueText(tblBody, "taskType");
-	sTargetType = ValueText(tblBody, "targetType");
-	sPayload = ValueText(tblBody, "payload");
-	iTargetId = ValueInt(tblBody, "targetId");
+	sTaskType = XP_Text(tblBody, "taskType", limit);
+	sTargetType = XP_Text(tblBody, "targetType", limit);
+	sPayload = ValueHas(tblBody, "payload") ? XP_Text(tblBody, "payload", limit) : "";
 	if ( Managed_IsBlank(sTaskType) || Managed_IsBlank(sTargetType) ) { xrtValueRelease(tblBody); Managed_SendError(objResp, "taskType and targetType are required"); return; }
+	if (!sPayload || (ValueHas(tblBody, "targetId") && !xrtValueGetInt(ValueGet(tblBody, "targetId"), &iTargetId))) {
+		xrtValueRelease(tblBody);
+		Managed_SendError(objResp, "invalid task payload or targetId");
+		return;
+	}
 	if ( !Managed_OpenReadyDb(&pDb) ) { xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
 	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_background_task(task_type,target_type,target_id,status,progress,payload_json,result_json,error_message,retry_count,create_time,update_time,finish_time) VALUES(?,?,?,0,0,?,'{}','',0,?,?,0)", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_text(stmt, 1, sTaskType, -1, SQLITE_TRANSIENT);

@@ -68,6 +68,19 @@ def main():
             with closing(sqlite3.connect(database)) as db:
                 return db.execute('SELECT id,content_id,loc,status FROM content_sitemap_entry ORDER BY id').fetchall()
 
+        def check_task_fields():
+            def counts():
+                with closing(sqlite3.connect(database)) as db:
+                    return db.execute('SELECT (SELECT count(*) FROM content_background_task), '
+                                      '(SELECT count(*) FROM content_audit_log)').fetchone()
+
+            before = counts()
+            task = {'taskType': 'qa.sitemap', 'targetType': 'sitemap'}
+            for fields in ({'taskType': 'qa.sitemap\0old'}, {'targetType': 'sitemap\0old'},
+                           {'payload': '{}\0more'}, {'payload': {}}, {'targetId': '9'}, {'targetId': 3.5}):
+                api('POST', admin + '/task/create', {**task, **fields}, ok=False)
+            assert counts() == before
+
         def stats():
             return api('GET', admin + '/sitemap/stats')['data']
 
@@ -103,6 +116,7 @@ def main():
         assert dirty_stats['cacheDirty'] and dirty_stats['dirtyContentId'] == original
         assert api('POST', admin + '/sitemap/refresh', {})['cacheWritten']
         assert not stats()['cacheDirty']
+        check_task_fields()
         archived_task = api('POST', admin + '/task/create', {
             'taskType': 'content.sitemap.generate', 'targetType': 'sitemap', 'payload': '{}',
         })['id']
@@ -122,8 +136,11 @@ def main():
         api('POST', admin + '/task/retry', {'id': archived_task})
         task = api('GET', admin + f'/task/detail?id={archived_task}')['rows'][0]
         assert task['status'] == 0 and task['retryCount'] == 1
+        check_task_fields()
         new_task = api('POST', admin + '/task/create', {'taskType': 'qa.sitemap', 'targetType': 'sitemap'})['id']
         assert new_task > archived_task
+        task = api('GET', admin + f'/task/detail?id={new_task}')['rows'][0]
+        assert task['targetId'] == 0 and task['payload'] == '{}'
 
         # The configured base and the physical summary column feed XML directly.
         article('First <Article> &', 'first', id=original, summary='Text <summary> & "quotes"')

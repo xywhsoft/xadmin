@@ -1,5 +1,6 @@
 #ifndef XADMIN_CONTENT_TASK_MUTATIONS_H
 #define XADMIN_CONTENT_TASK_MUTATIONS_H
+#include "plugin_support.h"
 
 enum ContentTaskOperation {TASK_CREATE, TASK_CANCEL, TASK_RETRY, TASK_MUTATION_COUNT};
 static sqlite3_stmt* G_TaskMutations[TASK_MUTATION_COUNT];
@@ -24,20 +25,29 @@ static void Content_ChangeTask(XS_RequestObject req, XS_ResponseObject resp, xva
 {
 	static const char* const actions[] = {"created", "cancelled", "retried"};
 	if (xsReqMethodID(req) != XHTTP_METHOD_POST) { Core_Reply(resp, 405, Core_Result("method not allowed")); return; }
-	if (XAdmin_ReqBodyLen(req) > 65536) { Core_Reply(resp, 200, Core_Result("task request body is too large")); return; }
+	const size_t limit = 65536;
+	if (XAdmin_ReqBodyLen(req) > limit) { Core_Reply(resp, 200, Core_Result("task request body is too large")); return; }
 	xvalue* input = Core_Body(req);
 	if (xrtValueType(input) != XVALUE_OBJECT) {
 		xrtValueRelease(input);
 		Core_Reply(resp, 200, Core_Result("invalid request body"));
 		return;
 	}
-	const char* type = ValueText(input, "taskType"), *target = ValueText(input, "targetType");
-	const char* payload = ValueText(input, "payload");
-	int64 id = ValueInt(input, "id");
+	const char* type = NULL, *target = NULL, *payload = NULL, *error = NULL;
+	int64 id = 0, targetId = 0;
 	bool create = operation == TASK_CREATE;
-	const char* error = create ? (!type || !*type || !target || !*target ? "taskType and targetType are required" : NULL) :
-		(id <= 0 ? "id is required" : NULL);
-	if (create && Content_FindJob(type)) error = "use the capability's task producer";
+	if (create) {
+		type = XP_Text(input, "taskType", limit);
+		target = XP_Text(input, "targetType", limit);
+		payload = ValueHas(input, "payload") ? XP_Text(input, "payload", limit) : "";
+		if (!type || !*type || !target || !*target) error = "taskType and targetType are required";
+		else if (!payload || (ValueHas(input, "targetId") && !xrtValueGetInt(ValueGet(input, "targetId"), &targetId)))
+			error = "invalid task payload or targetId";
+		else if (Content_FindJob(type)) error = "use the capability's task producer";
+	} else {
+		id = ValueInt(input, "id");
+		if (id <= 0) error = "id is required";
+	}
 	xvalue* reply = Core_Result(NULL);
 	if (!error && reply && Core_Exec(G_Content.db, "BEGIN IMMEDIATE")) {
 		sqlite3_stmt* stmt = G_TaskMutations[operation];
@@ -45,8 +55,8 @@ static void Content_ChangeTask(XS_RequestObject req, XS_ResponseObject resp, xva
 		bool changed = create || Content_ResetQueuedJob(id, session, operation == TASK_RETRY);
 		bool bound = changed && (create ? sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC) == SQLITE_OK &&
 			sqlite3_bind_text(stmt, 2, target, -1, SQLITE_STATIC) == SQLITE_OK &&
-			sqlite3_bind_int64(stmt, 3, ValueInt(input, "targetId")) == SQLITE_OK &&
-			sqlite3_bind_text(stmt, 4, payload && *payload ? payload : "{}", -1, SQLITE_STATIC) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 3, targetId) == SQLITE_OK &&
+			sqlite3_bind_text(stmt, 4, *payload ? payload : "{}", -1, SQLITE_STATIC) == SQLITE_OK &&
 			sqlite3_bind_int64(stmt, 5, now) == SQLITE_OK :
 			sqlite3_bind_int64(stmt, 1, now) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, id) == SQLITE_OK);
 		bool ok = bound && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(G_Content.db) == 1;
