@@ -163,6 +163,17 @@ static void Content_AfterPackCommit(sqlite3* db, const ContentMutation* change)
         assert api('GET', transfer + '/import/jobs?status=imported', who=reader)['data'][0]['id'] == original['jobId']
         change('UPDATE content_import_job SET source_name=? WHERE id=?', ('legacy\0source', original['jobId']))
         assert api('GET', transfer + '/import/jobs?status=imported')['data'][0]['sourceName'] == 'legacy\0source'
+        for kind, job in (('import', original), ('export', legacy_export)):
+            key = (job['jobId'],)
+            table = 'content_' + kind + '_job'
+            state = rows('SELECT status FROM ' + table + ' WHERE id=?', key)[0][0]
+            for text in ('a' * 95, '中' * 32):
+                change('UPDATE ' + table + ' SET status=? WHERE id=?', (text, *key))
+                for needle in (text + 'x', text):
+                    found = api('GET', transfer + '/' + kind + '/jobs?' + urlencode({'status': needle}))
+                    assert found['statusFilter'] == needle
+                    assert [r['id'] for r in found['data']] == ([key[0]] if needle == text else [])
+            change('UPDATE ' + table + ' SET status=? WHERE id=?', (state, *key))
         assert request(port, 'GET', transfer + '/export/jobs', cookie=reader)[0] == 403
         assert request(port, 'POST', transfer + '/import/commit', {'items': [], 'confirm': True}, reader)[0] == 403
         assert request(port, 'GET', transfer + '/stats')[0] == 302

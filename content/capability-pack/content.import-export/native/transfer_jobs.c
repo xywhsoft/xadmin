@@ -21,8 +21,9 @@ static void Transfer_ListJobs(XS_RequestObject req, XS_ResponseObject resp, bool
 	static const char* const importKeys[] = {"id", "sourceName", "status", "totalCount", "successCount", "failCount", "reportJson", "operatorId"};
 	static const char* const exportKeys[] = {"id", "exportType", "status", "totalCount", "filterJson", "resultJson", "operatorId"};
 	int limit = Pack_Limit(Pack_Query(req, "limit", 0), TransferMaxJobs, TransferMaxJobs);
-	char status[96] = {0};
-	xsReqQueryValue(req, "status", status, sizeof(status));
+	char local[96];
+	char* status = Core_QueryText(req, "status", local, sizeof(local));
+	if (!status) { Pack_Reply(resp, 200, NULL, false, "could not read transfer status"); return; }
 	TransferQuery query = imports ? (*status ? TRANSFER_IMPORT_FILTER : TRANSFER_IMPORT_LIST) :
 		(*status ? TRANSFER_EXPORT_FILTER : TRANSFER_EXPORT_LIST);
 	sqlite3_stmt* stmt = TransferSql[query];
@@ -34,6 +35,7 @@ static void Transfer_ListJobs(XS_RequestObject req, XS_ResponseObject resp, bool
 	Pack_Reset(stmt);
 	ok = ok && ValueSetInt(reply, "limit", limit) && ValueSetInt(reply, "maxJobRows", TransferMaxJobs) &&
 		ValueSetText(reply, "statusFilter", status) && ValueSetRef(reply, "data", rows);
+	if (status != local) xrtFree(status);
 	xrtValueRelease(rows);
 	if (!ok) { xrtValueRelease(reply); reply = NULL; }
 	Pack_Reply(resp, 200, reply, ok, ok ? NULL : "could not read transfer jobs");
