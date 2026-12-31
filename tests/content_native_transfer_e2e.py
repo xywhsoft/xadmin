@@ -71,7 +71,14 @@ def main():
         original = batch([{'title': 'Legacy alpha', 'slug': 'legacy-alpha', 'categoryId': category, 'score': 9}])
         item = original['data'][0]['contentId']
         assert item > 0
+        change('CREATE TRIGGER skip_task BEFORE INSERT ON content_background_task BEGIN SELECT RAISE(IGNORE); END')
+        skipped = api('POST', transfer + '/export/json', {})
+        assert skipped['jobSaved'] and not skipped['queued'] and skipped['backgroundTaskId'] == 0
+        api('POST', admin + '/task/create', {'taskType': 'qa.test', 'targetType': 'test'}, ok=False)
+        assert not rows("SELECT id FROM content_audit_log WHERE action='task.create'")
+        change('DROP TRIGGER skip_task')
         legacy_export = api('POST', transfer + '/export/json', {})
+        assert legacy_export['queued'] and legacy_export['backgroundTaskId'] > 0
         legacy_stage = api('POST', transfer + '/import/stage', {'items': [{'title': 'Legacy staged'}]})
         old_path = folder / 'static' / legacy_stage['stagedPath']
         raw_stage = old_path.read_bytes()

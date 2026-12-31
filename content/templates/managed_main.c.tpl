@@ -11145,21 +11145,22 @@ int64 Managed_BackgroundTaskCreate(sqlite3* pDb, const char* sTaskType, const ch
 	int64 iNow = xrtNow();
 	int64 iTaskId = 0;
 	if ( (pDb == NULL) || Managed_IsBlank(sTaskType) || Managed_IsBlank(sTargetType) ) return 0;
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_background_task(task_type,target_type,target_id,status,progress,payload_json,result_json,error_message,retry_count,create_time,update_time,finish_time) VALUES(?,?,?,?,?,?,?,?,0,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, sTaskType, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 2, sTargetType, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iTargetId);
-		sqlite3_bind_int(stmt, 4, iStatus);
-		sqlite3_bind_int(stmt, 5, iProgress);
-		sqlite3_bind_text(stmt, 6, Managed_IsBlank(sPayloadJson) ? "{}" : sPayloadJson, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 7, Managed_IsBlank(sResultJson) ? "{}" : sResultJson, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 8, Managed_IsBlank(sErrorMessage) ? "" : sErrorMessage, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 9, (sqlite3_int64)iNow);
-		sqlite3_bind_int64(stmt, 10, (sqlite3_int64)iNow);
-		sqlite3_bind_int64(stmt, 11, (sqlite3_int64)(iStatus == 2 || iStatus < 0 ? iNow : 0));
-		if ( sqlite3_step(stmt) == SQLITE_DONE ) iTaskId = sqlite3_last_insert_rowid(pDb);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
+	if (sqlite3_prepare_v2(pDb, "INSERT INTO content_background_task(task_type,target_type,target_id,status,progress,"
+		"payload_json,result_json,error_message,retry_count,create_time,update_time,finish_time) "
+		"VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,?9,?9,?10)", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 1, sTaskType, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, sTargetType, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 3, iTargetId) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 4, iStatus) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 5, iProgress) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 6, Managed_IsBlank(sPayloadJson) ? "{}" : sPayloadJson, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 7, Managed_IsBlank(sResultJson) ? "{}" : sResultJson, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 8, Managed_IsBlank(sErrorMessage) ? "" : sErrorMessage, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 9, iNow) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 10, iStatus == 2 || iStatus < 0 ? iNow : 0) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1)
+		iTaskId = sqlite3_last_insert_rowid(pDb);
+	sqlite3_finalize(stmt);
 	return iTaskId;
 }
 
@@ -11168,12 +11169,10 @@ void Managed_RequestTaskCreateAdmin(XS_ServerObject objServer, XS_HostObject obj
 	xvalue* tblBody = NULL;
 	xvalue* tblRet = NULL;
 	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
 	const char* sTaskType = NULL;
 	const char* sTargetType = NULL;
 	const char* sPayload = NULL;
 	int64 iTargetId = 0;
-	int64 iNow = xrtNow();
 	int64 iTaskId = 0;
 	(void)objServer; (void)objHost;
 	size_t limit = Managed_StaticMaxRequestBytes();
@@ -11191,17 +11190,8 @@ void Managed_RequestTaskCreateAdmin(XS_ServerObject objServer, XS_HostObject obj
 		return;
 	}
 	if ( !Managed_OpenReadyDb(&pDb) ) { xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_background_task(task_type,target_type,target_id,status,progress,payload_json,result_json,error_message,retry_count,create_time,update_time,finish_time) VALUES(?,?,?,0,0,?,'{}','',0,?,?,0)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, sTaskType, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 2, sTargetType, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iTargetId);
-		sqlite3_bind_text(stmt, 4, Managed_IsBlank(sPayload) ? "{}" : sPayload, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 5, (sqlite3_int64)iNow);
-		sqlite3_bind_int64(stmt, 6, (sqlite3_int64)iNow);
-		if ( sqlite3_step(stmt) == SQLITE_DONE ) iTaskId = sqlite3_last_insert_rowid(pDb);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	Managed_AuditLogWithRequest(pDb, "content_background_task", iTaskId, "task.create", sTaskType, NULL, objReq, objSession);
+	iTaskId = Managed_BackgroundTaskCreate(pDb, sTaskType, sTargetType, iTargetId, 0, 0, sPayload, NULL, NULL);
+	if (iTaskId > 0) Managed_AuditLogWithRequest(pDb, "content_background_task", iTaskId, "task.create", sTaskType, NULL, objReq, objSession);
 	Managed_CloseDb(pDb);
 	xrtValueRelease(tblBody);
 	if ( iTaskId <= 0 ) { Managed_SendError(objResp, "task create failed"); return; }
