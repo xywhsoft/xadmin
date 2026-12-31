@@ -98,6 +98,24 @@ def main():
                         'linkedContentId': target, 'content': 'first\nsecond', 'slug': 'legacy-alpha',
                         'cover_media_id': first_asset, 'media_ids': ''}
         story = save('Legacy alpha', category=categories[0], **first_values)
+
+        def saved_state():
+            tables = ('content_item', 'content_revision', 'content_category_bind', 'content_slug_history',
+                      'content_media_ref', 'content_search_index', 'content_audit_log', 'static_task')
+            with closing(sqlite3.connect(dbfile)) as db:
+                return [db.execute(f'SELECT * FROM {table} ORDER BY 1').fetchall() for table in tables]
+
+        before = saved_state()
+        for table, failure in [('category_bind', 'IGNORE'), ('revision', "ABORT,'fail'"),
+                               ('audit_log', 'IGNORE'), ('search_index', "ROLLBACK,'fail'")]:
+            change(f'CREATE TRIGGER fail_save BEFORE INSERT ON content_{table} BEGIN SELECT RAISE({failure}); END')
+            try:
+                for id_ in (0, story):
+                    save('Rejected', id_=id_, category=categories[1], ok=False,
+                         **dict(first_values, slug='rejected', cover_media_id=later_asset))
+                    assert saved_state() == before, (table, id_)
+            finally:
+                change('DROP TRIGGER fail_save')
         save('Legacy beta', id_=story, category=categories[0], **dict(first_values, score=14, slug='legacy-beta'))
         old = snapshot(story)
         assert [row[1] for row in old] == [1, 2]
