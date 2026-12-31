@@ -29,7 +29,11 @@
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "RelatedWorkbench", "domSuffix": "Related"}],
     "detail": {"body": "native/detail.html.tpl"},
     "detailFields": "Related_DetailFields",
-    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/indexes.sql"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/indexes.sql"},
+      {"version": 3, "file": "native/admin_order.sql"}
+    ],
     "configure": "Related_Configure",
     "start": "Related_Start",
     "stop": "Related_Stop",

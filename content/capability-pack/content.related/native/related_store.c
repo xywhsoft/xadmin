@@ -32,11 +32,15 @@ static const char* const RelatedSql[RELATED_STATEMENT_COUNT] = {
 	[RELATED_EDIT] = "UPDATE content_related SET source_content_id=?1,related_content_id=?2,relation_type=?3,weight=?4,status=?5,"
 		"update_time=?6 WHERE id=?7 AND delete_time=0 RETURNING id",
 	[RELATED_REMOVE] = "UPDATE content_related SET delete_time=?2,update_time=?2 WHERE id=?1 AND delete_time=0",
-	[RELATED_ADMIN_LIST] = "SELECT r.id,r.source_content_id,coalesce(src.title,''),r.related_content_id,coalesce(dst.title,''),"
-		"r.relation_type,r.weight,r.status,r.update_time FROM content_related r LEFT JOIN content_item src ON src.id=r.source_content_id "
-		"LEFT JOIN content_item dst ON dst.id=r.related_content_id WHERE r.delete_time=0 "
-		"AND (?1<=0 OR r.source_content_id=?1) AND (?2<=0 OR r.related_content_id=?2) AND (?3='' OR r.relation_type=?3) "
-		"AND (?4 IS NULL OR r.status=?4) ORDER BY r.update_time DESC,r.id DESC LIMIT ?5",
+#define RELATED_LIST(filter) \
+	"SELECT r.id,r.source_content_id,coalesce(src.title,''),r.related_content_id,coalesce(dst.title,'')," \
+	"r.relation_type,r.weight,r.status,r.update_time FROM content_related r LEFT JOIN content_item src ON src.id=r.source_content_id " \
+	"LEFT JOIN content_item dst ON dst.id=r.related_content_id WHERE r.delete_time=0 " filter \
+	" AND (?3='' OR r.relation_type=?3) AND (?4 IS NULL OR r.status=?4) ORDER BY r.update_time DESC,r.id DESC LIMIT ?5"
+	[RELATED_ADMIN_LIST] = RELATED_LIST(""),
+	[RELATED_ADMIN_SOURCE] = RELATED_LIST("AND r.source_content_id=?1 AND (?2<=0 OR r.related_content_id=?2)"),
+	[RELATED_ADMIN_TARGET] = RELATED_LIST("AND r.related_content_id=?2"),
+#undef RELATED_LIST
 	[RELATED_TOTALS] = "SELECT count(*),coalesce(sum(status=1),0),coalesce(sum(status<>1),0),coalesce(sum(relation_type='manual'),0),"
 		"coalesce(sum(relation_type='rule'),0),coalesce(max(update_time),0) FROM content_related WHERE delete_time=0",
 	[RELATED_TYPES] = "SELECT relation_type,count(*),sum(status=1),sum(status<>1),CAST(avg(weight) AS INTEGER),max(update_time) "

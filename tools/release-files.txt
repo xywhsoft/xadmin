@@ -140,6 +140,7 @@ content/capability-pack/content.redirect/schema.sql
 content/capability-pack/content.related/contracts.json
 content/capability-pack/content.related/effects.json
 content/capability-pack/content.related/instance.xform.json
+content/capability-pack/content.related/native/admin_order.sql
 content/capability-pack/content.related/native/detail.html.tpl
 content/capability-pack/content.related/native/indexes.sql
 content/capability-pack/content.related/native/related.h

@@ -99,7 +99,7 @@ def main():
             manifest = build('native-core')
             package = 'generated/packs/content.related/native'
             assert {f'{package}/related_{part}.c' for part in ('store', 'rule', 'routes')} <= set(manifest['build']['sources'])
-            assert all((folder / package / name).is_file() for name in ('related.h', 'related_internal.h', 'indexes.sql'))
+            assert all((folder / package / name).is_file() for name in ('related.h', 'related_internal.h', 'indexes.sql', 'admin_order.sql'))
             api('POST', '/admin/plugin/reload', {'name': xid})
             status, _, panel = request(port, 'GET', workbench, cookie=observer)
             assert status == 200 and b'/related' in panel
@@ -126,6 +126,16 @@ def main():
             status, _, html = request(port, 'GET', f'/plugin/{xid}/detail?id={source}')
             assert status == 200 and b'Hidden target' not in html and b'Draft target' not in html
             assert f'<a href="?id={visible}">Visible target</a>'.encode() in html, html[-1800:]
+
+            with closing(sqlite3.connect(db_path)) as db, db:
+                db.execute("UPDATE content_related SET update_time=64000000000000 WHERE relation_type='manual'")
+            newest = api('GET', admin + f'/related/list?sourceContentId={source}&relationType=manual&limit=2')
+            assert [r['id'] for r in newest['data']] == sorted(old_rows.values(), reverse=True)[:2]
+            for query, expected in (({'relatedContentId': visible}, [old_rows[visible]]),
+                                    ({'sourceContentId': source, 'relatedContentId': draft, 'status': 1}, [old_rows[draft]]),
+                                    ({'sourceContentId': peer, 'relatedContentId': visible}, [])):
+                found = api('GET', admin + '/related/list?' + urlencode(query))
+                assert [r['id'] for r in found['data'] if r['relationType'] == 'manual'] == expected
 
             before_preview = all_relations()
             preview = api('POST', admin + '/related/rule/preview', {'contentId': source})

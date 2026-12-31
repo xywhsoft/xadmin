@@ -41,7 +41,7 @@ void Related_AdminList(XS_ServerObject server, XS_HostObject host, XS_RequestObj
 	char* type = Core_QueryText(req, "relationType", local, sizeof(local));
 	if (!type) { Pack_Reply(resp, 500, NULL, false, "could not read relation type"); return; }
 	xvalue* rows = ValueArray(), *result = ValueObject();
-	sqlite3_stmt* stmt = Related.stmt[RELATED_ADMIN_LIST];
+	sqlite3_stmt* stmt = Related.stmt[source > 0 ? RELATED_ADMIN_SOURCE : target > 0 ? RELATED_ADMIN_TARGET : RELATED_ADMIN_LIST];
 	bool ok = rows && result && Pack_BindInt(stmt, 1, source) && Pack_BindInt(stmt, 2, target) && Pack_BindText(stmt, 3, type) &&
 		(status == INT64_MIN || Pack_BindInt(stmt, 4, status)) && Pack_BindInt(stmt, 5, limit) && Related_ReadAdminRows(stmt, rows);
 	Pack_Reset(stmt);
