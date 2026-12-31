@@ -323,6 +323,7 @@ content/capability-pack/content.view-stat/symbols.json
 content/capability-pack/content.workflow/contracts.json
 content/capability-pack/content.workflow/effects.json
 content/capability-pack/content.workflow/instance.xform.json
+content/capability-pack/content.workflow/native/notification_stats.sql
 content/capability-pack/content.workflow/native/schedule.sql
 content/capability-pack/content.workflow/native/workbench.html.tpl
 content/capability-pack/content.workflow/native/workbench.js

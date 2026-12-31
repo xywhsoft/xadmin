@@ -19,12 +19,10 @@ static const char* const WorkflowReadSql[] = {
 		"LEFT JOIN content_workflow_log l ON l.id=(SELECT id FROM content_workflow_log WHERE content_id=c.id ORDER BY id DESC LIMIT 1) "
 		"WHERE c.delete_time=0 AND (c.is_draft=1 OR c.status<?6) AND (?3<=0 OR l.assignee_id=?3) AND (?5=2147483647 OR c.status=?5) "
 		"ORDER BY c.update_time DESC,c.id DESC LIMIT ?1",
-	[WORKFLOW_LOG_SUMMARY] = "SELECT count(*),coalesce(max(create_time),0) FROM content_workflow_log",
 	[WORKFLOW_LOG_ACTIONS] = "SELECT action,count(*),max(create_time) FROM content_workflow_log "
 		"GROUP BY action ORDER BY count(*) DESC,action",
-	[WORKFLOW_NOTIFICATION_SUMMARY] = "SELECT count(*),coalesce(sum(read_status=0),0),coalesce(max(create_time),0) FROM content_workflow_notification",
-	[WORKFLOW_NOTIFICATION_ACTIONS] = "SELECT action,count(*),max(create_time) FROM content_workflow_notification "
-		"GROUP BY action ORDER BY count(*) DESC,action",
+	[WORKFLOW_NOTIFICATION_ACTIONS] = "SELECT action,count(*),max(create_time),count(*) FILTER (WHERE read_status=0) "
+		"FROM content_workflow_notification GROUP BY action ORDER BY count(*) DESC,action",
 	[WORKFLOW_TODO_COUNT] = "SELECT count(*) FROM content_item WHERE delete_time=0 AND (is_draft=1 OR status<?1)"
 };
 
@@ -116,37 +114,29 @@ void Workflow_Notifications(XS_ServerObject server, XS_HostObject host, XS_Reque
 	Workflow_List(req, resp, WORKFLOW_NOTIFICATION_LIST);
 }
 
-static bool Workflow_StatsSummary(xvalue* stats, WorkflowQuery kind)
-{
-	sqlite3_stmt* stmt = Workflow.sql[kind];
-	bool log = kind == WORKFLOW_LOG_SUMMARY;
-	bool ok = sqlite3_step(stmt) == SQLITE_ROW &&
-		ValueSetInt(stats, log ? "logCount" : "notificationCount", sqlite3_column_int64(stmt, 0)) &&
-		(log || ValueSetInt(stats, "unreadNotificationCount", sqlite3_column_int64(stmt, 1)));
-	int64 last = ok ? sqlite3_column_int64(stmt, log ? 1 : 2) : 0;
-	Pack_Reset(stmt);
-	return ok && ValueSetInt(stats, log ? "lastLogTime" : "lastNotificationTime", last) &&
-		Pack_SetTime(stats, log ? "lastLogTimeText" : "lastNotificationTimeText", last);
-}
-
-static bool Workflow_StatsActions(xvalue* stats, WorkflowQuery kind)
+static bool Workflow_StatsActions(xvalue* stats, xvalue* rows, WorkflowQuery kind)
 {
 	static const char* const columns[] = {"action", "count", "lastTime"};
-	xvalue* rows = ValueArray();
 	sqlite3_stmt* stmt = Workflow.sql[kind];
-	bool ok = rows != NULL;
-	int rc = SQLITE_ERROR;
-	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+	bool log = kind == WORKFLOW_LOG_ACTIONS;
+	int64 total = 0, unread = 0, last = 0;
+	int rc;
+	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		int64 time = sqlite3_column_int64(stmt, 2);
+		if (!total || time > last) last = time;
+		total += sqlite3_column_int64(stmt, 1);
+		if (!log) unread += sqlite3_column_int64(stmt, 3);
 		xvalue* row = ValueObject();
-		ok = row && Pack_ReadColumns(row, stmt, columns, 3, 1) &&
-			Pack_SetTime(row, "lastTimeText", sqlite3_column_int64(stmt, 2)) && ValueArrayRef(rows, row);
+		bool ok = row && Pack_ReadColumns(row, stmt, columns, 3, 1) &&
+			Pack_SetTime(row, "lastTimeText", time) && ValueArrayRef(rows, row);
 		xrtValueRelease(row);
+		if (!ok) break;
 	}
 	Pack_Reset(stmt);
-	ok = ok && rc == SQLITE_DONE && ValueSetRef(stats,
-		kind == WORKFLOW_LOG_ACTIONS ? "actionStats" : "notificationActionStats", rows);
-	xrtValueRelease(rows);
-	return ok;
+	return rc == SQLITE_DONE && ValueSetInt(stats, log ? "logCount" : "notificationCount", total) &&
+		(log || ValueSetInt(stats, "unreadNotificationCount", unread)) &&
+		ValueSetInt(stats, log ? "lastLogTime" : "lastNotificationTime", last) &&
+		Pack_SetTime(stats, log ? "lastLogTimeText" : "lastNotificationTimeText", last);
 }
 
 static bool Workflow_BuildPlan(xvalue* stats)
@@ -221,9 +211,13 @@ void Workflow_Stats(XS_ServerObject server, XS_HostObject host, XS_RequestObject
 		ok = Pack_BindInt(todo, 1, Content_PublicStatus()) && sqlite3_step(todo) == SQLITE_ROW &&
 			ValueSetInt(data, "todoCount", sqlite3_column_int64(todo, 0));
 		Pack_Reset(todo);
-		ok = ok && Workflow_StatsSummary(data, WORKFLOW_LOG_SUMMARY) && Workflow_StatsSummary(data, WORKFLOW_NOTIFICATION_SUMMARY) &&
-			Workflow_StatsActions(data, WORKFLOW_LOG_ACTIONS) && Workflow_StatsActions(data, WORKFLOW_NOTIFICATION_ACTIONS) &&
+		xvalue* logs = ValueArray(), *notices = ValueArray();
+		ok = ok && logs && notices && Workflow_StatsActions(data, logs, WORKFLOW_LOG_ACTIONS) &&
+			Workflow_StatsActions(data, notices, WORKFLOW_NOTIFICATION_ACTIONS) &&
+			ValueSetRef(data, "actionStats", logs) && ValueSetRef(data, "notificationActionStats", notices) &&
 			Workflow_StatsDue(data) && Workflow_BuildPlan(data);
+		xrtValueRelease(logs);
+		xrtValueRelease(notices);
 		ok = Pack_Commit(Workflow.db, ok);
 	}
 	ok = ok && ValueSetInt(config, "requiredApprovals", Workflow.options.approvals) &&

@@ -124,7 +124,7 @@ def main():
         manifest = generate('native-core')
         rel = 'generated/packs/content.workflow/native/'
         for name in ('workflow.h', 'workflow_internal.h', 'workflow_store.c', 'workflow_actions.c',
-                     'workflow_admin.c', 'schedule.sql', 'workbench.html.tpl'):
+                     'workflow_admin.c', 'schedule.sql', 'notification_stats.sql', 'workbench.html.tpl'):
             assert (folder / (rel + name)).read_bytes() == (ROOT / 'content/capability-pack/content.workflow/native' / name).read_bytes()
             if name.endswith('.c'):
                 assert rel + name in manifest['build']['sources']
@@ -134,6 +134,7 @@ def main():
         assert history(legacy_item) == old_log and notifications(legacy_item) == old_notifications
         assert select('SELECT f_launch_at FROM content_item WHERE id=?', (old_due,)) == [(old_date,)]
         assert select("SELECT name FROM sqlite_master WHERE name='idx_content_due_f_launch_at'")
+        assert select("SELECT name FROM sqlite_master WHERE name='idx_workflow_notification_stats'")
         native_due = api('GET', flow + '/stats')['data']['scheduledDue']
         assert native_due['dueCount'] == 0 and native_due['blockedTimestampCount'] == 2
         assert select('SELECT f_launch_at FROM content_item WHERE id=?', (blocked,)) == [(legacy_seconds,)]
@@ -213,8 +214,13 @@ def main():
         assert select('SELECT f_launch_at FROM content_item WHERE id=?', (work,)) == [(future,)]
         assert api('POST', flow + '/scheduled-publish', {})['published'] == 0
         change('UPDATE content_item SET f_launch_at=? WHERE id IN (?,?)', (native_time() - 10000, work, old_due))
+        change('UPDATE content_workflow_notification SET read_status=1 WHERE content_id=?', (item,))
         stats = api('GET', flow + '/stats', who=reviewer)['data']
         assert stats['scheduledDue']['dueCount'] == 2 and stats['workflowPlan']['transitions']
+        assert (stats['logCount'], stats['lastLogTime']) == select(
+            'SELECT count(*),max(create_time) FROM content_workflow_log')[0]
+        assert (stats['notificationCount'], stats['unreadNotificationCount'], stats['lastNotificationTime']) == select(
+            'SELECT count(*),sum(read_status=0),max(create_time) FROM content_workflow_notification')[0]
         change("CREATE TRIGGER stop_workflow_task BEFORE INSERT ON content_background_task "
                "WHEN new.task_type='workflow.scheduledPublish' BEGIN SELECT RAISE(ABORT,'task failed'); END")
         api('POST', flow + '/scheduled-publish', {}, ok=False)

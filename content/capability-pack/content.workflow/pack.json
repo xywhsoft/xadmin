@@ -31,7 +31,11 @@
     "files": ["native/workflow_internal.h"],
     "publicFiles": ["native/workbench.js"],
     "embed": [{"file": "native/workbench.html.tpl", "symbol": "WorkflowWorkbench", "domSuffix": "Workflow"}],
-    "migrations": [{"version": 1, "file": "schema.sql"}, {"version": 2, "file": "native/schedule.sql"}],
+    "migrations": [
+      {"version": 1, "file": "schema.sql"},
+      {"version": 2, "file": "native/schedule.sql"},
+      {"version": 3, "file": "native/notification_stats.sql"}
+    ],
     "configure": "Workflow_Configure",
     "start": "Workflow_Start",
     "stop": "Workflow_Stop",
