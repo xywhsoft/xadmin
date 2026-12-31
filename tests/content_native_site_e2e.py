@@ -203,6 +203,14 @@ def main():
         assert [r['targetId'] for r in pending] == [4, 1]
         assert pending[0]['updateTimeText'] and not pending[0]['finishTimeText']
         assert [r['targetId'] for r in call(history + '&limit=1')['data']] == [4]
+        columns = ('id', 'taskType', 'targetType', 'targetId', 'status', 'progress', 'finishTimeText')
+        for path in (history, blog + '/task/list?limit=3&status=2'):
+            full = call(path)
+            summary = call(path + '&summary=1')
+            assert full['data'] and summary == dict(full, data=[{k: r[k] for k in columns} for r in full['data']])
+            assert call(path + '&summary=0') == full
+            first = full['data'][0]
+            assert call(blog + f'/task/detail?id={first["id"]}&summary=1')['rows'] == [first]
         for key, value in [('taskType', prefix + '中'), ('targetType', prefix + '文')]:
             url = blog + '/task/list?' + urlencode({key: value})
             assert [r['targetId'] for r in call(url)['data']] == [11]

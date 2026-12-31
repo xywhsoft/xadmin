@@ -41,7 +41,7 @@
     catch (error) { status.textContent = error.message; }
   }
   async function load() {
-    const result = await read('list?' + new URLSearchParams(new FormData(form)));
+    const result = await read('list?summary=1&' + new URLSearchParams(new FormData(form)));
     rows.replaceChildren();
     for (const item of result.data) {
       const row = rows.insertRow();

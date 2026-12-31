@@ -161,7 +161,7 @@ python tools/content_pack.py sync https://packages.example.org/stable/catalog.js
 - 批量写入通过 `Content_BeginMutationBatch`、`Content_ApplyBatchMutation` 和 `Content_EndMutationBatch` 复用单条写入的模型绑定与回调。每行有保存点，调用方可以在外层事务追加批次记录。`prepareWrite` 在单行保存点之前执行，批量场景下可以把被拒绝的操作记录到外层事务。`afterCommit` 在整批提交后收到该行当时的快照。
 - `catalog` 指向后台列表的 C 路由处理函数。生成器使用包 ID 接到旧的 `/pack/list?pack=...` 入口，查询与筛选由包负责。
 - `writeSnapshots: true` 让写入回调借用类型化的写前、写后记录和字段信息，并获取本次是否进入公开状态。只依赖写后记录的包可以声明 `writeSnapshots: "after"`。核心读取模型列并复用字段映射，省去展示型投影和时间格式化。快照只出现在启用该选项的模型里，回调结束后释放。
-- `completedTasks` 启用完成任务记录和后台查询。同步操作可通过 `Content_RecordCompletedTask` 把结果记录到当前私库事务，后台任务页提供列表和详情。
+- `completedTasks` 启用完成任务记录和后台查询。同步操作可通过 `Content_RecordCompletedTask` 把结果记录到当前私库事务，后台任务页使用 `/task/list?summary=1`，只取任务 ID、类型、对象类型与 ID、状态、进度和完成时间。省略 `summary` 时列表仍返回完整记录，`/task/detail` 始终返回完整记录。
 - `backgroundTasks` 同时启用后台任务的创建、取消和重试接口。创建和重试写入待处理状态，具体任务的执行由提供该任务的能力包决定。内容后台任务期间，同一插件的请求通过实例锁等待，其他宿主请求可继续运行。后台接口和任务页区分本轮实际执行次数 `attemptCount` 与手动重试次数 `retryCount`。
 - `Content_RegisterJob` 在包启动时声明任务处理函数和后台操作授权。`Content_EnqueueJob` 在内容事务内入队，活动任务按类型及去重键合并。每个插件每次轮询领取一项，超时租约可重新领取，执行失败最多自动尝试三次。处理函数应允许重复执行。
 - `sharedRouteRules` 将独立的路由规则模块加入生成包。提供者在启动时通过 `RouteRules_AddProvider` 提供规则类型、默认配置和 C 处理函数。装配顺序沿用包的启动顺序，待所有提供者登记后准备共享路由。固定链接、重定向和静态化可共用这份存储契约。
