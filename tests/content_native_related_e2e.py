@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 import sqlite3
+from urllib.parse import urlencode
 
 from mainline_recovery_e2e import server, spare_port
 from smoke import CONTENT_COMPAT_PACK, PASSWORD, USER, client_hash, fixture, request
@@ -181,6 +182,13 @@ def main():
             api('POST', root + '/related/save', {'sourceContentId': first, 'relatedContentId': second, 'status': 1})
             assert not api('POST', root + '/related/rule/preview', {'contentId': first})['candidates']
             assert api('GET', f'/api/plugin/{standalone}/related/list?id={first}', who=None)['data'][0]['id'] == second
+            kind = 'a' * 128
+            link = api('POST', root + '/related/save', {'sourceContentId': first, 'relatedContentId': second,
+                                                       'relationType': kind})['id']
+            for value in (kind + 'x', kind[:-1] + '中', kind):
+                listing = api('GET', root + '/related/list?' + urlencode({'relationType': value}))
+                assert listing['relationTypeFilter'] == value
+                assert [r['id'] for r in listing['data']] == ([link] if value == kind else [])
     except Exception:
         log = site / 'mainline-recovery.log'
         if log.exists():

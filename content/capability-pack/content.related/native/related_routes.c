@@ -37,8 +37,9 @@ void Related_AdminList(XS_ServerObject server, XS_HostObject host, XS_RequestObj
 	int64 source = Pack_Query(req, "sourceContentId", 0), target = Pack_Query(req, "relatedContentId", 0);
 	int64 status = Pack_Query(req, "status", INT64_MIN);
 	int limit = Pack_Limit(Pack_Query(req, "limit", Related.maxAdmin), Related.maxAdmin, Related.maxAdmin);
-	char type[129];
-	xsReqQueryValue(req, "relationType", type, sizeof(type));
+	char local[130];
+	char* type = Core_QueryText(req, "relationType", local, sizeof(local));
+	if (!type) { Pack_Reply(resp, 500, NULL, false, "could not read relation type"); return; }
 	xvalue* rows = ValueArray(), *result = ValueObject();
 	sqlite3_stmt* stmt = Related.stmt[RELATED_ADMIN_LIST];
 	bool ok = rows && result && Pack_BindInt(stmt, 1, source) && Pack_BindInt(stmt, 2, target) && Pack_BindText(stmt, 3, type) &&
@@ -48,6 +49,7 @@ void Related_AdminList(XS_ServerObject server, XS_HostObject host, XS_RequestObj
 		ValueSetInt(result, "sourceContentIdFilter", source) && ValueSetInt(result, "relatedContentIdFilter", target) &&
 		ValueSetText(result, "relationTypeFilter", type) && (status == INT64_MIN || ValueSetInt(result, "statusFilter", status)) &&
 		ValueSetRef(result, "data", rows);
+	if (type != local) xrtFree(type);
 	xrtValueRelease(rows);
 	Pack_Reply(resp, ok ? 200 : 500, result, ok, ok ? "ok" : "could not read related relations");
 }
