@@ -99,6 +99,11 @@ def main():
                            [('recent', now - 86400000), ('expired', 1)])
         reject_invalid_cleanup()
         assert api('GET', admin + '/sensitive/stats')['data']['recentHitCount'] == 2
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("CREATE TRIGGER reject_cleanup BEFORE INSERT ON content_audit_log BEGIN SELECT RAISE(ABORT,'stop'); END")
+            api('POST', cleanup_path, {'keepDays': 30}, ok=False)
+            assert select("SELECT word FROM sensitive_hit_log WHERE word='expired'")
+            db.execute('DROP TRIGGER reject_cleanup')
         assert api('POST', cleanup_path, {'keepDays': 30})['deleted'] == 1
         assert select("SELECT word FROM sensitive_hit_log WHERE word IN ('recent','expired')") == [('recent',)]
         old_logs = select('SELECT * FROM sensitive_hit_log ORDER BY id')

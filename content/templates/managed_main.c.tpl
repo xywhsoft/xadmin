@@ -13835,71 +13835,79 @@ int Managed_SensitiveLogRetentionDays(void)
 	return iDays;
 }
 
-void Managed_RequestSensitiveLogCleanupAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+static void Managed_CleanupLogs(XS_RequestObject req, XS_ResponseObject resp, xvalue* session, bool audit)
 {
-	xvalue* tblRet = NULL;
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	int iMaxCleanupRows = Managed_AbilityPackConfigInt("content.sensitive", "maxCleanupRows", 1000);
-	int iDeleted = 0;
-	bool bCleanupOk = false;
-
-	(void)objServer;
-	(void)objHost;
-	(void)objSession;
-
-	if ( XAdmin_ReqBodyLen(objReq) > Managed_SensitiveMaxRequestBytes() ) {
-		Managed_SendError(objResp, "sensitive request body is too large");
+	const char* pack = audit ? "content.audit-log" : "content.sensitive";
+	if (!Managed_AbilityPackMounted(pack)) {
+		Managed_SendError(resp, audit ? "audit-log ability pack is not enabled" : "sensitive ability pack is not enabled");
 		return;
 	}
-	if ( !Managed_AbilityPackMounted("content.sensitive") ) {
-		Managed_SendError(objResp, "sensitive ability pack is not enabled");
-		return;
-	}
-	if (iMaxCleanupRows <= 0) iMaxCleanupRows = 1000;
-	if (iMaxCleanupRows > 10000) iMaxCleanupRows = 10000;
-	xvalue* body = Managed_ParseJsonBody(objReq);
+	int maxRows = Managed_AbilityPackConfigInt(pack, "maxCleanupRows", 1000);
+	if (maxRows <= 0) maxRows = 1000;
+	if (maxRows > 10000) maxRows = 10000;
+	int days = audit ? Managed_AbilityPackConfigInt(pack, "defaultKeepDays", 90) : Managed_SensitiveLogRetentionDays();
+	xvalue* body = Managed_ParseJsonBody(req);
 	XAdminLogCleanup cleanup;
-	bool valid = XAdmin_ReadLogCleanup(body, Managed_SensitiveLogRetentionDays(), iMaxCleanupRows, &cleanup);
+	bool valid = XAdmin_ReadLogCleanup(body, days, maxRows, &cleanup);
 	xrtValueRelease(body);
 	if (!valid) {
-		Managed_SendError(objResp, "invalid log cleanup parameters");
+		Managed_SendError(resp, "invalid log cleanup parameters");
 		return;
 	}
-	int64 iBeforeTime = cleanup.before, iKeepDays = cleanup.days;
-	int iLimit = (int)cleanup.limit;
-	if ( !Managed_OpenReadyDb(&pDb) ) {
-		if ( pDb ) Managed_CloseDb(pDb);
-		Managed_SendError(objResp, "failed to open plugin database");
+
+	sqlite3* db = NULL;
+	if (!Managed_OpenReadyDb(&db)) {
+		Managed_SendError(resp, "failed to open plugin database");
 		return;
 	}
-	if ( sqlite3_prepare_v2(pDb, "DELETE FROM sensitive_hit_log WHERE id IN (SELECT id FROM sensitive_hit_log WHERE create_time<? ORDER BY create_time ASC,id ASC LIMIT ?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iBeforeTime);
-		sqlite3_bind_int(stmt, 2, iLimit);
-		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
-			iDeleted = sqlite3_changes(pDb);
-			bCleanupOk = true;
-		}
+	const char* sql = audit ?
+		"DELETE FROM content_audit_log WHERE id IN (SELECT id FROM content_audit_log WHERE create_time<? ORDER BY create_time,id LIMIT ?)" :
+		"DELETE FROM sensitive_hit_log WHERE id IN (SELECT id FROM sensitive_hit_log WHERE create_time<? ORDER BY create_time,id LIMIT ?)";
+	sqlite3_stmt* stmt = Managed_ExecSql(db, "BEGIN IMMEDIATE") ? XP_SQL(db, sql) : NULL;
+	bool ok = stmt && sqlite3_bind_int64(stmt, 1, cleanup.before) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, cleanup.limit) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
+	int deleted = ok ? sqlite3_changes(db) : 0;
+	sqlite3_finalize(stmt);
+	char detail[128];
+	snprintf(detail, sizeof(detail), "{\"deleted\":%d,\"beforeTime\":%lld,\"limit\":%lld}",
+		deleted, (long long)cleanup.before, (long long)cleanup.limit);
+	ok = ok && Managed_AuditLogWithRequest(db, audit ? "audit_log" : "sensitive_log", 0,
+		audit ? "audit.cleanup" : "sensitive.cleanup", audit ? "cleanup audit logs" : "cleanup sensitive hit logs",
+		detail, req, session);
+	int64 task = 0;
+	if (ok && audit) {
+		char payload[128];
+		snprintf(payload, sizeof(payload), "{\"keepDays\":%lld,\"beforeTime\":%lld,\"limit\":%lld}",
+			(long long)cleanup.days, (long long)cleanup.before, (long long)cleanup.limit);
+		task = Managed_BackgroundTaskCreate(db, "content.audit.cleanup", "content_audit_log", 0, 2, 100, payload, detail, "");
+		ok = task > 0;
 	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( !bCleanupOk ) {
-		Managed_CloseDb(pDb);
-		Managed_SendError(objResp, "sensitive cleanup failed");
+	ok = ok && Managed_ExecSql(db, "COMMIT");
+	if (!ok && !sqlite3_get_autocommit(db)) Managed_ExecSql(db, "ROLLBACK");
+	Managed_CloseDb(db);
+	if (!ok) {
+		Managed_SendError(resp, audit ? "audit cleanup failed" : "sensitive cleanup failed");
 		return;
 	}
-	{
-		str sDetail = xrtFormat("{\"deleted\":%d,\"beforeTime\":%lld,\"limit\":%d}", iDeleted, (long long)iBeforeTime, iLimit);
-		Managed_AuditLogWithRequest(pDb, "sensitive_log", 0, "sensitive.cleanup", "cleanup sensitive hit logs", sDetail ? (const char*)sDetail : "{}", objReq, objSession);
-		if ( sDetail ) xrtFree(sDetail);
+	xvalue* result = Managed_CreateResult(true, "cleanup finished");
+	ValueSetInt(result, audit ? "deletedCount" : "deleted", deleted);
+	ValueSetInt(result, "keepDays", cleanup.days);
+	ValueSetInt(result, "beforeTime", cleanup.before);
+	ValueSetInt(result, "limit", cleanup.limit);
+	ValueSetInt(result, "maxCleanupRows", maxRows);
+	if (audit) {
+		ValueSetInt(result, "backgroundTaskId", task);
+		ValueSetBool(result, "queued", true);
 	}
-	Managed_CloseDb(pDb);
-	tblRet = Managed_CreateResult(true, "cleanup finished");
-	ValueSetInt(tblRet, "deleted", iDeleted);
-	ValueSetInt(tblRet, "beforeTime", iBeforeTime);
-	ValueSetInt(tblRet, "keepDays", iKeepDays);
-	ValueSetInt(tblRet, "limit", iLimit);
-	ValueSetInt(tblRet, "maxCleanupRows", iMaxCleanupRows);
-	Managed_SendJsonValue(objResp, tblRet);
+	Managed_SendJsonValue(resp, result);
+}
+
+void Managed_RequestSensitiveLogCleanupAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
+{
+	(void)objServer; (void)objHost;
+	if (XAdmin_ReqBodyLen(objReq) > Managed_SensitiveMaxRequestBytes())
+		Managed_SendError(objResp, "sensitive request body is too large");
+	else Managed_CleanupLogs(objReq, objResp, objSession, false);
 }
 
 void Managed_RequestFormMetaAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -18864,76 +18872,10 @@ int Managed_AuditLogMaxRequestBytes()
 
 void Managed_RequestAuditLogCleanupAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	xvalue* tblRet = NULL;
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	int iMaxCleanupRows = Managed_AbilityPackConfigInt("content.audit-log", "maxCleanupRows", 1000);
-	int iDeleted = 0;
-	int64 iBackgroundTaskId = 0;
-	bool bCleanupOk = false;
-
-	(void)objServer; (void)objHost; (void)objReq;
-	if ( XAdmin_ReqBodyLen(objReq) > Managed_AuditLogMaxRequestBytes() ) {
+	(void)objServer; (void)objHost;
+	if (XAdmin_ReqBodyLen(objReq) > Managed_AuditLogMaxRequestBytes())
 		Managed_SendError(objResp, "audit-log request body is too large");
-		return;
-	}
-	if ( !Managed_AbilityPackMounted("content.audit-log") ) {
-		Managed_SendError(objResp, "audit-log ability pack is not enabled");
-		return;
-	}
-	if (iMaxCleanupRows <= 0) iMaxCleanupRows = 1000;
-	if (iMaxCleanupRows > 10000) iMaxCleanupRows = 10000;
-	xvalue* body = Managed_ParseJsonBody(objReq);
-	XAdminLogCleanup cleanup;
-	bool valid = XAdmin_ReadLogCleanup(body, Managed_AbilityPackConfigInt("content.audit-log", "defaultKeepDays", 90), iMaxCleanupRows, &cleanup);
-	xrtValueRelease(body);
-	if (!valid) {
-		Managed_SendError(objResp, "invalid log cleanup parameters");
-		return;
-	}
-	int64 iBeforeTime = cleanup.before, iKeepDays = cleanup.days;
-	int iLimit = (int)cleanup.limit;
-	if ( !Managed_OpenReadyDb(&pDb) ) {
-		if ( pDb ) Managed_CloseDb(pDb);
-		Managed_SendError(objResp, "failed to open plugin database");
-		return;
-	}
-	if ( sqlite3_prepare_v2(pDb, "DELETE FROM content_audit_log WHERE id IN (SELECT id FROM content_audit_log WHERE create_time < ? ORDER BY create_time ASC,id ASC LIMIT ?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iBeforeTime);
-		sqlite3_bind_int(stmt, 2, iLimit);
-		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
-			iDeleted = sqlite3_changes(pDb);
-			bCleanupOk = true;
-		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( !bCleanupOk ) {
-		Managed_CloseDb(pDb);
-		Managed_SendError(objResp, "audit cleanup failed");
-		return;
-	}
-	{
-		str sDetail = xrtFormat("{\"deleted\":%d,\"beforeTime\":%lld,\"limit\":%d}", iDeleted, (long long)iBeforeTime, iLimit);
-		Managed_AuditLogWithRequest(pDb, "audit_log", 0, "audit.cleanup", "cleanup audit logs", sDetail ? (const char*)sDetail : "{}", objReq, objSession);
-		if ( sDetail ) xrtFree(sDetail);
-	}
-	{
-		str sPayload = xrtFormat("{\"keepDays\":%lld,\"beforeTime\":%lld,\"limit\":%d}", (long long)iKeepDays, (long long)iBeforeTime, iLimit);
-		str sResult = xrtFormat("{\"deleted\":%d,\"beforeTime\":%lld,\"limit\":%d}", iDeleted, (long long)iBeforeTime, iLimit);
-		iBackgroundTaskId = Managed_BackgroundTaskCreate(pDb, "content.audit.cleanup", "content_audit_log", 0, 2, 100, sPayload ? (const char*)sPayload : "{}", sResult ? (const char*)sResult : "{}", "");
-		if ( sPayload ) xrtFree(sPayload);
-		if ( sResult ) xrtFree(sResult);
-	}
-	Managed_CloseDb(pDb);
-	tblRet = Managed_CreateResult(true, "cleanup finished");
-	ValueSetInt(tblRet, "deletedCount", iDeleted);
-	ValueSetInt(tblRet, "keepDays", iKeepDays);
-	ValueSetInt(tblRet, "beforeTime", iBeforeTime);
-	ValueSetInt(tblRet, "limit", iLimit);
-	ValueSetInt(tblRet, "maxCleanupRows", iMaxCleanupRows);
-	ValueSetInt(tblRet, "backgroundTaskId", iBackgroundTaskId);
-	ValueSetBool(tblRet, "queued", iBackgroundTaskId > 0 ? true : false);
-	Managed_SendJsonValue(objResp, tblRet);
+	else Managed_CleanupLogs(objReq, objResp, objSession, true);
 }
 
 void Managed_AppendImportJobRow(xvalue* arrList, sqlite3_stmt* stmt)

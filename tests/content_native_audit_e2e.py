@@ -65,6 +65,14 @@ def main():
                 db.executemany("INSERT INTO content_audit_log(action,create_time) VALUES(?,?)",
                                [('recent', now - 29 * day), ('expired', now - 100 * day)])
             reject_invalid_cleanup()
+            with closing(sqlite3.connect(database)) as db:
+                before = db.execute('SELECT * FROM content_audit_log ORDER BY id').fetchall()
+                for table in ('content_audit_log', 'content_background_task'):
+                    db.execute(f"CREATE TRIGGER reject_cleanup BEFORE INSERT ON {table} BEGIN SELECT RAISE(IGNORE); END")
+                    call('POST', audit + '/cleanup', {'keepDays': 30}, success=False)
+                    assert db.execute('SELECT * FROM content_audit_log ORDER BY id').fetchall() == before
+                    assert not db.execute("SELECT 1 FROM content_background_task WHERE task_type='content.audit.cleanup'").fetchone()
+                    db.execute('DROP TRIGGER reject_cleanup')
             cleanup = call('POST', audit + '/cleanup', {'keepDays': 30})
             assert cleanup['deletedCount'] == 1 and now - 30 * day <= cleanup['beforeTime'] < now - 29 * day
             assert call('GET', audit + '/list?action=recent')['data']
