@@ -149,6 +149,10 @@ def main():
             db.execute("UPDATE role SET authList=? WHERE name='smoke-denied'", (json.dumps([1] + grant_ids),))
         reviewer = login(USER + '_denied')
         assert cards(legacy_item, who=reviewer)[0]['reason'] == 'legacy history'
+        for path in ('/log/list?', '/notification/list?'):
+            for name in ('a' * 48, 'b' * 46 + '中'):
+                filtered = api('GET', flow + path + urlencode({'action': name}))
+                assert filtered['actionFilter'] == name and filtered['data'] == []
         assert request(port, 'GET', flow + '/stats')[0] == 302
         assert request(port, 'GET', public + '/workflow/log/list')[0] == 404
         assert request(port, 'POST', flow + '/action', {'id': legacy_item, 'action': 'publish'}, reviewer)[0] == 403

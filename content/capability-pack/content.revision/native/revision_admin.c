@@ -6,8 +6,9 @@ void Revision_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	if (!Pack_Method(req, resp, XHTTP_METHOD_GET)) return;
 	int limit = Pack_Limit(Pack_Query(req, "limit", 0), Revision.listMax, Revision.listMax);
 	int64 contentId = Pack_Query(req, "contentId", 0), status = Pack_Query(req, "status", INT32_MAX);
-	char action[96] = {0};
-	xsReqQueryValue(req, "action", action, sizeof(action));
+	char local[96];
+	char* action = Core_QueryText(req, "action", local, sizeof(local));
+	if (!action) { Pack_Reply(resp, 500, NULL, false, "could not read revision action"); return; }
 	unsigned mask = (contentId > 0 ? 1 : 0) | (*action ? 2 : 0) | (status != INT32_MAX ? 4 : 0);
 	sqlite3_stmt* stmt = Revision.lists[mask];
 	xvalue* rows = ValueArray(), *reply = ValueObject();
@@ -24,6 +25,7 @@ void Revision_List(XS_ServerObject server, XS_HostObject host, XS_RequestObject 
 	ok = ok && rc == SQLITE_DONE && ValueSetInt(reply, "limit", limit) && ValueSetInt(reply, "maxListRows", Revision.listMax) &&
 		ValueSetInt(reply, "contentIdFilter", contentId) && ValueSetText(reply, "actionFilter", action) &&
 		(!(mask & 4) || ValueSetInt(reply, "statusFilter", status)) && ValueSetRef(reply, "data", rows);
+	if (action != local) xrtFree(action);
 	xrtValueRelease(rows);
 	if (!ok) { xrtValueRelease(reply); reply = NULL; }
 	Pack_Reply(resp, 200, reply, ok, ok ? NULL : "could not read revisions");

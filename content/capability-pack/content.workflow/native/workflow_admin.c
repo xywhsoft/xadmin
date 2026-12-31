@@ -62,8 +62,9 @@ static void Workflow_List(XS_RequestObject req, XS_ResponseObject resp, Workflow
 	int limit = Pack_Limit(Pack_Query(req, "limit", 0), Workflow.options.listLimit, Workflow.options.listLimit);
 	int64 assignee = Pack_Query(req, "assigneeId", 0), contentId = Pack_Query(req, "contentId", 0);
 	int64 status = Pack_Query(req, todo ? "status" : "readStatus", INT32_MAX);
-	char action[48] = {0};
-	xsReqQueryValue(req, "action", action, sizeof(action));
+	char local[48];
+	char* action = todo ? local : Core_QueryText(req, "action", local, sizeof(local));
+	if (!action) { Pack_Reply(resp, 500, NULL, false, "could not read workflow action"); return; }
 	sqlite3_stmt* stmt = Workflow.sql[kind];
 	xvalue* rows = ValueArray(), *reply = ValueObject();
 	bool ok = rows && reply && Pack_BindInt(stmt, 1, limit) && Pack_BindInt(stmt, 3, assignee) &&
@@ -83,6 +84,7 @@ static void Workflow_List(XS_RequestObject req, XS_ResponseObject resp, Workflow
 		(todo || (ValueSetInt(reply, "contentIdFilter", contentId) && ValueSetText(reply, "actionFilter", action))) &&
 		((!todo && !notification) || status == INT32_MAX || ValueSetInt(reply, todo ? "statusFilter" : "readStatusFilter", status)) &&
 		(!notification || ValueSetInt(reply, "count", ValueCount(rows)));
+	if (action != local) xrtFree(action);
 	xrtValueRelease(rows);
 	if (!ok) { xrtValueRelease(reply); reply = NULL; }
 	Pack_Reply(resp, 200, reply, ok, ok ? NULL : "could not read workflow records");

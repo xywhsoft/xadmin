@@ -134,6 +134,9 @@ def main():
         latest = history(contentId=story, status=2, action='save', limit=500)
         assert latest['limit'] == 3 and [row['revisionNo'] for row in latest['data']] == [3, 2, 1]
         assert all('payloadJson' not in row for row in latest['data'])
+        for name in ('a' * 96, 'b' * 94 + '中'):
+            filtered = history(action=name)
+            assert filtered['actionFilter'] == name and filtered['data'] == []
         current = latest['data'][0]['id']
         assert detail(current)['operatorId'] > 0
         implicit = api('GET', rev + f'/diff?id={current}')['data']
