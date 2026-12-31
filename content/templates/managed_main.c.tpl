@@ -5241,7 +5241,7 @@ void Managed_RequestCommentModerationStatsAdmin(XS_ServerObject objServer, XS_Ho
 		"SUM(CASE WHEN status=0 AND delete_time=0 AND create_time>=? THEN 1 ELSE 0 END) "
 		"FROM comment_item",
 		-1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)(iNow - ((int64)iRecentDays * 86400)));
+		sqlite3_bind_int64(stmt, 1, iNow - (int64)iRecentDays * XRT_TIME_DAY);
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
 			iPending = sqlite3_column_int64(stmt, 0);
 			iApproved = sqlite3_column_int64(stmt, 1);
@@ -5395,7 +5395,7 @@ void Managed_AppendCommentModerationQueueRow(xvalue* arrList, sqlite3_stmt* stmt
 	ValueSetInt(tblItem, "updateTime", sqlite3_column_int64(stmt, 11));
 	Managed_SetContentTimeText(tblItem, "createTimeText", iCreateTime);
 	Managed_SetContentTimeText(tblItem, "updateTimeText", sqlite3_column_int64(stmt, 11));
-	ValueSetInt(tblItem, "ageSeconds", (iNow > iCreateTime && iCreateTime > 0) ? (iNow - iCreateTime) : 0);
+	ValueSetInt(tblItem, "ageSeconds", (iNow > iCreateTime && iCreateTime > 0) ? (iNow - iCreateTime) / XRT_TIME_SECOND : 0);
 	ValueSetInt(tblItem, "auditCount", sqlite3_column_int64(stmt, 12));
 	ValueSetInt(tblItem, "lastAuditTime", iLastAuditTime);
 	Managed_SetContentTimeText(tblItem, "lastAuditTimeText", iLastAuditTime);

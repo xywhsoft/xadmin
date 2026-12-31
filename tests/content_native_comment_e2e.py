@@ -71,6 +71,14 @@ def main():
             post(article, 'Legacy pending reply', parent=legacy_root)
             legacy_reply = api('GET', moderate + '/moderation-queue')['data'][0]['id']
             assert counts(article) == (2, 1)
+            now = 62135596800000 + time.time_ns() // 1000000
+            for days in (8, 1):
+                with closing(sqlite3.connect(database)) as db, db:
+                    db.execute('UPDATE comment_item SET create_time=? WHERE id=?', (now - days * 86400000, legacy_reply))
+                stats = api('GET', moderate + '/moderation-stats')['data']
+                assert stats['recentDays'] == 7 and stats['recentPendingCount'] == int(days < 7)
+                row = api('GET', moderate + '/moderation-queue')['data'][0]
+                assert days * 86400 <= row['ageSeconds'] < days * 86400 + 60
             with closing(sqlite3.connect(site / 'data/db/main.db')) as db, db:
                 grant = db.execute('SELECT id FROM auth WHERE plugin_xid=? AND name=? AND isDelete=0',
                                    (xid, xid + '.comment.view')).fetchone()[0]
