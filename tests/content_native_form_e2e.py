@@ -88,7 +88,16 @@ def main():
         ]
         save_definition('contact', content=open_id)
         legacy_form = listing('/list')['data'][0]['id']
-        legacy = submit()['submissionId']
+        now_ms = time.time_ns() // 1_000_000
+        for start in (now_ms, now_ms + 62135596800000):
+            assert 'too quickly' in submit(startedAt=start, ok=False)['message']
+        legacy = submit(startedAt=now_ms - 3000)['submissionId']
+        for _ in range(2):
+            execute('INSERT INTO content_form_submission(form_id,content_id,data_json,ip,status,create_time) '
+                    'SELECT form_id,content_id,data_json,ip,status,create_time-3000 FROM content_form_submission WHERE id=?',
+                    (legacy,))
+        assert 'rate limit' in submit(ok=False)['message']
+        execute('DELETE FROM content_form_submission WHERE id>?', (legacy,))
         legacy_notification = listing('/notification/list')['data'][0]['id']
         assert counts() == (1, 1, 1)
         execute('ALTER TABLE content_form_submission DROP COLUMN process_note')

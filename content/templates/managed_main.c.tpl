@@ -5505,11 +5505,25 @@ bool Managed_CommentConfigListMatches(const char* sList, const char* sValue, boo
 	return false;
 }
 
+static bool Managed_SubmittedTooSoon(xvalue* body, const char* alternate, int64 now, int seconds)
+{
+	if (seconds <= 0) return false;
+	int64 start = ValueInt(body, "startedAt");
+	if (start <= 0) start = ValueInt(body, alternate);
+	if (start <= 0) return false;
+	/* Browser clocks use Unix milliseconds. Keep native XRT timestamps and older Unix inputs. */
+	if (start >= INT64_C(100000000000000)) start /= 1000;
+	if (start < XRT_TIME_UNIX_EPOCH) {
+		if (start < INT64_C(10000000000)) start *= XRT_TIME_SECOND;
+		if (!xrtTimeFromUnixMs(start, &start)) return false;
+	}
+	return start <= now && now - start < (int64)seconds * XRT_TIME_SECOND;
+}
+
 bool Managed_CommentAntiSpamPass(xvalue* tblBody, const char* sBody, int64 iNow, str* psError)
 {
 	const char* sHoneypot = NULL;
 	str sBlockedBodyPhrases = NULL;
-	int64 iStartedAt = 0;
 	int iMaxBodyLength = Managed_AbilityPackConfigInt("content.comment", "maxBodyLength", 5000);
 	int iMinBodyLength = Managed_AbilityPackConfigInt("content.comment", "minBodyLength", 0);
 	int iMinSubmitSeconds = Managed_AbilityPackConfigInt("content.comment", "minSubmitSeconds", 2);
@@ -5534,9 +5548,7 @@ bool Managed_CommentAntiSpamPass(xvalue* tblBody, const char* sBody, int64 iNow,
 		if ( psError ) *psError = xrtStrDup("spam rejected");
 		return false;
 	}
-	iStartedAt = ValueInt(tblBody, "startedAt");
-	if ( iStartedAt <= 0 ) iStartedAt = ValueInt(tblBody, "commentStartedAt");
-	if ( (iMinSubmitSeconds > 0) && (iStartedAt > 0) && (iNow > iStartedAt) && ((iNow - iStartedAt) < iMinSubmitSeconds) ) {
+	if (Managed_SubmittedTooSoon(tblBody, "commentStartedAt", iNow, iMinSubmitSeconds)) {
 		if ( psError ) *psError = xrtStrDup("comment submitted too quickly");
 		return false;
 	}
@@ -5678,7 +5690,7 @@ bool Managed_CommentDuplicateRecent(sqlite3* pDb, int64 iContentId, const char* 
 		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
 		sqlite3_bind_text(stmt, 2, sAuthorName ? sAuthorName : "Guest", -1, SQLITE_TRANSIENT);
 		sqlite3_bind_text(stmt, 3, sBody ? sBody : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 4, (sqlite3_int64)(iNow - iWindow));
+		sqlite3_bind_int64(stmt, 4, iNow - (int64)iWindow * XRT_TIME_SECOND);
 		bDuplicate = (sqlite3_step(stmt) == SQLITE_ROW);
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
@@ -5689,30 +5701,29 @@ bool Managed_CommentDuplicateRecent(sqlite3* pDb, int64 iContentId, const char* 
 	return true;
 }
 
-bool Managed_CommentIpRateLimit(sqlite3* pDb, const char* sIp, int64 iNow, str* psError)
+static bool Managed_SubmissionIpAllowed(sqlite3* db, const char* ip, int64 now, bool form, str* error)
 {
-	sqlite3_stmt* stmt = NULL;
-	int iWindow = Managed_AbilityPackConfigInt("content.comment", "ipWindowSeconds", 60);
-	int iLimit = Managed_AbilityPackConfigInt("content.comment", "ipWindowLimit", 10);
-	int iCount = 0;
-
-	if ( psError ) *psError = NULL;
-	if ( (pDb == NULL) || Managed_IsBlank(sIp) || (iLimit <= 0) ) return true;
-	if ( iWindow <= 0 ) iWindow = 60;
-	if ( iWindow > 3600 ) iWindow = 3600;
-	if ( iLimit > 200 ) iLimit = 200;
-	/* IP throttling is a bounded submit-time check; normal content reads do not pay for it. */
-	if ( sqlite3_prepare_v2(pDb, "SELECT COUNT(*) FROM comment_item WHERE ip=? AND delete_time=0 AND create_time>=?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, sIp, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)(iNow - iWindow));
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) iCount = sqlite3_column_int(stmt, 0);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( iCount >= iLimit ) {
-		if ( psError ) *psError = xrtStrDup("comment rate limit exceeded");
-		return false;
-	}
-	return true;
+	const char* pack = form ? "content.form" : "content.comment";
+	int limit = Managed_AbilityPackConfigInt(pack, "ipWindowLimit", form ? 20 : 10);
+	if (error) *error = NULL;
+	if (Managed_IsBlank(ip) || limit <= 0) return true;
+	int window = Managed_AbilityPackConfigInt(pack, "ipWindowSeconds", 60);
+	if (window <= 0) window = 60;
+	if (window > 3600) window = 3600;
+	int maxLimit = form ? 500 : 200;
+	if (limit > maxLimit) limit = maxLimit;
+	sqlite3_stmt* stmt = XP_SQL(db, form ?
+		"SELECT 1 FROM content_form_submission WHERE ip=? AND delete_time=0 AND create_time>=? LIMIT 1 OFFSET ?" :
+		"SELECT 1 FROM comment_item WHERE ip=? AND delete_time=0 AND create_time>=? LIMIT 1 OFFSET ?");
+	bool bound = stmt && sqlite3_bind_text(stmt, 1, ip, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, now - (int64)window * XRT_TIME_SECOND) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 3, limit - 1) == SQLITE_OK;
+	int rc = bound ? sqlite3_step(stmt) : SQLITE_ERROR;
+	sqlite3_finalize(stmt);
+	if (rc == SQLITE_DONE) return true;
+	if (error) *error = xrtStrDup(rc != SQLITE_ROW ? "submission count failed" :
+		form ? "form submission rate limit exceeded" : "comment rate limit exceeded");
+	return false;
 }
 
 bool Managed_CommentReplyDepthAllowed(sqlite3* pDb, int64 iParentId, str* psError)
@@ -5906,7 +5917,7 @@ void Managed_RequestCommentCreatePublic(XS_ServerObject objServer, XS_HostObject
 		if ( sSpamError ) xrtFree(sSpamError);
 		return;
 	}
-	if ( !Managed_CommentIpRateLimit(pDb, sIp, iNow, &sSpamError) ) {
+	if ( !Managed_SubmissionIpAllowed(pDb, sIp, iNow, false, &sSpamError) ) {
 		Managed_CloseDb(pDb);
 		if ( sModeration ) xrtFree(sModeration);
 		xrtValueRelease(tblBody);
@@ -17942,7 +17953,6 @@ int Managed_FormSubmissionMaxBytes(const char* sSchemaJson)
 bool Managed_FormAntiSpamPass(xvalue* tblBody, int64 iNow, str* psError)
 {
 	const char* sHoneypot = NULL;
-	int64 iStartedAt = 0;
 	int iMinSubmitSeconds = Managed_AbilityPackConfigInt("content.form", "minSubmitSeconds", 2);
 
 	if ( psError ) *psError = NULL;
@@ -17956,35 +17966,8 @@ bool Managed_FormAntiSpamPass(xvalue* tblBody, int64 iNow, str* psError)
 		if ( psError ) *psError = xrtStrDup("spam rejected");
 		return false;
 	}
-	iStartedAt = ValueInt(tblBody, "startedAt");
-	if ( iStartedAt <= 0 ) iStartedAt = ValueInt(tblBody, "formStartedAt");
-	if ( (iMinSubmitSeconds > 0) && (iStartedAt > 0) && (iNow > iStartedAt) && ((iNow - iStartedAt) < iMinSubmitSeconds) ) {
+	if (Managed_SubmittedTooSoon(tblBody, "formStartedAt", iNow, iMinSubmitSeconds)) {
 		if ( psError ) *psError = xrtStrDup("form submitted too quickly");
-		return false;
-	}
-	return true;
-}
-
-bool Managed_FormIpRateLimit(sqlite3* pDb, const char* sIp, int64 iNow, str* psError)
-{
-	sqlite3_stmt* stmt = NULL;
-	int iWindow = Managed_AbilityPackConfigInt("content.form", "ipWindowSeconds", 60);
-	int iLimit = Managed_AbilityPackConfigInt("content.form", "ipWindowLimit", 20);
-	int iCount = 0;
-
-	if ( psError ) *psError = NULL;
-	if ( (pDb == NULL) || Managed_IsBlank(sIp) || (iLimit <= 0) ) return true;
-	if ( iWindow <= 0 ) iWindow = 60;
-	if ( iWindow > 3600 ) iWindow = 3600;
-	if ( iLimit > 500 ) iLimit = 500;
-	if ( sqlite3_prepare_v2(pDb, "SELECT COUNT(*) FROM content_form_submission WHERE ip=? AND delete_time=0 AND create_time>=?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, sIp, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)(iNow - iWindow));
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) iCount = sqlite3_column_int(stmt, 0);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( iCount >= iLimit ) {
-		if ( psError ) *psError = xrtStrDup("form submission rate limit exceeded");
 		return false;
 	}
 	return true;
@@ -18087,7 +18070,7 @@ void Managed_RequestFormSubmitPublic(XS_ServerObject objServer, XS_HostObject ob
 		if ( sMissing ) xrtFree(sMissing);
 		return;
 	}
-	if ( !Managed_FormIpRateLimit(pDb, sIp, iNow, &sMissing) ) {
+	if ( !Managed_SubmissionIpAllowed(pDb, sIp, iNow, true, &sMissing) ) {
 		Managed_CloseDb(pDb);
 		if ( sSchemaJson ) xrtFree(sSchemaJson);
 		xrtValueRelease(tblBody);

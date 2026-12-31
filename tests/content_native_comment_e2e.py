@@ -65,11 +65,17 @@ def main():
             build('managed-compat')
             api('POST', '/admin/plugin/enable', {'name': xid})
             article, second, draft = add('Review article'), add('Second article'), add('Draft article', draft=True)
-            assert post(article, 'Legacy approved <b>text</b>')['status'] == 0
+            now_ms = time.time_ns() // 1_000_000
+            for start in (now_ms, now_ms + 62135596800000):
+                assert 'too quickly' in post(article, 'Fast response', startedAt=start, ok=False)['message']
+            assert post(article, 'Legacy approved <b>text</b>', startedAt=now_ms - 3000)['status'] == 0
             legacy_root = api('GET', moderate + '/moderation-queue')['data'][0]['id']
             change(legacy_root, 1)
             post(article, 'Legacy pending reply', parent=legacy_root)
             legacy_reply = api('GET', moderate + '/moderation-queue')['data'][0]['id']
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("UPDATE comment_item SET create_time=create_time-3000 WHERE id=?", (legacy_reply,))
+            assert 'duplicate' in post(article, 'Legacy pending reply', parent=legacy_root, ok=False)['message']
             assert counts(article) == (2, 1)
             now = 62135596800000 + time.time_ns() // 1000000
             for days in (8, 1):
