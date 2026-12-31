@@ -159,6 +159,9 @@ def main():
             assert relate(source, visible, 450)['id'] == old_rows[visible]
             assert relate(source, visible, 450, status=0)['id'] == old_rows[visible]
             api('POST', admin + '/related/delete', {'id': old_rows[visible]})
+            stats = api('GET', admin + '/related/stats')['data']
+            assert stats['manualCount'] == 2 and stats['ruleCount'] > 0
+            assert stats['totalCount'] == stats['manualCount'] + stats['ruleCount']
             assert old_rows[visible] not in [row['id'] for row in relations(source, 'manual')]
 
             before_failed_save = all_relations()
@@ -197,6 +200,9 @@ def main():
             api('POST', '/admin/content/generate', {'xid': standalone})
             api('POST', '/admin/plugin/enable', {'name': standalone})
             root = f'/admin/api/plugin/{standalone}'
+            totals = ('totalCount', 'enabledCount', 'disabledCount', 'manualCount', 'ruleCount', 'lastUpdateTime')
+            stats = api('GET', root + '/related/stats')['data']
+            assert [stats[key] for key in totals] == [0] * 6 and not stats['typeStats']
             first, second = (api('POST', root + '/save', {'data': {'title': title}})['id'] for title in ('One', 'Two'))
             status, _, empty = request(port, 'GET', f'/plugin/{standalone}/detail?id={first}')
             assert status == 200 and b'id="related-title"' not in empty
@@ -210,6 +216,9 @@ def main():
                 listing = api('GET', root + '/related/list?' + urlencode({'relationType': value}))
                 assert listing['relationTypeFilter'] == value
                 assert [r['id'] for r in listing['data']] == ([link] if value == kind else [])
+            stats = api('GET', root + '/related/stats')['data']
+            assert [stats[key] for key in totals[:-1]] == [2, 1, 1, 1, 0]
+            assert stats['lastUpdateTime'] == max(row['lastUpdateTime'] for row in stats['typeStats'])
     except Exception:
         log = site / 'mainline-recovery.log'
         if log.exists():

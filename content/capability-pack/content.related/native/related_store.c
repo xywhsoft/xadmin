@@ -41,10 +41,8 @@ static const char* const RelatedSql[RELATED_STATEMENT_COUNT] = {
 	[RELATED_ADMIN_SOURCE] = RELATED_LIST("AND r.source_content_id=?1 AND (?2<=0 OR r.related_content_id=?2)"),
 	[RELATED_ADMIN_TARGET] = RELATED_LIST("AND r.related_content_id=?2"),
 #undef RELATED_LIST
-	[RELATED_TOTALS] = "SELECT count(*),coalesce(sum(status=1),0),coalesce(sum(status<>1),0),coalesce(sum(relation_type='manual'),0),"
-		"coalesce(sum(relation_type='rule'),0),coalesce(max(update_time),0) FROM content_related WHERE delete_time=0",
-	[RELATED_TYPES] = "SELECT relation_type,count(*),sum(status=1),sum(status<>1),CAST(avg(weight) AS INTEGER),max(update_time) "
-		"FROM content_related WHERE delete_time=0 GROUP BY relation_type ORDER BY count(*) DESC,relation_type",
+	[RELATED_TYPES] = "SELECT relation_type,count(*),sum(status=1),sum(status<>1),CAST(avg(weight) AS INTEGER),max(update_time),"
+		"relation_type='manual',relation_type='rule' FROM content_related WHERE delete_time=0 GROUP BY relation_type ORDER BY count(*) DESC,relation_type",
 	[RELATED_SOURCE] = "SELECT title,category_id,is_draft,status FROM content_item WHERE id=?1 AND delete_time=0",
 	[RELATED_RETIRE_SOURCE] = "UPDATE content_related SET delete_time=?2,update_time=?2 WHERE source_content_id=?1 AND relation_type='rule' AND delete_time=0",
 	[RELATED_SOURCE_RULE] = "SELECT 1 FROM content_related WHERE source_content_id=?1 AND relation_type='rule' AND delete_time=0 LIMIT 1",

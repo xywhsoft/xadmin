@@ -54,36 +54,42 @@ void Related_AdminList(XS_ServerObject server, XS_HostObject host, XS_RequestObj
 	Pack_Reply(resp, ok ? 200 : 500, result, ok, ok ? "ok" : "could not read related relations");
 }
 
-static bool Related_ReadTypeStats(sqlite3_stmt* stmt, xvalue* rows)
+static bool Related_ReadStats(sqlite3_stmt* stmt, xvalue* rows, xvalue* data)
 {
 	static const char* const keys[] = {"relationType", "totalCount", "enabledCount", "disabledCount", "avgWeight", "lastUpdateTime"};
+	int64 total = 0, enabled = 0, disabled = 0, manual = 0, rule = 0, latest = 0;
 	int rc;
 	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		int64 count = sqlite3_column_int64(stmt, 1), updated = sqlite3_column_int64(stmt, 5);
+		if (!total || updated > latest) latest = updated;
+		total += count;
+		enabled += sqlite3_column_int64(stmt, 2);
+		disabled += sqlite3_column_int64(stmt, 3);
+		if (sqlite3_column_int(stmt, 6)) manual += count;
+		if (sqlite3_column_int(stmt, 7)) rule += count;
 		xvalue* row = ValueObject();
 		bool ok = row && Pack_ReadColumns(row, stmt, keys, sizeof(keys) / sizeof(*keys), 1) &&
-			Pack_SetTime(row, "lastUpdateTimeText", sqlite3_column_int64(stmt, 5)) && ValueArrayRef(rows, row);
+			Pack_SetTime(row, "lastUpdateTimeText", updated) && ValueArrayRef(rows, row);
 		xrtValueRelease(row);
 		if (!ok) return false;
 	}
-	return rc == SQLITE_DONE;
+	return rc == SQLITE_DONE && ValueSetInt(data, "totalCount", total) && ValueSetInt(data, "enabledCount", enabled) &&
+		ValueSetInt(data, "disabledCount", disabled) && ValueSetInt(data, "manualCount", manual) && ValueSetInt(data, "ruleCount", rule) &&
+		ValueSetInt(data, "lastUpdateTime", latest) && Pack_SetTime(data, "lastUpdateTimeText", latest);
 }
 
 void Related_Stats(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host; (void)session;
 	if (!Pack_Method(req, resp, XHTTP_METHOD_GET)) return;
-	static const char* const keys[] = {"totalCount", "enabledCount", "disabledCount", "manualCount", "ruleCount", "lastUpdateTime"};
 	xvalue* result = ValueObject(), *data = ValueObject(), *types = ValueArray(), *rules = ValueObject();
-	sqlite3_stmt* totals = Related.stmt[RELATED_TOTALS], *byType = Related.stmt[RELATED_TYPES];
-	bool ok = result && data && types && rules && sqlite3_step(totals) == SQLITE_ROW &&
-		Pack_ReadColumns(data, totals, keys, sizeof(keys) / sizeof(*keys), 0) &&
-		Pack_SetTime(data, "lastUpdateTimeText", sqlite3_column_int64(totals, 5)) && Related_ReadTypeStats(byType, types) &&
+	sqlite3_stmt* byType = Related.stmt[RELATED_TYPES];
+	bool ok = result && data && types && rules && Related_ReadStats(byType, types, data) &&
 		Related_Weights(rules) && ValueSetInt(rules, "ruleLimit", Related.ruleLimit) && ValueSetInt(rules, "publishRefreshLimit", Related.publishLimit) &&
 		ValueSetInt(rules, "maxRebuildSources", Related.maxSources) && ValueSetText(rules, "ruleFormula", RELATED_FORMULA) &&
 		ValueSetText(rules, "diagnosticMode", "read-only") && ValueSetRef(data, "typeStats", types) && ValueSetRef(data, "ruleConfig", rules) &&
 		ValueSetRef(result, "data", data);
 	Pack_Reset(byType);
-	Pack_Reset(totals);
 	xrtValueRelease(types);
 	xrtValueRelease(rules);
 	xrtValueRelease(data);
