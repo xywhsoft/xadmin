@@ -114,7 +114,7 @@ layui.use(['table','layer'], function(){
         {field:'progress',title:'进度',width:90},
         {field:'attemptCount',title:'队列执行',width:95,templet:function(d){return d.attemptCount == null ? '—' : esc(d.attemptCount);}},
         {field:'retryCount',title:'手动重试',width:95},
-        {field:'errorMessage',title:'错误信息',minWidth:180},
+        {field:'error',title:'错误信息',minWidth:180,templet:function(d){return esc(d.error);}},
         {field:'updateTimeText',title:'更新时间',width:170},
         {title:'操作',toolbar:'#TaskToolbar_' + domBase,width:170}
       ]],
@@ -129,7 +129,7 @@ layui.use(['table','layer'], function(){
       '<tr><td>进度</td><td>'+esc(currentTask.progress)+'</td><td>手动重试</td><td>'+esc(currentTask.retryCount)+'</td></tr>' +
       '<tr><td>队列执行</td><td colspan="3">'+(currentTask.attemptCount == null ? '—' : esc(currentTask.attemptCount))+'</td></tr>' +
       '<tr><td>创建时间</td><td>'+esc(currentTask.createTimeText)+'</td><td>完成时间</td><td>'+esc(currentTask.finishTimeText)+'</td></tr>' +
-      '<tr><td>错误信息</td><td colspan="3">'+esc(currentTask.errorMessage)+'</td></tr>';
+      '<tr><td>错误信息</td><td colspan="3">'+esc(currentTask.error)+'</td></tr>';
     byId('TaskPayload_' + domBase).textContent = currentTask.payload || '{}';
     byId('TaskResult_' + domBase).textContent = currentTask.result || '{}';
     byId('TaskDetailRetry_' + domBase).style.display = Number(currentTask.status || 0) === -1 ? '' : 'none';
