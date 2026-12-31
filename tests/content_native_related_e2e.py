@@ -126,6 +126,10 @@ def main():
             candidate = preview['candidates'][0]
             assert [candidate[key] for key in ('relatedContentId', 'rank', 'categoryScore', 'sharedTagCount',
                     'sharedTopicCount', 'weight')] == [peer, 1, 22, 1, 1, 40], preview
+            for bad in (str(source), -1, 1.5, True, None):
+                api('POST', admin + '/related/rebuild', {'contentId': bad}, ok=False)
+            for path in ('rule/preview', 'rebuild'):
+                api('POST', admin + '/related/' + path, {'contentId': source, 'limit': '1'}, ok=False)
             assert all_relations() == before_preview
             assert api('POST', admin + '/related/rebuild', {'contentId': source})['created'] == 1
             active = relations(source, 'rule')

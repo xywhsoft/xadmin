@@ -170,14 +170,27 @@ const char* Related_AfterWrite(sqlite3* db, const ContentMutation* mutation)
 	return NULL;
 }
 
+static bool Related_RuleInput(XS_RequestObject req, XS_ResponseObject resp, int64* id, int* limit)
+{
+	xvalue* input = Pack_Body(req, resp, Related.maxBody, "related request body is too large");
+	if (!input) return false;
+	/* Only an absent contentId or an explicit zero selects a batch rebuild. */
+	int64 count = 0;
+	*id = 0;
+	bool ok = (!ValueHas(input, "contentId") || XP_Int(input, "contentId", 0, INT64_MAX, id)) &&
+		(!ValueHas(input, "limit") || xrtValueGetInt(ValueGet(input, "limit"), &count));
+	xrtValueRelease(input);
+	if (!ok) Pack_Reply(resp, 200, NULL, false, "invalid contentId or limit");
+	*limit = Pack_Limit(count, Related.ruleLimit, RELATED_RULE_MAX);
+	return ok;
+}
+
 void Related_Preview(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host; (void)session;
-	xvalue* input = Pack_Body(req, resp, Related.maxBody, "related request body is too large");
-	if (!input) return;
-	int64 id = ValueInt(input, "contentId");
-	int limit = Pack_Limit(ValueInt(input, "limit"), Related.ruleLimit, RELATED_RULE_MAX);
-	xrtValueRelease(input);
+	int64 id;
+	int limit;
+	if (!Related_RuleInput(req, resp, &id, &limit)) return;
 	if (id <= 0) { Pack_Reply(resp, 200, NULL, false, "contentId is required"); return; }
 	xvalue* result = ValueObject(), *weights = ValueObject(), *candidates = ValueArray();
 	RelatedSource source = {0};
@@ -198,11 +211,10 @@ void Related_Preview(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 void Related_Rebuild(XS_ServerObject server, XS_HostObject host, XS_RequestObject req, XS_ResponseObject resp, xvalue* session)
 {
 	(void)server; (void)host;
-	xvalue* input = Pack_Body(req, resp, Related.maxBody, "related request body is too large");
-	if (!input) return;
-	int64 id = ValueInt(input, "contentId"), now = xrtNow(), sources = 0, created = 0;
-	int limit = Pack_Limit(ValueInt(input, "limit"), Related.ruleLimit, RELATED_RULE_MAX);
-	xrtValueRelease(input);
+	int64 id, sources = 0, created = 0;
+	int limit;
+	if (!Related_RuleInput(req, resp, &id, &limit)) return;
+	int64 now = xrtNow();
 	if (!Pack_Exec(Related.db, "BEGIN IMMEDIATE")) { Pack_Reply(resp, 200, NULL, false, "could not begin related rebuild"); return; }
 	bool ok = true;
 	if (id > 0) {
