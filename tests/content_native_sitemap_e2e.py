@@ -120,6 +120,16 @@ def main():
         archived_task = api('POST', admin + '/task/create', {
             'taskType': 'content.sitemap.generate', 'targetType': 'sitemap', 'payload': '{}',
         })['id']
+        with closing(sqlite3.connect(database)) as db:
+            before = db.execute('SELECT * FROM content_background_task ORDER BY id').fetchall()
+            with db:
+                db.execute('CREATE TRIGGER skip_audit BEFORE INSERT ON content_audit_log BEGIN SELECT RAISE(IGNORE); END')
+            api('POST', admin + '/task/create', {'taskType': 'qa.test', 'targetType': 'sitemap'}, ok=False)
+            for op in ('cancel', 'retry'):
+                api('POST', admin + '/task/' + op, {'id': archived_task}, ok=False)
+            assert db.execute('SELECT * FROM content_background_task ORDER BY id').fetchall() == before
+            with db:
+                db.execute('DROP TRIGGER skip_audit')
         model['capabilities'].pop()
         generated, manifest = build(model, 'native-core')
         native = 'generated/packs/content.sitemap/native'

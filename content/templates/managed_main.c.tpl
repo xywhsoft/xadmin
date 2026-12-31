@@ -11190,8 +11190,14 @@ void Managed_RequestTaskCreateAdmin(XS_ServerObject objServer, XS_HostObject obj
 		return;
 	}
 	if ( !Managed_OpenReadyDb(&pDb) ) { xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
-	iTaskId = Managed_BackgroundTaskCreate(pDb, sTaskType, sTargetType, iTargetId, 0, 0, sPayload, NULL, NULL);
-	if (iTaskId > 0) Managed_AuditLogWithRequest(pDb, "content_background_task", iTaskId, "task.create", sTaskType, NULL, objReq, objSession);
+	if (Managed_ExecSql(pDb, "BEGIN IMMEDIATE")) {
+		iTaskId = Managed_BackgroundTaskCreate(pDb, sTaskType, sTargetType, iTargetId, 0, 0, sPayload, NULL, NULL);
+		if (iTaskId <= 0 || !Managed_AuditLogWithRequest(pDb, "content_background_task", iTaskId, "task.create",
+			sTaskType, NULL, objReq, objSession) || !Managed_ExecSql(pDb, "COMMIT")) {
+			Managed_ExecSql(pDb, "ROLLBACK");
+			iTaskId = 0;
+		}
+	}
 	Managed_CloseDb(pDb);
 	xrtValueRelease(tblBody);
 	if ( iTaskId <= 0 ) { Managed_SendError(objResp, "task create failed"); return; }
@@ -11301,25 +11307,16 @@ void Managed_RequestTaskStatusUpdateAdmin(XS_ServerObject objServer, XS_HostObje
 	if ( !Managed_OpenReadyDb(&pDb) ) { if ( tblBody ) xrtValueRelease(tblBody); Managed_SendError(objResp, "failed to open plugin database"); return; }
 	bool bTransaction = Managed_ExecSql(pDb, "BEGIN IMMEDIATE");
 	bool bCanChange = bTransaction && Managed_ChangeNativeQueue(pDb, iId, bRetry);
-	if ( bCanChange && bRetry ) {
-		if ( sqlite3_prepare_v2(pDb, "UPDATE content_background_task SET status=0,progress=0,error_message='',retry_count=retry_count+1,update_time=?,finish_time=0 WHERE id=?", -1, &stmt, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int64(stmt, 1, (sqlite3_int64)xrtNow());
-			sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iId);
-			bOk = (sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) > 0);
-		}
-	} else if ( bCanChange ) {
-		if ( sqlite3_prepare_v2(pDb, "UPDATE content_background_task SET status=-2,error_message='cancelled',update_time=?,finish_time=? WHERE id=? AND status IN (0,1)", -1, &stmt, NULL) == SQLITE_OK ) {
-			int64 iNow = xrtNow();
-			sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iNow);
-			sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iNow);
-			sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iId);
-			bOk = (sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) > 0);
-		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if (bOk) bOk = Managed_ExecSql(pDb, "COMMIT");
+	const char* update = bRetry ?
+		"UPDATE content_background_task SET status=0,progress=0,error_message='',retry_count=retry_count+1,update_time=?1,finish_time=0 WHERE id=?2" :
+		"UPDATE content_background_task SET status=-2,error_message='cancelled',update_time=?1,finish_time=?1 WHERE id=?2 AND status IN (0,1)";
+	bOk = bCanChange && sqlite3_prepare_v2(pDb, update, -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, xrtNow()) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, iId) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1;
+	sqlite3_finalize(stmt);
+	if (bOk) bOk = Managed_AuditLogWithRequest(pDb, "content_background_task", iId, bRetry ? "task.retry" : "task.cancel",
+		bRetry ? "retry task" : "cancel task", NULL, objReq, objSession) && Managed_ExecSql(pDb, "COMMIT");
 	if (!bOk && bTransaction) Managed_ExecSql(pDb, "ROLLBACK");
-	if (bOk) Managed_AuditLogWithRequest(pDb, "content_background_task", iId, bRetry ? "task.retry" : "task.cancel", bRetry ? "retry task" : "cancel task", NULL, objReq, objSession);
 	Managed_CloseDb(pDb);
 	if ( tblBody ) xrtValueRelease(tblBody);
 	if ( !bOk ) {
@@ -18680,7 +18677,6 @@ bool Managed_AuditLogCore(sqlite3* pDb, const char* sTargetType, int64 iTargetId
 	const char* sOperatorType = "";
 	const char* sIp = Managed_IsBlank(sRequestIp) ? Managed_AuditSessionIp(objSession) : sRequestIp;
 	int64 iOperatorId = 0;
-	bool bOk = true;
 
 	/* Audit writes are optional capability-pack effects. Disabled packs do not touch the audit table. */
 	if ( !Managed_AbilityPackMounted("content.audit-log") ) return true;
@@ -18697,21 +18693,19 @@ bool Managed_AuditLogCore(sqlite3* pDb, const char* sTargetType, int64 iTargetId
 			sOperatorType = "admin";
 		}
 	}
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_audit_log(target_type,target_id,action,summary,detail_json,operator_type,operator_id,ip,create_time) VALUES(?,?,?,?,?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, Managed_IsBlank(sTargetType) ? "content" : sTargetType, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iTargetId);
-		sqlite3_bind_text(stmt, 3, sAction, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 4, sSummary ? sSummary : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 5, sDetailJson ? sDetailJson : "{}", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 6, sOperatorType, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 7, (sqlite3_int64)iOperatorId);
-		sqlite3_bind_text(stmt, 8, sIp, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 9, (sqlite3_int64)xrtNow());
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE) ? true : false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
+	bool bOk = sqlite3_prepare_v2(pDb, "INSERT INTO content_audit_log(target_type,target_id,action,summary,detail_json,"
+		"operator_type,operator_id,ip,create_time) VALUES(?,?,?,?,?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 1, Managed_IsBlank(sTargetType) ? "content" : sTargetType, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, iTargetId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, sAction, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 4, sSummary ? sSummary : "", -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, sDetailJson ? sDetailJson : "{}", -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 6, sOperatorType, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 7, iOperatorId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 8, sIp, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 9, xrtNow()) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1;
+	sqlite3_finalize(stmt);
 	return bOk;
 }
 
