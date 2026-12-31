@@ -3043,14 +3043,15 @@ bool Managed_SeoSyncData(sqlite3* pDb, int64 iContentId, const char* sTitle, xva
 	if ( !Managed_AbilityPackMounted("content.seo") || (pDb == NULL) || (iContentId <= 0) || (tblData == NULL) ) return true;
 	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_seo_meta(content_id,seo_title,seo_keywords,seo_description,canonical,status,create_time,update_time,delete_time) VALUES(?,?,?,?,?,1,?,?,0) ON CONFLICT(content_id) DO UPDATE SET seo_title=excluded.seo_title,seo_keywords=excluded.seo_keywords,seo_description=excluded.seo_description,canonical=excluded.canonical,status=1,update_time=excluded.update_time,delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
 		str sCanonical = xrtFormat("/plugin/{{PLUGIN_XID}}?id=%lld", (long long)iContentId);
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, sFinalTitle ? sFinalTitle : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 3, sSeoKeywords ? sSeoKeywords : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 4, sSeoDescription ? sSeoDescription : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 5, sCanonical ? (const char*)sCanonical : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 6, (sqlite3_int64)iNow);
-		sqlite3_bind_int64(stmt, 7, (sqlite3_int64)iNow);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE) ? true : false;
+		bOk = sCanonical &&
+			sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId) == SQLITE_OK &&
+			sqlite3_bind_text(stmt, 2, sFinalTitle ? sFinalTitle : "", -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+			sqlite3_bind_text(stmt, 3, sSeoKeywords ? sSeoKeywords : "", -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+			sqlite3_bind_text(stmt, 4, sSeoDescription ? sSeoDescription : "", -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+			sqlite3_bind_text(stmt, 5, sCanonical, -1, SQLITE_TRANSIENT) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 6, (sqlite3_int64)iNow) == SQLITE_OK &&
+			sqlite3_bind_int64(stmt, 7, (sqlite3_int64)iNow) == SQLITE_OK &&
+			sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1;
 		if ( sCanonical ) xrtFree(sCanonical);
 	} else {
 		bOk = false;
@@ -14818,16 +14819,15 @@ bool Managed_SearchIndexUpsert(sqlite3* pDb, xvalue* tblItem, xvalue* tblSpec, i
 	if ( iContentId <= 0 ) return false;
 	iStatus = (int)ValueInt(tblItem, "status");
 	sBody = Managed_SearchBuildBody(tblItem, tblSpec);
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_search_index(content_id,title,summary,body,keywords,status,update_time) VALUES(?,?,?,?,?,?,?) ON CONFLICT(content_id) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,keywords=excluded.keywords,status=excluded.status,update_time=excluded.update_time", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, (const char*)(ValueText(tblItem, "title") ? ValueText(tblItem, "title") : (str)""), -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 3, (const char*)(ValueText(tblItem, "summary") ? ValueText(tblItem, "summary") : (str)""), -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 4, sBody ? (const char*)sBody : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 5, (const char*)(ValueText(tblItem, "slug") ? ValueText(tblItem, "slug") : (str)""), -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int(stmt, 6, iStatus);
-		sqlite3_bind_int64(stmt, 7, (sqlite3_int64)iNow);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE);
-	}
+	bOk = sBody && sqlite3_prepare_v2(pDb, "INSERT INTO content_search_index(content_id,title,summary,body,keywords,status,update_time) VALUES(?,?,?,?,?,?,?) ON CONFLICT(content_id) DO UPDATE SET title=excluded.title,summary=excluded.summary,body=excluded.body,keywords=excluded.keywords,status=excluded.status,update_time=excluded.update_time", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, (const char*)(ValueText(tblItem, "title") ? ValueText(tblItem, "title") : (str)""), -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, (const char*)(ValueText(tblItem, "summary") ? ValueText(tblItem, "summary") : (str)""), -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 4, sBody, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 5, (const char*)(ValueText(tblItem, "slug") ? ValueText(tblItem, "slug") : (str)""), -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 6, iStatus) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 7, (sqlite3_int64)iNow) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1;
 	if ( stmt ) sqlite3_finalize(stmt);
 	if ( sBody ) xrtFree(sBody);
 	return bOk;
@@ -15149,17 +15149,16 @@ bool Managed_SitemapUpsertEntry(sqlite3* pDb, xvalue* tblItem, int64 iNow)
 	iContentId = ValueInt(tblItem, "id");
 	if ( iContentId <= 0 ) return false;
 	sLoc = Managed_SitemapItemUrl(tblItem);
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_sitemap_entry(content_id,loc,title,type,priority,changefreq,status,update_time) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(content_id,type) DO UPDATE SET loc=excluded.loc,title=excluded.title,priority=excluded.priority,changefreq=excluded.changefreq,status=excluded.status,update_time=excluded.update_time", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, sLoc ? (const char*)sLoc : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 3, (const char*)(ValueText(tblItem, "title") ? ValueText(tblItem, "title") : (str)""), -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 4, "content", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_double(stmt, 5, 0.8);
-		sqlite3_bind_text(stmt, 6, "weekly", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int(stmt, 7, 1);
-		sqlite3_bind_int64(stmt, 8, (sqlite3_int64)iNow);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE);
-	}
+	bOk = sLoc && sqlite3_prepare_v2(pDb, "INSERT INTO content_sitemap_entry(content_id,loc,title,type,priority,changefreq,status,update_time) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(content_id,type) DO UPDATE SET loc=excluded.loc,title=excluded.title,priority=excluded.priority,changefreq=excluded.changefreq,status=excluded.status,update_time=excluded.update_time", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 2, sLoc, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, (const char*)(ValueText(tblItem, "title") ? ValueText(tblItem, "title") : (str)""), -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 4, "content", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_double(stmt, 5, 0.8) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 6, "weekly", -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 7, 1) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 8, (sqlite3_int64)iNow) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(pDb) == 1;
 	if ( stmt ) sqlite3_finalize(stmt);
 	if ( sLoc ) xrtFree(sLoc);
 	return bOk;
@@ -15171,20 +15170,13 @@ void Managed_SitemapMarkDirty(int64 iContentId, const char* sReason);
 
 bool Managed_SitemapRemoveEntry(sqlite3* pDb, int64 iContentId)
 {
+	if (!Managed_AbilityPackMounted("content.sitemap") || !pDb || iContentId <= 0) return true;
 	sqlite3_stmt* stmt = NULL;
-	bool bOk = true;
-
-	if ( !Managed_AbilityPackMounted("content.sitemap") || (pDb == NULL) || (iContentId <= 0) ) return true;
-	Managed_SitemapMarkDirty(iContentId, "content-remove");
-	if ( sqlite3_prepare_v2(pDb, "UPDATE content_sitemap_entry SET status=0,update_time=? WHERE content_id=? AND type='content'", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)xrtNow());
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iContentId);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE) ? true : false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return bOk;
+	bool ok = sqlite3_prepare_v2(pDb, "UPDATE content_sitemap_entry SET status=0,update_time=? WHERE content_id=? AND type='content'",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, xrtNow()) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, iContentId) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
+	sqlite3_finalize(stmt);
+	return ok;
 }
 
 void Managed_SitemapMarkDirty(int64 iContentId, const char* sReason)
@@ -15203,17 +15195,9 @@ bool Managed_SitemapSyncData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, co
 	bool bOk = true;
 
 	if ( !Managed_AbilityPackMounted("content.sitemap") || (pDb == NULL) || (tblSpec == NULL) || (tblData == NULL) || (iContentId <= 0) ) return true;
-	Managed_SitemapMarkDirty(iContentId, "content-sync");
-	if ( bDraft || (iStatus < Managed_PublicStatusThreshold(tblSpec)) ) {
-		bOk = Managed_SitemapRemoveEntry(pDb, iContentId);
-		Managed_SitemapWriteCacheFiles(pDb, tblSpec);
-		return bOk;
-	}
-	if ( Managed_AbilityPackMounted("content.access") && !Managed_AccessCheckRule(pDb, iContentId, NULL, NULL, false, NULL) ) {
-		bOk = Managed_SitemapRemoveEntry(pDb, iContentId);
-		Managed_SitemapWriteCacheFiles(pDb, tblSpec);
-		return bOk;
-	}
+	if ( bDraft || iStatus < Managed_PublicStatusThreshold(tblSpec) ||
+		(Managed_AbilityPackMounted("content.access") && !Managed_AccessCheckRule(pDb, iContentId, NULL, NULL, false, NULL)) )
+		return Managed_SitemapRemoveEntry(pDb, iContentId);
 	tblItem = ValueObject();
 	ValueSetInt(tblItem, "id", iContentId);
 	ValueSetText(tblItem, "title", (str)(sTitle ? sTitle : ""));
@@ -15222,7 +15206,6 @@ bool Managed_SitemapSyncData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, co
 	Managed_AppendDerivedFields(tblItem, tblSpec);
 	bOk = Managed_SitemapUpsertEntry(pDb, tblItem, iNow);
 	xrtValueRelease(tblItem);
-	Managed_SitemapWriteCacheFiles(pDb, tblSpec);
 	return bOk;
 }
 
@@ -16460,17 +16443,27 @@ bool Managed_RelatedSyncData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, in
 		Managed_RelatedRebuildOne(pDb, iContentId, iCategoryId, limit, iNow, true, NULL);
 }
 
-bool Managed_ContentSyncDerivedData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, const char* sTitle, int iStatus, int iCategoryId, bool bDraft, xvalue* tblData, int64 iNow)
+static void Managed_RefreshSitemap(sqlite3* db, xvalue* spec, int64 id)
 {
-	bool bOk = true;
+	if (!Managed_AbilityPackMounted("content.sitemap")) return;
+	Managed_SitemapMarkDirty(id, "content-sync");
+	Managed_SitemapWriteCacheFiles(db, spec);
+}
 
-	if ( (pDb == NULL) || (tblSpec == NULL) || (iContentId <= 0) || (tblData == NULL) ) return false;
-	if ( !Managed_MediaSyncRefs(pDb, iContentId, tblData, iNow) ) bOk = false;
-	if ( !Managed_SeoSyncData(pDb, iContentId, sTitle, tblData, iNow) ) bOk = false;
-	if ( !Managed_SearchIndexSyncData(pDb, tblSpec, iContentId, sTitle, iStatus, tblData, iNow) ) bOk = false;
-	if ( !Managed_SitemapSyncData(pDb, tblSpec, iContentId, sTitle, iStatus, bDraft, tblData, iNow) ) bOk = false;
-	if ( !Managed_RelatedSyncData(pDb, tblSpec, iContentId, iCategoryId > 0 ? iCategoryId : 0, iStatus, bDraft, iNow) ) bOk = false;
-	return bOk;
+bool Managed_ContentSyncDerivedData(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, const char* sTitle, int iStatus, int iCategoryId, bool bDraft, xvalue* tblData, int64 iNow, bool workflow)
+{
+	if (!pDb || !tblSpec || iContentId <= 0 || !tblData) return false;
+	bool ok = Managed_MediaSyncRefs(pDb, iContentId, tblData, iNow);
+	/* A failed statement may already have rolled back the workflow transaction. */
+	if (!ok && workflow) return false;
+	if (!Managed_SeoSyncData(pDb, iContentId, sTitle, tblData, iNow)) ok = false;
+	if (!ok && workflow) return false;
+	if (!Managed_SearchIndexSyncData(pDb, tblSpec, iContentId, sTitle, iStatus, tblData, iNow)) ok = false;
+	if (!ok && workflow) return false;
+	if (!Managed_SitemapSyncData(pDb, tblSpec, iContentId, sTitle, iStatus, bDraft, tblData, iNow)) ok = false;
+	if (!ok && workflow) return false;
+	if (!workflow) Managed_RefreshSitemap(pDb, tblSpec, iContentId);
+	return Managed_RelatedSyncData(pDb, tblSpec, iContentId, iCategoryId, iStatus, bDraft, iNow) && ok;
 }
 
 static bool Managed_RelatedRefreshPublishPeers(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, int iCategoryId, int64 iNow)
@@ -19541,7 +19534,7 @@ void Managed_RequestImportCommitAdmin(XS_ServerObject objServer, XS_HostObject o
 						if ( sError ) xrtFree(sError);
 						sError = xrtStrDup("revision snapshot failed");
 					}
-					if ( bOk && !Managed_ContentSyncDerivedData(pDb, tblSpec, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow) ) {
+					if ( bOk && !Managed_ContentSyncDerivedData(pDb, tblSpec, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow, false) ) {
 						bOk = false;
 						if ( sError ) xrtFree(sError);
 						sError = xrtStrDup("derived sync failed");
@@ -21453,20 +21446,22 @@ int64 Managed_MediaRefCount(sqlite3* pDb, int64 iMediaId)
 bool Managed_MediaSyncRefOne(sqlite3* pDb, int64 iContentId, int64 iMediaId, const char* sRefType, int64 iNow)
 {
 	sqlite3_stmt* stmt = NULL;
-	bool bOk = true;
-
-	if ( (pDb == NULL) || (iContentId <= 0) || (iMediaId <= 0) || Managed_IsBlank(sRefType) ) return true;
-	if ( sqlite3_prepare_v2(pDb, "INSERT OR IGNORE INTO content_media_ref(media_id,content_id,ref_type,create_time) VALUES(?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iMediaId);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 3, sRefType, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 4, iNow);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE) ? true : false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return bOk;
+	if (iMediaId <= 0) return true;
+	bool ok = sqlite3_prepare_v2(pDb, "INSERT OR IGNORE INTO content_media_ref(media_id,content_id,ref_type,create_time) "
+		"VALUES(?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, iMediaId) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, iContentId) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, sRefType, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_bind_int64(stmt, 4, iNow) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_DONE;
+	sqlite3_finalize(stmt);
+	if (!ok || sqlite3_changes(pDb) == 1) return ok;
+	/* Repeated IDs are valid only if the matching reference already exists. */
+	stmt = NULL;
+	ok = sqlite3_prepare_v2(pDb, "SELECT 1 FROM content_media_ref WHERE media_id=? AND content_id=? AND ref_type=?",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, iMediaId) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, iContentId) == SQLITE_OK && sqlite3_bind_text(stmt, 3, sRefType, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_step(stmt) == SQLITE_ROW;
+	sqlite3_finalize(stmt);
+	return ok;
 }
 
 bool Managed_MediaSyncRefs(sqlite3* pDb, int64 iContentId, xvalue* tblData, int64 iNow)
@@ -21477,22 +21472,18 @@ bool Managed_MediaSyncRefs(sqlite3* pDb, int64 iContentId, xvalue* tblData, int6
 	bool bOk = true;
 
 	if ( !Managed_AbilityPackMounted("content.media") || (pDb == NULL) || (iContentId <= 0) || (tblData == NULL) || (xrtValueType(tblData) != XVALUE_OBJECT) ) return true;
-	if ( sqlite3_prepare_v2(pDb, "DELETE FROM content_media_ref WHERE content_id=?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE) ? true : false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	stmt = NULL;
+	bOk = sqlite3_prepare_v2(pDb, "DELETE FROM content_media_ref WHERE content_id=?", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, iContentId) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE;
+	sqlite3_finalize(stmt);
+	if (!bOk) return false;
 	iCoverId = ValueInt(tblData, "cover_media_id");
 	if ( iCoverId <= 0 ) iCoverId = ValueInt(tblData, "coverMediaId");
-	if ( iCoverId > 0 && !Managed_MediaSyncRefOne(pDb, iContentId, iCoverId, "cover", iNow) ) bOk = false;
+	if ( iCoverId > 0 && !Managed_MediaSyncRefOne(pDb, iContentId, iCoverId, "cover", iNow) ) return false;
 	objMediaIds = ValueGet(tblData, "media_ids");
 	if ( objMediaIds == NULL ) objMediaIds = ValueGet(tblData, "mediaIds");
 	if ( objMediaIds && (xrtValueType(objMediaIds) == XVALUE_ARRAY) ) {
 		for ( uint32 i = 0; i < ValueCount(objMediaIds); i++ ) {
-			if ( !Managed_MediaSyncRefOne(pDb, iContentId, Managed_ValueToInt64(xrtValueArrayGet(objMediaIds, i)), "body", iNow) ) bOk = false;
+			if ( !Managed_MediaSyncRefOne(pDb, iContentId, Managed_ValueToInt64(xrtValueArrayGet(objMediaIds, i)), "body", iNow) ) return false;
 		}
 	} else if ( objMediaIds ) {
 		char sBuf[1024];
@@ -21502,11 +21493,11 @@ bool Managed_MediaSyncRefs(sqlite3* pDb, int64 iContentId, xvalue* tblData, int6
 		snprintf(sBuf, sizeof(sBuf), "%s", sText ? sText : "");
 		p = strtok(sBuf, ",");
 		while ( p ) {
-			if ( !Managed_MediaSyncRefOne(pDb, iContentId, atoll(p), "body", iNow) ) bOk = false;
+			if ( !Managed_MediaSyncRefOne(pDb, iContentId, atoll(p), "body", iNow) ) return false;
 			p = strtok(NULL, ",");
 		}
 	}
-	return bOk;
+	return true;
 }
 
 bool Managed_MediaPublicAllowed(sqlite3* pDb, int64 iMediaId, XS_RequestObject objReq, xvalue* objSession)
@@ -23184,7 +23175,7 @@ void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObjec
 	}
 	tblData = Managed_IsBlank(sPayloadJson) ? NULL : JsonParseN(sPayloadJson, (int)strlen((const char*)sPayloadJson));
 	if ( tblData && (xrtValueType(tblData) == XVALUE_OBJECT) ) {
-		if ( tblSpec && !Managed_ContentSyncDerivedData(pDb, tblSpec, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow) ) {
+		if ( tblSpec && !Managed_ContentSyncDerivedData(pDb, tblSpec, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow, false) ) {
 			Managed_CloseDb(pDb);
 			if ( tblBody ) xrtValueRelease(tblBody);
 			if ( tblData ) xrtValueRelease(tblData);
@@ -23224,30 +23215,39 @@ void Managed_RequestRevisionRestoreAdmin(XS_ServerObject objServer, XS_HostObjec
 	if ( sPayloadJson ) xrtFree(sPayloadJson);
 }
 
-bool Managed_WorkflowNotify(sqlite3* pDb, int64 iContentId, const char* sAction, const char* sReason, int64 iAssigneeId, int64 iNow)
+typedef struct ManagedWorkflowChange {
+	int64 id, operatorId, assigneeId, publishAt;
+	const char* action;
+	const char* reason;
+	int fromStatus, toStatus, approvals;
+	bool fromDraft, toDraft, pending;
+} ManagedWorkflowChange;
+
+static bool Managed_WorkflowRecord(sqlite3* db, const ManagedWorkflowChange* c, int64 now)
 {
 	sqlite3_stmt* stmt = NULL;
-	str sMessage = NULL;
-	bool bOk = true;
+	bool ok = sqlite3_prepare_v2(db, "INSERT INTO content_workflow_log(content_id,action,from_status,to_status,"
+		"from_draft,to_draft,reason,operator_id,assignee_id,create_time) VALUES(?,?,?,?,?,?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, c->id) == SQLITE_OK && sqlite3_bind_text(stmt, 2, c->action, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 3, c->fromStatus) == SQLITE_OK && sqlite3_bind_int(stmt, 4, c->toStatus) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 5, c->fromDraft) == SQLITE_OK && sqlite3_bind_int(stmt, 6, c->toDraft) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 7, c->reason, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 8, c->operatorId) == SQLITE_OK && sqlite3_bind_int64(stmt, 9, c->assigneeId) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 10, now) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+	sqlite3_finalize(stmt);
+	if (!ok) return false;
 
-	if ( !Managed_AbilityPackMounted("content.workflow") ) return true;
-	if ( (pDb == NULL) || (iContentId <= 0) || Managed_IsBlank(sAction) ) return false;
-	sMessage = Managed_IsBlank(sReason)
-		? xrtFormat("workflow %s for content #%lld", sAction, (long long)iContentId)
-		: xrtFormat("workflow %s for content #%lld: %s", sAction, (long long)iContentId, sReason);
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_workflow_notification(content_id,action,message,assignee_id,read_status,create_time) VALUES(?,?,?,?,0,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, sAction, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 3, sMessage ? (const char*)sMessage : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 4, (sqlite3_int64)iAssigneeId);
-		sqlite3_bind_int64(stmt, 5, (sqlite3_int64)iNow);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE) ? true : false;
-	} else {
-		bOk = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( sMessage ) xrtFree(sMessage);
-	return bOk;
+	stmt = NULL;
+	str message = Managed_IsBlank(c->reason) ? xrtFormat("workflow %s for content #%lld", c->action, (long long)c->id)
+		: xrtFormat("workflow %s for content #%lld: %s", c->action, (long long)c->id, c->reason);
+	ok = message && sqlite3_prepare_v2(db, "INSERT INTO content_workflow_notification(content_id,action,message,"
+		"assignee_id,read_status,create_time) VALUES(?,?,?,?,0,?)", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 1, c->id) == SQLITE_OK && sqlite3_bind_text(stmt, 2, c->action, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_text(stmt, 3, message, -1, SQLITE_STATIC) == SQLITE_OK && sqlite3_bind_int64(stmt, 4, c->assigneeId) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 5, now) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+	sqlite3_finalize(stmt);
+	xrtFree(message);
+	return ok;
 }
 
 int64 Managed_SessionOperatorId(xvalue* objSession)
@@ -23264,123 +23264,81 @@ int64 Managed_SessionOperatorId(xvalue* objSession)
 	return iOperatorId;
 }
 
-bool Managed_WorkflowAppendLog(sqlite3* pDb, int64 iContentId, const char* sAction, int iFromStatus, int iToStatus, bool bFromDraft, bool bToDraft, const char* sReason, int64 iOperatorId, int64 iAssigneeId, int64 iNow, bool* pNotificationSaved)
+static bool Managed_WorkflowSetSchedule(sqlite3* db, xvalue* spec, const ManagedWorkflowChange* c, xvalue* data)
 {
+	const char* field = Managed_GetPublishedAtField(spec);
+	if (Managed_IsBlank(field) || !ValueSetInt(data, field, c->publishAt)) return false;
+	str json = xrtJsonStringify(data, false, NULL);
 	sqlite3_stmt* stmt = NULL;
-	bool bLogSaved = true;
-	bool bNotificationSaved = true;
-
-	if ( pNotificationSaved ) *pNotificationSaved = true;
-	if ( !Managed_AbilityPackMounted("content.workflow") ) return true;
-	if ( (pDb == NULL) || (iContentId <= 0) || Managed_IsBlank(sAction) ) return false;
-	if ( sqlite3_prepare_v2(pDb, "INSERT INTO content_workflow_log(content_id,action,from_status,to_status,from_draft,to_draft,reason,operator_id,assignee_id,create_time) VALUES(?,?,?,?,?,?,?,?,?,?)", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_text(stmt, 2, sAction, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int(stmt, 3, iFromStatus);
-		sqlite3_bind_int(stmt, 4, iToStatus);
-		sqlite3_bind_int(stmt, 5, bFromDraft ? 1 : 0);
-		sqlite3_bind_int(stmt, 6, bToDraft ? 1 : 0);
-		sqlite3_bind_text(stmt, 7, sReason ? sReason : "", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 8, (sqlite3_int64)iOperatorId);
-		sqlite3_bind_int64(stmt, 9, (sqlite3_int64)iAssigneeId);
-		sqlite3_bind_int64(stmt, 10, (sqlite3_int64)iNow);
-		bLogSaved = (sqlite3_step(stmt) == SQLITE_DONE) ? true : false;
-	} else {
-		bLogSaved = false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( bLogSaved ) {
-		bNotificationSaved = Managed_WorkflowNotify(pDb, iContentId, sAction, sReason, iAssigneeId, iNow);
-	}
-	if ( pNotificationSaved ) *pNotificationSaved = bNotificationSaved;
-	return bLogSaved;
+	bool ok = json && sqlite3_prepare_v2(db, "UPDATE content_item SET payload_json=? WHERE id=? AND delete_time=0",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_text(stmt, 1, json, -1, SQLITE_STATIC) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 2, c->id) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+	sqlite3_finalize(stmt);
+	xrtFree(json);
+	return ok;
 }
 
-bool Managed_WorkflowLoadContent(sqlite3* pDb, int64 iContentId, str* psTitle, str* psPayloadJson, int* pCategoryId, int* pStatus, bool* pDraft)
+static bool Managed_WorkflowWrite(sqlite3* db, xvalue* spec, const ManagedWorkflowChange* c, int64 now,
+	XS_RequestObject req, xvalue* session)
 {
 	sqlite3_stmt* stmt = NULL;
-	bool bFound = false;
+	int64 stored = MANAGED_CONTENT_TIME(now);
+	bool ok = sqlite3_prepare_v2(db, "UPDATE content_item SET status=?,is_draft=?,update_time=?,"
+		"publish_time=coalesce(nullif(publish_time,0),?) WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 1, c->toStatus) == SQLITE_OK && sqlite3_bind_int(stmt, 2, c->toDraft) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 3, stored) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 4, Managed_FirstPublishTime(spec, c->toDraft, c->toStatus, stored)) == SQLITE_OK &&
+		sqlite3_bind_int64(stmt, 5, c->id) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;
+	sqlite3_finalize(stmt);
+	if (!ok || !Managed_WorkflowRecord(db, c, now)) return false;
 
-	if ( psTitle ) *psTitle = NULL;
-	if ( psPayloadJson ) *psPayloadJson = NULL;
-	if ( pCategoryId ) *pCategoryId = 0;
-	if ( pStatus ) *pStatus = 0;
-	if ( pDraft ) *pDraft = false;
-	if ( (pDb == NULL) || (iContentId <= 0) ) return false;
-	if ( sqlite3_prepare_v2(pDb, "SELECT title,payload_json,category_id,status,is_draft FROM content_item WHERE id=? AND delete_time=0 LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			if ( psTitle ) *psTitle = xrtStrDup((str)sqlite3_column_text(stmt, 0));
-			if ( psPayloadJson ) *psPayloadJson = xrtStrDup((str)sqlite3_column_text(stmt, 1));
-			if ( pCategoryId ) *pCategoryId = sqlite3_column_int(stmt, 2);
-			if ( pStatus ) *pStatus = sqlite3_column_int(stmt, 3);
-			if ( pDraft ) *pDraft = sqlite3_column_int(stmt, 4) ? true : false;
-			bFound = true;
-		}
+	stmt = NULL;
+	ok = sqlite3_prepare_v2(db, "SELECT title,payload_json,category_id FROM content_item WHERE id=? AND delete_time=0",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, c->id) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW;
+	const char* title = ok ? (const char*)sqlite3_column_text(stmt, 0) : NULL;
+	const char* payload = ok ? (const char*)sqlite3_column_text(stmt, 1) : NULL;
+	xvalue* data = payload ? JsonParseN((str)payload, sqlite3_column_bytes(stmt, 1)) : NULL;
+	ok = title && data && xrtValueType(data) == XVALUE_OBJECT;
+	if (ok && !strcmp(c->action, "schedule")) ok = Managed_WorkflowSetSchedule(db, spec, c, data);
+	if (ok && !strcmp(c->action, "scheduled-publish")) {
+		ok = Managed_AuditLog(db, "content", c->id, "workflow.scheduled-publish", title, payload, NULL);
+	} else if (ok) {
+		char action[48];
+		snprintf(action, sizeof(action), "workflow.%s", c->action);
+		ok = Managed_AuditLogWithRequest(db, "content", c->id, action, c->reason, NULL, req, session);
 	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( bFound && pCategoryId && Managed_AbilityPackMounted("content.category") ) {
-		int64 iBoundCategoryId = Managed_CategoryBindLoad(pDb, iContentId);
-		if ( iBoundCategoryId > 0 ) {
-			*pCategoryId = (int)iBoundCategoryId;
+	if (ok) {
+		int category = sqlite3_column_int(stmt, 2);
+		if (Managed_AbilityPackMounted("content.category")) {
+			int64 bound = Managed_CategoryBindLoad(db, c->id);
+			if (bound > 0) category = (int)bound;
 		}
+		ok = Managed_ContentSyncDerivedData(db, spec, c->id, title, c->toStatus, category > 0 ? category : 0,
+			c->toDraft, data, now, true);
+		if (ok && !c->toDraft && c->toStatus >= Managed_PublicStatusThreshold(spec) && category > 0)
+			ok = Managed_RelatedRefreshPublishPeers(db, spec, c->id, category, now);
 	}
-	return bFound;
+	xrtValueRelease(data);
+	sqlite3_finalize(stmt);
+	return ok;
 }
 
-void Managed_WorkflowSyncContentEffects(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, int iStatus, bool bDraft, int64 iNow)
+/* Never expose uncommitted rows through the sitemap or generated files. */
+static bool Managed_WorkflowFinish(sqlite3* db, xvalue* spec, bool ok, const int64* ids, int count, bool draft, int status)
 {
-	str sTitle = NULL;
-	str sPayloadJson = NULL;
-	xvalue* tblData = NULL;
-	int iCategoryId = 0;
-
-	if ( (pDb == NULL) || (tblSpec == NULL) || (iContentId <= 0) ) return;
-	if ( !Managed_WorkflowLoadContent(pDb, iContentId, &sTitle, &sPayloadJson, &iCategoryId, NULL, NULL) ) return;
-	tblData = Managed_IsBlank(sPayloadJson) ? NULL : JsonParseN(sPayloadJson, (int)strlen((const char*)sPayloadJson));
-	if ( tblData && (xrtValueType(tblData) == XVALUE_OBJECT) ) {
-		Managed_ContentSyncDerivedData(pDb, tblSpec, iContentId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow);
-		if ( !bDraft && (iStatus >= Managed_PublicStatusThreshold(tblSpec)) && (iCategoryId > 0) ) {
-			Managed_RelatedRefreshPublishPeers(pDb, tblSpec, iContentId, iCategoryId, iNow);
-		}
+	if (!ok || !Managed_ExecSql(db, "COMMIT")) {
+		if (!sqlite3_get_autocommit(db)) Managed_ExecSql(db, "ROLLBACK");
+		return false;
 	}
-	Managed_StaticMaybeAutoGenerate(pDb, iContentId, bDraft, iStatus);
-	if ( tblData ) xrtValueRelease(tblData);
-	if ( sPayloadJson ) xrtFree(sPayloadJson);
-	if ( sTitle ) xrtFree(sTitle);
-}
-
-bool Managed_WorkflowSetPayloadPublishedAt(sqlite3* pDb, xvalue* tblSpec, int64 iContentId, int64 iPublishAt)
-{
-	str sTitle = NULL;
-	str sPayloadJson = NULL;
-	xvalue* tblData = NULL;
-	str sNewJson = NULL;
-	sqlite3_stmt* stmt = NULL;
-	const char* sPublishedAtField = Managed_GetPublishedAtField(tblSpec);
-	bool bOk = false;
-
-	if ( (pDb == NULL) || (tblSpec == NULL) || (iContentId <= 0) || (iPublishAt <= 0) || Managed_IsBlank(sPublishedAtField) ) return false;
-	if ( !Managed_WorkflowLoadContent(pDb, iContentId, &sTitle, &sPayloadJson, NULL, NULL, NULL) ) return false;
-	tblData = Managed_IsBlank(sPayloadJson) ? ValueObject() : JsonParseN(sPayloadJson, (int)strlen((const char*)sPayloadJson));
-	if ( (tblData == NULL) || (xrtValueType(tblData) != XVALUE_OBJECT) ) {
-		if ( tblData ) xrtValueRelease(tblData);
-		tblData = ValueObject();
+	if (count) Managed_RefreshSitemap(db, spec, ids[count - 1]);
+	/* Batch the optional artifact records separately, only after publication has committed. */
+	if (count && !draft && Managed_AbilityPackMounted("content.static") &&
+		Managed_AbilityPackConfigBool("content.static", "autoGenerate", true) && Managed_ExecSql(db, "BEGIN IMMEDIATE")) {
+		for (int i = 0; i < count && !sqlite3_get_autocommit(db); ++i)
+			Managed_StaticMaybeAutoGenerate(db, ids[i], false, status);
+		if (!sqlite3_get_autocommit(db) && !Managed_ExecSql(db, "COMMIT")) Managed_ExecSql(db, "ROLLBACK");
 	}
-	ValueSetInt(tblData, sPublishedAtField, iPublishAt);
-	sNewJson = xrtJsonStringify(tblData, false, NULL);
-	if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET payload_json=?,update_time=? WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_text(stmt, 1, sNewJson ? (const char*)sNewJson : "{}", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, MANAGED_CONTENT_TIME(xrtNow()));
-		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iContentId);
-		bOk = (sqlite3_step(stmt) == SQLITE_DONE);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( sNewJson ) xrtFree(sNewJson);
-	if ( tblData ) xrtValueRelease(tblData);
-	if ( sPayloadJson ) xrtFree(sPayloadJson);
-	if ( sTitle ) xrtFree(sTitle);
-	return bOk;
+	return true;
 }
 
 static int64 Managed_WorkflowScheduleTime(const xvalue* value, int* blocked)
@@ -23398,110 +23356,111 @@ static int64 Managed_WorkflowScheduleTime(const xvalue* value, int* blocked)
 	return 0;
 }
 
-int Managed_WorkflowPublishDue(sqlite3* pDb, xvalue* tblSpec, int iLimit, int64 iNow, int* blocked)
+static int64 Managed_WorkflowReadSchedule(sqlite3_stmt* stmt, int column, const char* field, int* blocked)
 {
-	sqlite3_stmt* stmt = NULL;
-	sqlite3_stmt* stmtUpdate = NULL;
-	int iPublished = 0;
-	const char* sPublishedAtField = Managed_GetPublishedAtField(tblSpec);
-
-	if ( !Managed_AbilityPackMounted("content.workflow") || (pDb == NULL) || (tblSpec == NULL) || Managed_IsBlank(sPublishedAtField) ) return 0;
-	if ( iLimit <= 0 ) iLimit = 100;
-	if ( iLimit > 1000 ) iLimit = 1000;
-	/* Timed publish is evaluated in the admin/task path, never in the request hot path. */
-	if ( sqlite3_prepare_v2(pDb, "SELECT id,title,payload_json,category_id,status,is_draft FROM content_item WHERE delete_time=0 AND is_draft=1 ORDER BY update_time ASC,id ASC LIMIT ?", -1, &stmt, NULL) != SQLITE_OK ) return 0;
-	sqlite3_bind_int(stmt, 1, iLimit);
-	while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-		int64 iContentId = sqlite3_column_int64(stmt, 0);
-		const char* sTitle = (const char*)sqlite3_column_text(stmt, 1);
-		const char* sPayloadJson = (const char*)sqlite3_column_text(stmt, 2);
-		int iFromStatus = sqlite3_column_int(stmt, 4);
-		bool bFromDraft = sqlite3_column_int(stmt, 5) ? true : false;
-		xvalue* tblData = Managed_IsBlank(sPayloadJson) ? NULL : JsonParseN((str)sPayloadJson, (int)strlen(sPayloadJson));
-		xvalue* objPublishedAt = (tblData && (xrtValueType(tblData) == XVALUE_OBJECT)) ? ValueGet(tblData, sPublishedAtField) : NULL;
-		int64 iPublishAt = Managed_WorkflowScheduleTime(objPublishedAt, blocked);
-		if ( iPublishAt && iPublishAt <= iNow ) {
-			int iToStatus = Managed_PublicStatusThreshold(tblSpec);
-			if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET status=?1,is_draft=0,update_time=?2,publish_time=coalesce(nullif(publish_time,0),?2) WHERE id=?3 AND delete_time=0", -1, &stmtUpdate, NULL) == SQLITE_OK ) {
-				sqlite3_bind_int(stmtUpdate, 1, iToStatus);
-				sqlite3_bind_int64(stmtUpdate, 2, MANAGED_CONTENT_TIME(iNow));
-				sqlite3_bind_int64(stmtUpdate, 3, (sqlite3_int64)iContentId);
-				if ( (sqlite3_step(stmtUpdate) == SQLITE_DONE) && (sqlite3_changes(pDb) > 0) ) {
-					Managed_WorkflowAppendLog(pDb, iContentId, "scheduled-publish", iFromStatus, iToStatus, bFromDraft, false, "scheduled publish due", 0, 0, iNow, NULL);
-					Managed_AuditLog(pDb, "content", iContentId, "workflow.scheduled-publish", sTitle ? sTitle : "", sPayloadJson ? sPayloadJson : "{}", NULL);
-					Managed_WorkflowSyncContentEffects(pDb, tblSpec, iContentId, iToStatus, false, iNow);
-					iPublished++;
-				}
-			}
-			if ( stmtUpdate ) sqlite3_finalize(stmtUpdate);
-			stmtUpdate = NULL;
-		}
-		if ( tblData ) xrtValueRelease(tblData);
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return iPublished;
+	const char* json = (const char*)sqlite3_column_text(stmt, column);
+	xvalue* data = json ? JsonParseN((str)json, sqlite3_column_bytes(stmt, column)) : NULL;
+	int64 at = 0;
+	if (data && xrtValueType(data) == XVALUE_OBJECT) at = Managed_WorkflowScheduleTime(ValueGet(data, field), blocked);
+	else ++*blocked;
+	xrtValueRelease(data);
+	return at;
 }
 
-bool Managed_WorkflowTransitionAllowed(xvalue* tblSpec, const char* sAction, int iFromStatus, bool bFromDraft, int64 iPublishAt, int64 iNow, const char** psError)
+static int Managed_WorkflowPublishDue(sqlite3* db, xvalue* spec, int limit, int64 now, int* blocked,
+	XS_RequestObject req, xvalue* session)
 {
-	int iPublicStatus = Managed_PublicStatusThreshold(tblSpec);
-	bool bNeedsReview = Managed_StatusFlowNeedsReview(tblSpec);
+	const char* field = Managed_GetPublishedAtField(spec);
+	int64 ids[1000];
+	int statuses[1000], count = 0;
+	if (limit < 1 || limit > 1000 || !Managed_ExecSql(db, "BEGIN IMMEDIATE")) return -1;
+	bool ok = true;
+	/* Finish scanning before changing the draft index that supplies the candidates. */
+	if (!Managed_IsBlank(field)) {
+		sqlite3_stmt* stmt = NULL;
+		ok = sqlite3_prepare_v2(db, "SELECT id,status,payload_json FROM content_item WHERE delete_time=0 AND is_draft=1 "
+			"ORDER BY update_time,id LIMIT ?", -1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int(stmt, 1, limit) == SQLITE_OK;
+		int rc = SQLITE_ERROR;
+		while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+			int64 at = Managed_WorkflowReadSchedule(stmt, 2, field, blocked);
+			if (!at || at > now) continue;
+			ids[count] = sqlite3_column_int64(stmt, 0);
+			statuses[count++] = sqlite3_column_int(stmt, 1);
+		}
+		sqlite3_finalize(stmt);
+		ok = rc == SQLITE_DONE;
+	}
+	ManagedWorkflowChange change = {.action = "scheduled-publish", .reason = "scheduled publish due",
+		.fromDraft = true, .toStatus = Managed_PublicStatusThreshold(spec)};
+	for (int i = 0; ok && i < count; ++i) {
+		change.id = ids[i];
+		change.fromStatus = statuses[i];
+		ok = Managed_WorkflowWrite(db, spec, &change, now, req, session);
+	}
+	char detail[64];
+	snprintf(detail, sizeof(detail), "{\"limit\":%d,\"published\":%d}", limit, count);
+	ok = ok && Managed_AuditLogWithRequest(db, "workflow_task", 0, "workflow.scheduled-run",
+		"run scheduled publish", detail, req, session);
+	return Managed_WorkflowFinish(db, spec, ok, ids, count, false, change.toStatus) ? count : -1;
+}
 
-	if ( psError ) *psError = NULL;
-	if ( Managed_IsBlank(sAction) ) {
-		if ( psError ) *psError = "workflow action is required";
-		return false;
+#define MANAGED_WORKFLOW_ROUND "(SELECT COALESCE(MAX(id),0) FROM content_workflow_log WHERE content_id=?1 " \
+	"AND action IN ('submit','reject','offline','schedule','publish','scheduled-publish'))"
+
+static const char* Managed_WorkflowTransition(sqlite3* db, xvalue* spec, ManagedWorkflowChange* c, int64 now,
+	int required, bool distinct)
+{
+	sqlite3_stmt* stmt = NULL;
+	bool ok = sqlite3_prepare_v2(db, "SELECT status,is_draft FROM content_item WHERE id=? AND delete_time=0",
+		-1, &stmt, NULL) == SQLITE_OK && sqlite3_bind_int64(stmt, 1, c->id) == SQLITE_OK;
+	int rc = ok ? sqlite3_step(stmt) : SQLITE_ERROR;
+	if (rc == SQLITE_ROW) {
+		c->fromStatus = sqlite3_column_int(stmt, 0);
+		c->fromDraft = sqlite3_column_int(stmt, 1) != 0;
 	}
-	/* Keep workflow state checks on write APIs; public reads never pay this cost. */
-	if ( strcmp(sAction, "submit") == 0 ) {
-		if ( !bFromDraft && (iFromStatus >= iPublicStatus) ) {
-			if ( psError ) *psError = "published content cannot be submitted again";
-			return false;
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_ROW) return rc == SQLITE_DONE ? "content not found" : "could not read content state";
+
+	int online = Managed_PublicStatusThreshold(spec);
+	bool published = !c->fromDraft && c->fromStatus >= online;
+	bool review = Managed_StatusFlowNeedsReview(spec);
+	if (!strcmp(c->action, "submit")) {
+		if (published) return "published content cannot be submitted again";
+		c->toStatus = review ? 1 : online;
+	} else if (!strcmp(c->action, "approve") || !strcmp(c->action, "publish")) {
+		if (review && c->fromStatus != 1) return "content must be waiting for review before approve";
+		if (published) return "content is already published";
+		c->approvals = 1;
+		if (review && required > 1 && !strcmp(c->action, "approve")) {
+			if (distinct && c->operatorId <= 0) return "workflow distinct approval requires operatorId";
+			const char* sql = distinct ?
+				"SELECT count(DISTINCT operator_id),max(operator_id=?2) FROM content_workflow_log "
+				"WHERE operator_id>0 AND content_id=?1 AND action='approve' AND id>" MANAGED_WORKFLOW_ROUND :
+				"SELECT count(*) FROM content_workflow_log WHERE content_id=?1 AND action='approve' AND id>" MANAGED_WORKFLOW_ROUND;
+			stmt = NULL;
+			ok = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK &&
+				sqlite3_bind_int64(stmt, 1, c->id) == SQLITE_OK &&
+				(!distinct || sqlite3_bind_int64(stmt, 2, c->operatorId) == SQLITE_OK) && sqlite3_step(stmt) == SQLITE_ROW;
+			bool seen = ok && distinct && sqlite3_column_int(stmt, 1);
+			if (ok) c->approvals += sqlite3_column_int(stmt, 0);
+			sqlite3_finalize(stmt);
+			if (!ok) return "could not read workflow approvals";
+			if (seen) return "operator already approved in current workflow round";
+			c->pending = c->approvals < required;
 		}
-		return true;
-	}
-	if ( (strcmp(sAction, "approve") == 0) || (strcmp(sAction, "publish") == 0) ) {
-		if ( bNeedsReview && (iFromStatus != 1) ) {
-			if ( psError ) *psError = "content must be waiting for review before approve";
-			return false;
-		}
-		if ( !bFromDraft && (iFromStatus >= iPublicStatus) ) {
-			if ( psError ) *psError = "content is already published";
-			return false;
-		}
-		return true;
-	}
-	if ( strcmp(sAction, "reject") == 0 ) {
-		if ( bNeedsReview && (iFromStatus != 1) ) {
-			if ( psError ) *psError = "only waiting-review content can be rejected";
-			return false;
-		}
-		return true;
-	}
-	if ( strcmp(sAction, "offline") == 0 ) {
-		if ( bFromDraft && (iFromStatus < iPublicStatus) ) {
-			if ( psError ) *psError = "draft content is not online";
-			return false;
-		}
-		return true;
-	}
-	if ( strcmp(sAction, "schedule") == 0 ) {
-		if ( !XAdmin_IsContentScheduleTime(iPublishAt) ) {
-			if ( psError ) *psError = "publishAt must use XRT UTC milliseconds";
-			return false;
-		}
-		if ( iPublishAt <= iNow ) {
-			if ( psError ) *psError = "publishAt must be a future timestamp";
-			return false;
-		}
-		if ( !bFromDraft && (iFromStatus >= iPublicStatus) ) {
-			if ( psError ) *psError = "published content cannot be scheduled";
-			return false;
-		}
-		return true;
-	}
-	if ( psError ) *psError = "unsupported workflow action";
-	return false;
+		c->toStatus = c->pending ? 1 : online;
+	} else if (!strcmp(c->action, "reject")) {
+		if (review && c->fromStatus != 1) return "only waiting-review content can be rejected";
+		c->toDraft = true;
+	} else if (!strcmp(c->action, "offline")) {
+		if (c->fromDraft && c->fromStatus < online) return "draft content is not online";
+	} else if (!strcmp(c->action, "schedule")) {
+		if (!XAdmin_IsContentScheduleTime(c->publishAt)) return "publishAt must use XRT UTC milliseconds";
+		if (c->publishAt <= now) return "publishAt must be a future timestamp";
+		if (published) return "published content cannot be scheduled";
+		c->toDraft = true;
+	} else return "unsupported workflow action";
+	return NULL;
 }
 
 int Managed_WorkflowMaxRequestBytes()
@@ -23525,68 +23484,17 @@ bool Managed_WorkflowRequireDistinctApprovers()
 	return Managed_AbilityPackConfigBool("content.workflow", "requireDistinctApprovers", false);
 }
 
-int Managed_WorkflowApprovalCount(sqlite3* pDb, int64 iContentId, bool bDistinct)
-{
-	sqlite3_stmt* stmt = NULL;
-	int iCount = 0;
-
-	if ( (pDb == NULL) || (iContentId <= 0) ) return 0;
-	if ( sqlite3_prepare_v2(pDb, bDistinct ? "SELECT COUNT(DISTINCT operator_id) FROM content_workflow_log WHERE content_id=? AND action='approve' AND operator_id>0 AND id>(SELECT COALESCE(MAX(id),0) FROM content_workflow_log WHERE content_id=? AND action IN ('submit','reject','offline','schedule','publish','scheduled-publish'))" : "SELECT COUNT(*) FROM content_workflow_log WHERE content_id=? AND action='approve' AND id>(SELECT COALESCE(MAX(id),0) FROM content_workflow_log WHERE content_id=? AND action IN ('submit','reject','offline','schedule','publish','scheduled-publish'))", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iContentId);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iCount = sqlite3_column_int(stmt, 0);
-		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return iCount;
-}
-
-bool Managed_WorkflowOperatorAlreadyApproved(sqlite3* pDb, int64 iContentId, int64 iOperatorId)
-{
-	sqlite3_stmt* stmt = NULL;
-	bool bSeen = false;
-
-	if ( (pDb == NULL) || (iContentId <= 0) || (iOperatorId <= 0) ) return false;
-	if ( sqlite3_prepare_v2(pDb, "SELECT id FROM content_workflow_log WHERE content_id=? AND action='approve' AND operator_id=? AND id>(SELECT COALESCE(MAX(id),0) FROM content_workflow_log WHERE content_id=? AND action IN ('submit','reject','offline','schedule','publish','scheduled-publish')) LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iOperatorId);
-		sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iContentId);
-		bSeen = (sqlite3_step(stmt) == SQLITE_ROW) ? true : false;
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	return bSeen;
-}
-
 void Managed_RequestWorkflowActionAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
 	xvalue* tblBody = NULL;
 	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	const char* sAction = NULL;
-	const char* sReason = NULL;
-	int64 iId = 0;
-	int64 iPublishAt = 0;
-	int64 iAssigneeId = 0;
-	int iFromStatus = 0;
-	int iToStatus = 0;
-	bool bFromDraft = false;
-	bool bToDraft = false;
+	ManagedWorkflowChange change = {0};
 	xvalue* tblSpec = NULL;
-	xvalue* tblRet = NULL;
 	int64 iNow = xrtNow();
-	const char* sTransitionError = NULL;
 	int iMaxReasonLength = Managed_AbilityPackConfigInt("content.workflow", "maxReasonLength", 1000);
 	int iRequiredApprovals = Managed_WorkflowRequiredApprovals();
 	bool bRequireDistinctApprovers = Managed_WorkflowRequireDistinctApprovers();
-	int iApprovalCount = 0;
-	bool bApprovalPending = false;
-	bool bUpdated = false;
-	bool bLogSaved = true;
-	bool bNotificationSaved = true;
-	int64 iOperatorId = Managed_SessionOperatorId(objSession);
-
-	(void)objServer; (void)objHost; (void)objSession;
+	(void)objServer; (void)objHost;
 	if ( !(xsReqMethodID(objReq) == XHTTP_METHOD_POST) ) {
 		Managed_SendError(objResp, "method not allowed");
 		return;
@@ -23601,168 +23509,68 @@ void Managed_RequestWorkflowActionAdmin(XS_ServerObject objServer, XS_HostObject
 		return;
 	}
 	tblBody = Managed_ParseJsonBody(objReq);
-	sAction = tblBody ? XP_Text(tblBody, "action", length) : NULL;
-	iId = tblBody ? ValueInt(tblBody, "id") : 0;
-	if ( (iId <= 0) || Managed_IsBlank(sAction) ) {
+	change.action = tblBody ? XP_Text(tblBody, "action", length) : NULL;
+	change.id = tblBody ? ValueInt(tblBody, "id") : 0;
+	if ( (change.id <= 0) || Managed_IsBlank(change.action) ) {
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "id and action are required");
 		return;
 	}
-	iPublishAt = ValueInt(tblBody, "publishAt");
-	sReason = ValueHas(tblBody, "reason") ? XP_Text(tblBody, "reason", length) : "";
-	if ( !sReason ||
-		(ValueHas(tblBody, "assigneeId") && !XP_Int(tblBody, "assigneeId", 0, INT64_MAX, &iAssigneeId)) ||
-		(!iAssigneeId && ValueHas(tblBody, "reviewerId") && !XP_Int(tblBody, "reviewerId", 0, INT64_MAX, &iAssigneeId)) ) {
+	change.publishAt = ValueInt(tblBody, "publishAt");
+	change.reason = ValueHas(tblBody, "reason") ? XP_Text(tblBody, "reason", length) : "";
+	if ( !change.reason ||
+		(ValueHas(tblBody, "assigneeId") && !XP_Int(tblBody, "assigneeId", 0, INT64_MAX, &change.assigneeId)) ||
+		(!change.assigneeId && ValueHas(tblBody, "reviewerId") && !XP_Int(tblBody, "reviewerId", 0, INT64_MAX, &change.assigneeId)) ) {
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, "invalid workflow reason or assignee");
 		return;
 	}
 	if ( iMaxReasonLength <= 0 ) iMaxReasonLength = 1000;
 	if ( iMaxReasonLength > 5000 ) iMaxReasonLength = 5000;
-	if ( (int)strlen(sReason) > iMaxReasonLength ) {
+	if ( (int)strlen(change.reason) > iMaxReasonLength ) {
 		str sError = xrtFormat("workflow reason maxLength is %d", iMaxReasonLength);
 		xrtValueRelease(tblBody);
 		Managed_SendError(objResp, sError ? (const char*)sError : "workflow reason is too long");
 		if ( sError ) xrtFree(sError);
 		return;
 	}
+	change.operatorId = Managed_SessionOperatorId(objSession);
 	tblSpec = Managed_LoadSpec();
-	if ( !Managed_OpenReadyDb(&pDb) ) {
-		if ( pDb ) Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		Managed_SendError(objResp, "failed to open plugin database");
-		return;
-	}
-	if ( sqlite3_prepare_v2(pDb, "SELECT status,is_draft FROM content_item WHERE id=? AND delete_time=0 LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iId);
-		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iFromStatus = sqlite3_column_int(stmt, 0);
-			bFromDraft = sqlite3_column_int(stmt, 1) ? true : false;
-		} else {
-			sqlite3_finalize(stmt);
-			Managed_CloseDb(pDb);
-			if ( tblBody ) xrtValueRelease(tblBody);
-			if ( tblSpec ) xrtValueRelease(tblSpec);
-			Managed_SendError(objResp, "content not found");
-			return;
-		}
-		sqlite3_finalize(stmt);
-	}
-	stmt = NULL;
-	if ( !Managed_WorkflowTransitionAllowed(tblSpec, sAction, iFromStatus, bFromDraft, iPublishAt, iNow, &sTransitionError) ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		Managed_SendError(objResp, sTransitionError ? sTransitionError : "invalid workflow transition");
-		return;
-	}
-	iToStatus = iFromStatus;
-	bToDraft = bFromDraft;
-	if ( strcmp(sAction, "submit") == 0 ) {
-		iToStatus = Managed_StatusFlowNeedsReview(tblSpec) ? 1 : Managed_PublicStatusThreshold(tblSpec);
-		bToDraft = false;
-	} else if ( (strcmp(sAction, "approve") == 0) || (strcmp(sAction, "publish") == 0) ) {
-		if ( (strcmp(sAction, "approve") == 0) && Managed_StatusFlowNeedsReview(tblSpec) && (iRequiredApprovals > 1) ) {
-			if ( bRequireDistinctApprovers && (iOperatorId <= 0) ) {
-				Managed_CloseDb(pDb);
-				if ( tblBody ) xrtValueRelease(tblBody);
-				if ( tblSpec ) xrtValueRelease(tblSpec);
-				Managed_SendError(objResp, "workflow distinct approval requires operatorId");
-				return;
-			}
-			if ( bRequireDistinctApprovers && Managed_WorkflowOperatorAlreadyApproved(pDb, iId, iOperatorId) ) {
-				Managed_CloseDb(pDb);
-				if ( tblBody ) xrtValueRelease(tblBody);
-				if ( tblSpec ) xrtValueRelease(tblSpec);
-				Managed_SendError(objResp, "operator already approved in current workflow round");
-				return;
-			}
-			iApprovalCount = Managed_WorkflowApprovalCount(pDb, iId, bRequireDistinctApprovers) + 1;
-			if ( iApprovalCount < iRequiredApprovals ) {
-				iToStatus = 1;
-				bApprovalPending = true;
-			} else {
-				iToStatus = Managed_PublicStatusThreshold(tblSpec);
-			}
-		} else {
-			iApprovalCount = 1;
-			iToStatus = Managed_PublicStatusThreshold(tblSpec);
-		}
-		bToDraft = false;
-	} else if ( strcmp(sAction, "reject") == 0 ) {
-		iToStatus = 0;
-		bToDraft = true;
-	} else if ( strcmp(sAction, "offline") == 0 ) {
-		iToStatus = 0;
-		bToDraft = false;
-	} else if ( strcmp(sAction, "schedule") == 0 ) {
-		if ( iPublishAt <= iNow ) {
-			Managed_CloseDb(pDb);
-			if ( tblBody ) xrtValueRelease(tblBody);
-			if ( tblSpec ) xrtValueRelease(tblSpec);
-			Managed_SendError(objResp, "publishAt must be a future timestamp");
-			return;
-		}
-		iToStatus = 0;
-		bToDraft = true;
-	} else {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		Managed_SendError(objResp, "unsupported workflow action");
-		return;
-	}
-	if ( sqlite3_prepare_v2(pDb, "UPDATE content_item SET status=?,is_draft=?,update_time=?,publish_time=coalesce(nullif(publish_time,0),?) WHERE id=? AND delete_time=0", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int(stmt, 1, iToStatus);
-		sqlite3_bind_int(stmt, 2, bToDraft ? 1 : 0);
-		int64 storedTime = MANAGED_CONTENT_TIME(iNow);
-		sqlite3_bind_int64(stmt, 3, storedTime);
-		sqlite3_bind_int64(stmt, 4, Managed_FirstPublishTime(tblSpec, bToDraft, iToStatus, storedTime));
-		sqlite3_bind_int64(stmt, 5, (sqlite3_int64)iId);
-		if ( sqlite3_step(stmt) == SQLITE_DONE ) {
-			bUpdated = sqlite3_changes(pDb) > 0 ? true : false;
-		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	if ( !bUpdated ) {
-		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		Managed_SendError(objResp, "content not found or deleted");
-		return;
-	}
-	if ( strcmp(sAction, "schedule") == 0 ) {
-		Managed_WorkflowSetPayloadPublishedAt(pDb, tblSpec, iId, iPublishAt);
-	}
-	bLogSaved = Managed_WorkflowAppendLog(pDb, iId, sAction, iFromStatus, iToStatus, bFromDraft, bToDraft, sReason, iOperatorId, iAssigneeId, iNow, &bNotificationSaved);
-	Managed_WorkflowSyncContentEffects(pDb, tblSpec, iId, iToStatus, bToDraft, iNow);
-	{
-		str sAuditAction = xrtFormat("workflow.%s", sAction);
-		Managed_AuditLogWithRequest(pDb, "content", iId, sAuditAction ? (const char*)sAuditAction : "workflow.action", sReason ? sReason : "", NULL, objReq, objSession);
-		if ( sAuditAction ) xrtFree(sAuditAction);
+	const char* error = NULL;
+	if (!tblSpec || !Managed_OpenReadyDb(&pDb)) error = "failed to open plugin database";
+	else if (!Managed_ExecSql(pDb, "BEGIN IMMEDIATE")) error = "could not begin workflow action";
+	else {
+		error = Managed_WorkflowTransition(pDb, tblSpec, &change, iNow, iRequiredApprovals, bRequireDistinctApprovers);
+		bool ok = !error && Managed_WorkflowWrite(pDb, tblSpec, &change, iNow, objReq, objSession);
+		if (!Managed_WorkflowFinish(pDb, tblSpec, ok, &change.id, 1, change.toDraft, change.toStatus) && !error)
+			error = "workflow action rolled back";
 	}
 	Managed_CloseDb(pDb);
-	tblRet = Managed_CreateResult(true, "workflow action saved");
-	ValueSetInt(tblRet, "id", iId);
-	ValueSetText(tblRet, "action", (str)sAction);
-	ValueSetInt(tblRet, "status", iToStatus);
-	ValueSetBool(tblRet, "isDraft", bToDraft);
-	ValueSetInt(tblRet, "assigneeId", iAssigneeId);
-	ValueSetInt(tblRet, "operatorId", iOperatorId);
+	xrtValueRelease(tblSpec);
+	if (error) {
+		xrtValueRelease(tblBody);
+		Managed_SendError(objResp, error);
+		return;
+	}
+	xvalue* tblRet = Managed_CreateResult(true, "workflow action saved");
+	ValueSetInt(tblRet, "id", change.id);
+	ValueSetText(tblRet, "action", change.action);
+	ValueSetInt(tblRet, "status", change.toStatus);
+	ValueSetBool(tblRet, "isDraft", change.toDraft);
+	ValueSetInt(tblRet, "assigneeId", change.assigneeId);
+	ValueSetInt(tblRet, "operatorId", change.operatorId);
 	ValueSetInt(tblRet, "requiredApprovals", iRequiredApprovals);
-	ValueSetInt(tblRet, "approvalCount", iApprovalCount);
-	ValueSetBool(tblRet, "approvalPending", bApprovalPending);
+	ValueSetInt(tblRet, "approvalCount", change.approvals);
+	ValueSetBool(tblRet, "approvalPending", change.pending);
 	ValueSetBool(tblRet, "requireDistinctApprovers", bRequireDistinctApprovers);
-	ValueSetBool(tblRet, "logSaved", bLogSaved);
-	ValueSetBool(tblRet, "notificationSaved", bNotificationSaved);
-	if ( strcmp(sAction, "schedule") == 0 ) {
-		ValueSetInt(tblRet, "publishAt", iPublishAt);
-		Managed_SetTimeText(tblRet, "publishAtText", 13, iPublishAt);
+	ValueSetBool(tblRet, "logSaved", true);
+	ValueSetBool(tblRet, "notificationSaved", true);
+	if (!strcmp(change.action, "schedule")) {
+		ValueSetInt(tblRet, "publishAt", change.publishAt);
+		Managed_SetTimeText(tblRet, "publishAtText", 13, change.publishAt);
 	}
 	Managed_SendJsonValue(objResp, tblRet);
-	if ( tblBody ) xrtValueRelease(tblBody);
-	if ( tblSpec ) xrtValueRelease(tblSpec);
+	xrtValueRelease(tblBody);
 }
 
 void Managed_RequestWorkflowLogListAdmin(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
@@ -24069,20 +23877,13 @@ int Managed_WorkflowCountScheduledDue(sqlite3* pDb, xvalue* tblSpec, int iScanLi
 	if ( sqlite3_prepare_v2(pDb, "SELECT payload_json FROM content_item WHERE delete_time=0 AND is_draft=1 ORDER BY update_time ASC,id ASC LIMIT ?", -1, &stmt, NULL) != SQLITE_OK ) return 0;
 	sqlite3_bind_int(stmt, 1, iScanLimit + 1);
 	while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-		const char* sPayloadJson = (const char*)sqlite3_column_text(stmt, 0);
-		xvalue* tblData = NULL;
-		xvalue* objPublishedAt = NULL;
-		int64 iPublishAt;
 		if ( iScanned >= iScanLimit ) {
 			bTruncated = true;
 			break;
 		}
 		iScanned++;
-		tblData = Managed_IsBlank(sPayloadJson) ? NULL : JsonParseN((str)sPayloadJson, (int)strlen(sPayloadJson));
-		objPublishedAt = (tblData && (xrtValueType(tblData) == XVALUE_OBJECT)) ? ValueGet(tblData, sPublishedAtField) : NULL;
-		iPublishAt = Managed_WorkflowScheduleTime(objPublishedAt, blocked);
-		if ( iPublishAt && iPublishAt <= iNow ) iDue++;
-		if ( tblData ) xrtValueRelease(tblData);
+		int64 at = Managed_WorkflowReadSchedule(stmt, 0, sPublishedAtField, blocked);
+		if (at && at <= iNow) iDue++;
 	}
 	if ( stmt ) sqlite3_finalize(stmt);
 	if ( piScanned ) *piScanned = iScanned;
@@ -24218,27 +24019,14 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 	}
 	if ( !requested ) requested = Managed_AbilityPackConfigInt("content.workflow", "defaultScheduledLimit", 100);
 	int iLimit = requested <= 0 ? 100 : requested > 1000 ? 1000 : (int)requested;
-	if ( sqlite3_exec(pDb, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK ) {
-		Managed_CloseDb(pDb);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		Managed_SendError(objResp, "workflow scheduled transaction failed");
-		return;
-	}
 	int blocked = 0;
-	iPublished = Managed_WorkflowPublishDue(pDb, tblSpec, iLimit, iNow, &blocked);
-	if ( sqlite3_exec(pDb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK ) {
-		sqlite3_exec(pDb, "ROLLBACK", NULL, NULL, NULL);
-		Managed_CloseDb(pDb);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		Managed_SendError(objResp, "workflow scheduled commit failed");
+	iPublished = Managed_WorkflowPublishDue(pDb, tblSpec, iLimit, iNow, &blocked, objReq, objSession);
+	Managed_CloseDb(pDb);
+	if (iPublished < 0) {
+		xrtValueRelease(tblSpec);
+		Managed_SendError(objResp, "workflow scheduled publish rolled back");
 		return;
 	}
-	{
-		str sDetail = xrtFormat("{\"limit\":%d,\"published\":%d}", iLimit, iPublished);
-		Managed_AuditLogWithRequest(pDb, "workflow_task", 0, "workflow.scheduled-run", "run scheduled publish", sDetail ? (const char*)sDetail : "{}", objReq, objSession);
-		if ( sDetail ) xrtFree(sDetail);
-	}
-	Managed_CloseDb(pDb);
 	tblRet = Managed_CreateResult(true, blocked ? "unsupported schedule timestamps skipped; review and reschedule" : "scheduled publish processed");
 	ValueSetInt(tblRet, "blockedTimestampCount", blocked);
 	ValueSetInt(tblRet, "published", iPublished);
@@ -24834,7 +24622,7 @@ void Managed_RequestSave(XS_ServerObject objServer, XS_HostObject objHost, XS_Re
 	if ( bInsert ) {
 		Managed_SensitivePromotePendingLogs(pDb, iId, iNow);
 	}
-	if ( !Managed_ContentSyncDerivedData(pDb, tblSpec, iId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow) ) {
+	if ( !Managed_ContentSyncDerivedData(pDb, tblSpec, iId, sTitle, iStatus, iCategoryId > 0 ? iCategoryId : 0, bDraft, tblData, iNow, false) ) {
 		Managed_CloseDb(pDb);
 		xrtValueRelease(tblSpec);
 		xrtValueRelease(tblForm);
@@ -24924,6 +24712,7 @@ void Managed_RequestDelete(XS_ServerObject objServer, XS_HostObject objHost, XS_
 	if ( !Managed_CategoryBindSet(pDb, iId, 0, xrtNow()) ) bDerivedOk = false;
 	if ( !Managed_SeoDelete(pDb, iId) ) bDerivedOk = false;
 	if ( !Managed_SearchIndexDelete(pDb, iId) ) bDerivedOk = false;
+	Managed_SitemapMarkDirty(iId, "content-remove");
 	if ( !Managed_SitemapRemoveEntry(pDb, iId) ) bDerivedOk = false;
 	if ( tblSpec ) Managed_SitemapWriteCacheFiles(pDb, tblSpec);
 	if ( !Managed_StaticMaybeAutoClean(pDb, iId) ) bDerivedOk = false;

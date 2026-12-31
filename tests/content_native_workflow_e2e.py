@@ -111,14 +111,51 @@ def main():
                 api('POST', flow + '/action', {'id': item, 'action': 'submit', **bad}, ok=False)
             assert state(item) == (0, 1) and not history(item) and not notifications(item)
 
+        def expect_rollback(trigger, path, body):
+            def snapshot():
+                return [select('SELECT * FROM content_' + table + ' ORDER BY 1') for table in
+                        ('item', 'workflow_log', 'workflow_notification', 'audit_log', 'search_index', 'sitemap_entry')] + [
+                            select('SELECT * FROM static_' + table + ' ORDER BY 1') for table in ('task', 'artifact')]
+
+            before = snapshot()
+            change('CREATE TRIGGER stop_flow BEFORE ' + trigger)
+            try:
+                api('POST', flow + path, body, ok=False)
+                assert snapshot() == before
+            finally:
+                change('DROP TRIGGER stop_flow')
+
         generate('managed-compat')
         api('POST', '/admin/plugin/enable', {'name': xid})
         legacy_item = save('Legacy item')
         reject_bad_actions(legacy_item)
+        for table in ('workflow_log', 'workflow_notification'):
+            expect_rollback(f"INSERT ON content_{table} BEGIN SELECT RAISE(IGNORE); END",
+                            '/action', {'id': legacy_item, 'action': 'submit'})
+        expect_rollback("UPDATE OF payload_json ON content_item BEGIN SELECT RAISE(ABORT,'schedule'); END",
+                        '/action', {'id': legacy_item, 'action': 'schedule', 'publishAt': native_time() + 60000})
         action(legacy_item, 'submit', reason='legacy history', assigneeId=9)
         old_log, old_notifications = history(legacy_item), notifications(legacy_item)
         assert old_log and old_notifications and state(legacy_item) == (1, 0)
+        pair = [save('Batch one'), save('Batch two')]
+        change("UPDATE content_item SET payload_json=json_set(payload_json,'$.launchAt',?),update_time=id "
+               "WHERE id IN (?,?)", (native_time() - 1000, *pair))
+        for trigger in (f"INSERT ON content_search_index WHEN new.content_id={pair[1]} "
+                        "BEGIN SELECT RAISE(ROLLBACK,'search'); END",
+                        "INSERT ON content_audit_log WHEN new.action='workflow.scheduled-run' "
+                        "BEGIN SELECT RAISE(ABORT,'audit'); END"):
+            expect_rollback(trigger, '/scheduled-publish', {'limit': 2})
+        assert api('POST', flow + '/scheduled-publish', {'limit': 2})['published'] == 2
+        assert all(state(i) == (2, 0) and len(history(i)) == len(notifications(i)) == 1 for i in pair)
+        assert select('SELECT target_id FROM static_artifact WHERE target_id IN (?,?) ORDER BY target_id', pair) == [(i,) for i in pair]
         old_due = save('Legacy schedule')
+        original = select('SELECT payload_json FROM content_item WHERE id=?', (old_due,))[0][0]
+        change("UPDATE content_item SET payload_json='{' WHERE id=?", (old_due,))
+        action(old_due, 'schedule', publishAt=native_time() + 3600000, ok=False)
+        assert select('SELECT payload_json FROM content_item WHERE id=?', (old_due,)) == [('{',)]
+        assert api('GET', flow + '/stats')['data']['scheduledDue']['blockedTimestampCount'] == 1
+        assert api('POST', flow + '/scheduled-publish', {})['blockedTimestampCount'] == 1
+        change('UPDATE content_item SET payload_json=? WHERE id=?', (original, old_due))
         action(old_due, 'schedule', publishAt=native_time() + 3600000)
         old_date = json.loads(select('SELECT payload_json FROM content_item WHERE id=?', (old_due,))[0][0])['launchAt']
         legacy_seconds = 62167219200 + int(time.time()) + 7200
@@ -254,7 +291,7 @@ def main():
         for kind in ('log', 'notification'):
             path = flow + f'/{kind}/list?action=scheduled-publish'
             recent = api('GET', path)['data']
-            assert {row['contentId'] for row in recent} == {work, old_due}
+            assert {row['contentId'] for row in recent} == {work, old_due, *pair}
             assert api('GET', path + f'&contentId={work}')['data'] == [row for row in recent if row['contentId'] == work]
         assert select("SELECT count(*) FROM content_background_task WHERE task_type='workflow.scheduledPublish' AND status=2") == [(3,)]
 
