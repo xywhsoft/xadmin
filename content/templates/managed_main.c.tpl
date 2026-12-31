@@ -24253,7 +24253,7 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 	xvalue* tblSpec = NULL;
 	xvalue* tblRet = NULL;
 	sqlite3* pDb = NULL;
-	int iLimit = 0;
+	int64 requested = 0;
 	int iPublished = 0;
 	int64 iNow = xrtNow();
 
@@ -24271,23 +24271,23 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 		return;
 	}
 	tblBody = Managed_ParseJsonBody(objReq);
+	bool valid = tblBody && (!ValueHas(tblBody, "limit") || XP_Int(tblBody, "limit", 0, INT64_MAX, &requested));
+	xrtValueRelease(tblBody);
+	if ( !valid ) {
+		Managed_SendError(objResp, "invalid scheduled publish limit");
+		return;
+	}
 	tblSpec = Managed_LoadSpec();
-	iLimit = tblBody ? (int)ValueInt(tblBody, "limit") : 0;
 	if ( !Managed_OpenReadyDb(&pDb) || (tblSpec == NULL) ) {
 		if ( pDb ) Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "failed to open plugin database");
 		return;
 	}
-	if ( iLimit <= 0 ) {
-		iLimit = Managed_AbilityPackConfigInt("content.workflow", "defaultScheduledLimit", 100);
-	}
-	if ( iLimit <= 0 ) iLimit = 100;
-	if ( iLimit > 1000 ) iLimit = 1000;
+	if ( !requested ) requested = Managed_AbilityPackConfigInt("content.workflow", "defaultScheduledLimit", 100);
+	int iLimit = requested <= 0 ? 100 : requested > 1000 ? 1000 : (int)requested;
 	if ( sqlite3_exec(pDb, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK ) {
 		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "workflow scheduled transaction failed");
 		return;
@@ -24297,7 +24297,6 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 	if ( sqlite3_exec(pDb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK ) {
 		sqlite3_exec(pDb, "ROLLBACK", NULL, NULL, NULL);
 		Managed_CloseDb(pDb);
-		if ( tblBody ) xrtValueRelease(tblBody);
 		if ( tblSpec ) xrtValueRelease(tblSpec);
 		Managed_SendError(objResp, "workflow scheduled commit failed");
 		return;
@@ -24314,7 +24313,6 @@ void Managed_RequestWorkflowScheduledPublishAdmin(XS_ServerObject objServer, XS_
 	ValueSetInt(tblRet, "limit", iLimit);
 	Managed_SetTimeText(tblRet, "processTimeText", 15, iNow);
 	Managed_SendJsonValue(objResp, tblRet);
-	if ( tblBody ) xrtValueRelease(tblBody);
 	if ( tblSpec ) xrtValueRelease(tblSpec);
 }
 

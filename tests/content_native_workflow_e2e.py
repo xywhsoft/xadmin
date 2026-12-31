@@ -100,6 +100,11 @@ def main():
         def search(title):
             return api('GET', public + '/search/query?' + urlencode({'q': title}), who=None)['data']
 
+        def reject_bad_limits():
+            for bad in ('1', 1.5, True, None, -1):
+                api('POST', flow + '/scheduled-publish', {'limit': bad}, ok=False)
+            api('POST', flow + '/scheduled-publish', b'{', ok=False)
+
         generate('managed-compat')
         api('POST', '/admin/plugin/enable', {'name': xid})
         legacy_item = save('Legacy item')
@@ -116,7 +121,9 @@ def main():
             change("UPDATE content_item SET payload_json=json_set(payload_json,'$.launchAt',?) WHERE id=?", (timestamp, item_id))
         compat_due = api('GET', flow + '/stats')['data']['scheduledDue']
         assert compat_due['dueCount'] == 0 and compat_due['blockedTimestampCount'] == 2
-        compat_run = api('POST', flow + '/scheduled-publish', {'limit': 20})
+        reject_bad_limits()
+        compat_run = api('POST', flow + '/scheduled-publish', {'limit': 2**32 + 1})
+        assert compat_run['limit'] == 1000
         assert compat_run['published'] == 0 and compat_run['blockedTimestampCount'] == 2
         assert state(blocked) == state(invalid) == (0, 1)
 
@@ -226,9 +233,11 @@ def main():
         api('POST', flow + '/scheduled-publish', {}, ok=False)
         assert state(work) == state(old_due) == (0, 1) and not cards(work, action='scheduled-publish')
         change('DROP TRIGGER stop_workflow_task')
+        reject_bad_limits()
+        assert state(work) == state(old_due) == (0, 1)
         run = api('POST', flow + '/scheduled-publish', {'limit': 1})
         assert run['published'] == run['limit'] == 1
-        assert api('POST', flow + '/scheduled-publish', {})['published'] == 1
+        assert api('POST', flow + '/scheduled-publish', {'limit': 0})['published'] == 1
         assert state(work) == state(old_due) == (2, 0)
         assert state(blocked) == state(invalid) == (0, 1)
         assert cards(work, action='scheduled-publish')[0]['operatorId'] == 0

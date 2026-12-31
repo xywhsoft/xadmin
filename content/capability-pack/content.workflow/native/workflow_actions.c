@@ -312,8 +312,11 @@ void Workflow_RunDue(XS_ServerObject server, XS_HostObject host, XS_RequestObjec
 	if (!Workflow_MayAct(session, WORKFLOW_SCHEDULED)) { Pack_Reply(resp, 403, NULL, false, "workflow action denied"); return; }
 	xvalue* input = Pack_Body(req, resp, Workflow.options.bodyLimit, "workflow request body is too large");
 	if (!input) return;
-	int limit = Pack_Limit(ValueInt(input, "limit"), Workflow.options.runLimit, 1000);
+	int64 requested = 0;
+	bool valid = !ValueHas(input, "limit") || XP_Int(input, "limit", 0, INT64_MAX, &requested);
 	xrtValueRelease(input);
+	if (!valid) { Pack_Reply(resp, 200, NULL, false, "invalid scheduled publish limit"); return; }
+	int limit = Pack_Limit(requested, Workflow.options.runLimit, 1000);
 	xvalue* reply = ValueObject();
 	bool ok = reply && Workflow_PublishDue(limit, xrtNow(), req, session, reply);
 	if (!ok) { xrtValueRelease(reply); reply = NULL; }
