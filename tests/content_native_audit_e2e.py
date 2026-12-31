@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 import sqlite3
+import time
 from urllib.parse import urlencode
 
 from mainline_recovery_e2e import server, spare_port
@@ -44,11 +45,34 @@ def main():
                 assert manifest['runtime']['contentEngine'] == expected
                 return manifest
 
+            def reject_invalid_cleanup():
+                with closing(sqlite3.connect(database)) as db:
+                    before = db.execute('SELECT * FROM content_audit_log ORDER BY id').fetchall()
+                    for body in (b'{', {'limit': '1'}, {'keepDays': True}, {'keepDays': -1},
+                                 {'keepDays': 2**63 - 1}, {'beforeTime': 10**17}):
+                        call('POST', audit + '/cleanup', body, success=False)
+                    assert before == db.execute('SELECT * FROM content_audit_log ORDER BY id').fetchall()
+
             build('managed-compat')
             call('POST', '/admin/plugin/enable', {'name': xid})
             old = call('POST', api + '/save', {'data': {'title': 'Legacy record', 'score': 2}})['id']
             legacy_row = call('GET', audit + '/list?action=content.create')['data'][0]
             assert legacy_row['targetId'] == old and legacy_row['summary'] == 'Legacy record'
+
+            day = 86400000
+            now = 62135596800000 + time.time_ns() // 1000000
+            with closing(sqlite3.connect(database)) as db, db:
+                db.executemany("INSERT INTO content_audit_log(action,create_time) VALUES(?,?)",
+                               [('recent', now - 29 * day), ('expired', now - 100 * day)])
+            reject_invalid_cleanup()
+            cleanup = call('POST', audit + '/cleanup', {'keepDays': 30})
+            assert cleanup['deletedCount'] == 1 and now - 30 * day <= cleanup['beforeTime'] < now - 29 * day
+            assert call('GET', audit + '/list?action=recent')['data']
+            assert not call('GET', audit + '/list?action=expired')['data']
+            # Keep the migration fixture limited to the original content write.
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("DELETE FROM content_audit_log WHERE action IN ('recent','audit.cleanup')")
+                db.execute('DELETE FROM content_background_task WHERE id=?', (cleanup['backgroundTaskId'],))
 
             model['capabilities'].pop(0)
             manifest = build('native-core')
@@ -92,6 +116,7 @@ def main():
             with closing(sqlite3.connect(database)) as db:
                 with db:
                     db.execute("INSERT INTO content_audit_log(action,create_time) VALUES('old',1)")
+                reject_invalid_cleanup()
                 for failure in ("ABORT,'test'", "IGNORE"):
                     db.execute(f"CREATE TRIGGER reject_audit BEFORE INSERT ON content_audit_log BEGIN SELECT RAISE({failure}); END")
                     call('POST', api + '/save', {'data': {'title': 'Must roll back'}}, success=False)

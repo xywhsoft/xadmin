@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 import sqlite3
+import time
 from urllib.parse import urlencode
 
 from mainline_recovery_e2e import server, spare_port
@@ -78,11 +79,28 @@ def main():
         def dictionary(**filters):
             return api('GET', admin + '/pack/list?' + urlencode({'pack': 'content.sensitive', **filters}))
 
+        cleanup_path = admin + '/sensitive/log/cleanup'
+
+        def reject_invalid_cleanup():
+            before = select('SELECT * FROM sensitive_hit_log ORDER BY id')
+            for body in (b'{', {'limit': -1}, {'beforeTime': 10**17}, {'beforeTime': False},
+                         {'keepDays': '30'}, {'keepDays': 2**32 + 1}):
+                api('POST', cleanup_path, body, ok=False)
+            assert before == select('SELECT * FROM sensitive_hit_log ORDER BY id')
+
         build('managed-compat')
         api('POST', '/admin/plugin/enable', {'name': xid})
         old_id = word('legacy-key', group='archive', level=4)
         old_check = check('An item containing legacy-key')
         assert old_check['hits'][0]['wordId'] == old_id and old_check['hitCount'] == 1
+        now = 62135596800000 + time.time_ns() // 1000000
+        with closing(sqlite3.connect(database)) as db, db:
+            db.executemany("INSERT INTO sensitive_hit_log(word,create_time) VALUES(?,?)",
+                           [('recent', now - 86400000), ('expired', 1)])
+        reject_invalid_cleanup()
+        assert api('GET', admin + '/sensitive/stats')['data']['recentHitCount'] == 2
+        assert api('POST', cleanup_path, {'keepDays': 30})['deleted'] == 1
+        assert select("SELECT word FROM sensitive_hit_log WHERE word IN ('recent','expired')") == [('recent',)]
         old_logs = select('SELECT * FROM sensitive_hit_log ORDER BY id')
         model['capabilities'].pop()
         manifest = build('native-core')
@@ -221,7 +239,8 @@ def main():
         stats = api('GET', admin + '/sensitive/stats')['data']
         assert stats['recentDays'] == 3 and stats['hitLogCount'] - stats['recentHitCount'] >= 3
         assert stats['topWords'] and stats['topGroups'] and 'default' in {x['groupKey'] for x in stats['topGroups']}
-        cleaned = api('POST', admin + '/sensitive/log/cleanup', {'keepDays': 1, 'limit': 999})
+        reject_invalid_cleanup()
+        cleaned = api('POST', cleanup_path, {'keepDays': 1, 'limit': 999})
         assert cleaned['deleted'] == cleaned['maxCleanupRows'] == 2
         assert len(select('SELECT id FROM sensitive_hit_log WHERE create_time=1')) == 1
 

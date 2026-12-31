@@ -1,4 +1,5 @@
 #include "audit_log.h"
+#include "xadmin/content_retention.h"
 #include "util.h"
 #include "value_util.h"
 #include <string.h>
@@ -450,19 +451,11 @@ void AuditLog_Cleanup(XS_ServerObject server, XS_HostObject host, XS_RequestObje
 	const char* body = XAdmin_ReqBody(req);
 	if (size > (size_t)Audit.requestBytes) { AuditReply(resp, 200, "audit-log request body is too large", NULL); return; }
 	xvalue* data = body && size ? xrtJsonParse(xrtStrViewN(body, size)) : NULL;
-	if (!data || xrtValueType(data) != XVALUE_OBJECT) {
-		xrtValueRelease(data);
-		AuditReply(resp, 200, "invalid request body", NULL);
-		return;
-	}
-	int64 before = ValueInt(data, "beforeTime"), days = ValueInt(data, "keepDays"), now = xrtNow();
-	int64 limit = AuditBound(ValueInt(data, "limit"), Audit.cleanupRows, Audit.cleanupRows);
+	XAdminLogCleanup cleanup;
+	bool valid = XAdmin_ReadLogCleanup(data, Audit.keepDays, Audit.cleanupRows, &cleanup);
 	xrtValueRelease(data);
-	if (before <= 0) {
-		days = AuditBound(days, Audit.keepDays, 36500);
-		before = now - days * 86400000LL;
-	}
-	if (before <= 0 || before >= now) { AuditReply(resp, 200, "keepDays or beforeTime is required", NULL); return; }
+	if (!valid) { AuditReply(resp, 200, "invalid log cleanup parameters", NULL); return; }
+	int64 before = cleanup.before, days = cleanup.days, limit = cleanup.limit;
 	if (!AuditExec("BEGIN IMMEDIATE")) { AuditReply(resp, 200, "audit cleanup failed", NULL); return; }
 	sqlite3_stmt* stmt = Audit.statements[AUDIT_CLEANUP];
 	bool ok = sqlite3_bind_int64(stmt, 1, before) == SQLITE_OK && sqlite3_bind_int64(stmt, 2, limit) == SQLITE_OK &&

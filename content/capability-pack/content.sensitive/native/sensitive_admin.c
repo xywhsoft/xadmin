@@ -1,4 +1,5 @@
 #include "sensitive_internal.h"
+#include "xadmin/content_retention.h"
 #ifdef XADMIN_CAP_CONTENT_AUDIT_LOG
 #include "packs/content.audit-log/native/audit_log.h"
 #endif
@@ -293,11 +294,12 @@ void Sensitive_Cleanup(XS_ServerObject server, XS_HostObject host, XS_RequestObj
 	(void)server; (void)host;
 	xvalue* body = Sensitive_AdminBody(req, resp);
 	if (!body) return;
-	int keep = Pack_Limit(ValueInt(body, "keepDays"), Sensitive.retentionDays, 3650);
-	int64 before = ValueInt(body, "beforeTime");
-	int limit = Pack_Limit(ValueInt(body, "limit"), Sensitive.maxCleanup, Sensitive.maxCleanup);
+	XAdminLogCleanup cleanup;
+	bool valid = XAdmin_ReadLogCleanup(body, Sensitive.retentionDays, Sensitive.maxCleanup, &cleanup);
 	xrtValueRelease(body);
-	if (before <= 0) before = Sensitive_DaysAgo(keep);
+	if (!valid) { Pack_Reply(resp, 200, NULL, false, "invalid log cleanup parameters"); return; }
+	int64 before = cleanup.before, keep = cleanup.days ? cleanup.days : Sensitive.retentionDays;
+	int limit = (int)cleanup.limit;
 	xvalue* reply = ValueObject();
 	bool ok = before > 0 && reply && Pack_Exec(Sensitive.db, "BEGIN IMMEDIATE");
 	if (ok) {

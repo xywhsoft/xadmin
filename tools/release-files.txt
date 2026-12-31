@@ -390,6 +390,7 @@ docs/plugin-channels.md
 docs/sms-service.md
 docs/two-factor-auth.md
 docs/xs-current-api.md
+include/xadmin/content_retention.h
 include/xadmin/content_review.h
 include/xadmin/content_schedule_time.h
 include/xadmin/content_time.h
