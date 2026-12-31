@@ -3365,35 +3365,6 @@ void Managed_AttachMediaFields(sqlite3* pDb, xvalue* tblItem, bool bAttachMedia)
 	ValueSetOwn(tblItem, "mediaList", arrList);
 }
 
-void Managed_AttachRelatedFields(sqlite3* pDb, xvalue* tblItem, xvalue* tblSpec, bool bAttachRelated)
-{
-	sqlite3_stmt* stmt = NULL;
-	xvalue* arrList = ValueArray();
-	int64 iContentId = tblItem ? ValueInt(tblItem, "id") : 0;
-	int iLimit = Managed_AbilityPackConfigInt("content.related", "maxPublicRelated", 20);
-
-	if ( (pDb == NULL) || (tblItem == NULL) || (iContentId <= 0) || !bAttachRelated ) {
-		xrtValueRelease(arrList);
-		return;
-	}
-	if ( iLimit <= 0 ) iLimit = 20;
-	if ( iLimit > 50 ) iLimit = 50;
-	if ( sqlite3_prepare_v2(pDb, "SELECT i.id,i.title,i.status,i.payload_json,i.is_draft,i.create_time,i.update_time,i.category_id,r.relation_type,r.weight FROM content_related r INNER JOIN content_item i ON i.id=r.related_content_id WHERE r.source_content_id=? AND r.status=1 AND r.delete_time=0 AND i.delete_time=0 AND i.is_draft=0 AND i.status>=? ORDER BY r.weight DESC,r.update_time DESC,r.id DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_int(stmt, 2, Managed_PublicStatusThreshold(tblSpec));
-		sqlite3_bind_int(stmt, 3, iLimit);
-		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			xvalue* tblRelated = Managed_CreateItemFromStmt(stmt, tblSpec);
-			ValueSetText(tblRelated, "relationType", (str)sqlite3_column_text(stmt, 8));
-			ValueSetInt(tblRelated, "weight", sqlite3_column_int(stmt, 9));
-			ValueArrayOwn(arrList, tblRelated);
-			xrtValueRelease(tblRelated);
-		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	ValueSetOwn(tblItem, "relatedList", arrList);
-}
-
 void Managed_AttachAbilityListFields(sqlite3* pDb, xvalue* tblItem, bool bAttachTag, bool bAttachTopic, bool bAttachComment, bool bAttachLike, bool bAttachView, bool bAttachMedia)
 {
 	if ( bAttachTag ) {
@@ -16347,7 +16318,7 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 	xvalue* tblWeights = NULL;
 	xvalue* arrList = NULL;
 	int64 iContentId = 0;
-	int iCategoryId = 0;
+	int64 iCategoryId = 0;
 	int iLimit = 5;
 	int iRank = 0;
 	int iCategoryWeight = Managed_AbilityPackConfigInt("content.related", "categoryWeight", 10);
@@ -16377,7 +16348,7 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 	ValueSetInt(tblWeights, "categoryWeight", iCategoryWeight);
 	ValueSetInt(tblWeights, "tagWeight", iTagWeight);
 	ValueSetInt(tblWeights, "topicWeight", iTopicWeight);
-	ValueSetInt(tblRet, "contentId", (int)iContentId);
+	ValueSetInt(tblRet, "contentId", iContentId);
 	ValueSetInt(tblRet, "limit", iLimit);
 	ValueSetOwn(tblRet, "weights", tblWeights);
 	ValueSetText(tblRet, "ruleFormula", "categoryScore=(limit-rank)*categoryWeight; tagScore=sharedTagCount*tagWeight; topicScore=sharedTopicCount*topicWeight");
@@ -16386,8 +16357,8 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 	if ( sqlite3_prepare_v2(pDb, "SELECT category_id,title FROM content_item WHERE id=? AND delete_time=0 AND is_draft=0 AND status>=1 LIMIT 1", -1, &stmt, NULL) == SQLITE_OK ) {
 		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
 		if ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			iCategoryId = (int)Managed_CategoryBindLoad(pDb, iContentId);
-			if ( iCategoryId <= 0 ) iCategoryId = sqlite3_column_int(stmt, 0);
+			iCategoryId = Managed_CategoryBindLoad(pDb, iContentId);
+			if ( iCategoryId <= 0 ) iCategoryId = sqlite3_column_int64(stmt, 0);
 			ValueSetText(tblRet, "sourceTitle", (str)sqlite3_column_text(stmt, 1));
 		}
 	}
@@ -16396,7 +16367,7 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 	ValueSetInt(tblRet, "categoryId", iCategoryId);
 	if ( iCategoryId > 0 ) {
 		if ( sqlite3_prepare_v2(pDb, "SELECT i.id,i.title FROM content_category_bind cb INNER JOIN content_item i ON i.id=cb.content_id WHERE cb.category_id=? AND cb.status=1 AND cb.delete_time=0 AND i.id<>? AND i.delete_time=0 AND i.is_draft=0 AND i.status>=1 AND NOT EXISTS (SELECT 1 FROM content_related m WHERE m.source_content_id=? AND m.related_content_id=i.id AND m.relation_type='manual' AND m.status=1 AND m.delete_time=0) ORDER BY i.update_time DESC,i.id DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK ) {
-			sqlite3_bind_int(stmt, 1, iCategoryId);
+			sqlite3_bind_int64(stmt, 1, iCategoryId);
 			sqlite3_bind_int64(stmt, 2, (sqlite3_int64)iContentId);
 			sqlite3_bind_int64(stmt, 3, (sqlite3_int64)iContentId);
 			sqlite3_bind_int(stmt, 4, iLimit);
@@ -16410,7 +16381,7 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 				xvalue* tblItem = ValueObject();
 				str sReasonText = xrtFormat("same category score=%d; shared tags=%d score=%d; shared topics=%d score=%d", iCategoryScore, iTagCount, iTagScore, iTopicCount, iTopicScore);
 				ValueSetInt(tblItem, "rank", iRank + 1);
-				ValueSetInt(tblItem, "relatedContentId", (int)iRelatedId);
+				ValueSetInt(tblItem, "relatedContentId", iRelatedId);
 				ValueSetText(tblItem, "relatedTitle", (str)sqlite3_column_text(stmt, 1));
 				ValueSetInt(tblItem, "categoryScore", iCategoryScore);
 				ValueSetInt(tblItem, "sharedTagCount", iTagCount);
@@ -16421,7 +16392,6 @@ void Managed_RequestRelatedRulePreviewAdmin(XS_ServerObject objServer, XS_HostOb
 				ValueSetText(tblItem, "reasonText", sReasonText ? (str)sReasonText : (str)"");
 				if ( sReasonText ) xrtFree(sReasonText);
 				ValueArrayOwn(arrList, tblItem);
-				xrtValueRelease(tblItem);
 				iRank++;
 			}
 		}
@@ -16563,68 +16533,82 @@ void Managed_RequestRelatedRebuildAdmin(XS_ServerObject objServer, XS_HostObject
 	Managed_SendJsonValue(objResp, tblRet);
 }
 
+{{CONTENT_DETAIL_FILTER_FN}}
+static int Managed_RelatedPublicLimit(void)
+{
+	int limit = Managed_AbilityPackConfigInt("content.related", "maxPublicRelated", 20);
+	return limit <= 0 ? 20 : limit > 50 ? 50 : limit;
+}
+
+static xvalue* Managed_RelatedTargets(sqlite3* db, xvalue* spec, int64 id, int limit,
+	XS_RequestObject req, xvalue* session, bool admin)
+{
+	/* Slot 8 is the optional slug. The model columns must remain at the end of the row. */
+	sqlite3_stmt* stmt = XP_SQL(db, "SELECT i.id,i.title,i.status,i.payload_json,i.is_draft,i.create_time,i.update_time,"
+		"i.category_id,NULL,r.relation_type,r.weight{{CONTENT_FIELD_SELECT_COLS}} FROM content_related r "
+		"JOIN content_item i ON i.id=r.related_content_id WHERE r.source_content_id=? AND r.status=1 AND r.delete_time=0 "
+		"AND i.delete_time=0 AND i.is_draft=0 AND i.status>=? ORDER BY r.weight DESC,r.update_time DESC,r.id DESC LIMIT ?");
+	xvalue* rows = ValueArray();
+	bool filter = !admin && Managed_AbilityPackMounted("content.access");
+	bool ok = rows && stmt && sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 2, Managed_PublicStatusThreshold(spec)) == SQLITE_OK &&
+		sqlite3_bind_int(stmt, 3, filter ? -1 : limit) == SQLITE_OK;
+	int rc = SQLITE_ERROR;
+	while (ok && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		if (filter && !Managed_AccessCheckRule(db, sqlite3_column_int64(stmt, 0), req, session, false, NULL)) continue;
+		xvalue* item = Managed_CreateItemFromStmt(stmt, spec);
+		Managed_CategoryBindApplyToItem(db, item);
+		if (!admin) Managed_ApplyDetailFieldFilter(item);
+		ok = item && ValueSetText(item, "relationType", (const char*)sqlite3_column_text(stmt, 9)) &&
+			ValueSetInt(item, "weight", sqlite3_column_int64(stmt, 10)) && ValueArrayRef(rows, item);
+		xrtValueRelease(item);
+		if (ValueCount(rows) == limit) break;
+	}
+	sqlite3_finalize(stmt);
+	if (ok && (rc == SQLITE_DONE || ValueCount(rows) == limit)) return rows;
+	xrtValueRelease(rows);
+	return NULL;
+}
+
 void Managed_RequestRelatedListPublic(XS_ServerObject objServer, XS_HostObject objHost, XS_RequestObject objReq, XS_ResponseObject objResp, xvalue* objSession)
 {
-	char sContentId[32];
-	sqlite3* pDb = NULL;
-	sqlite3_stmt* stmt = NULL;
-	xvalue* tblSpec = Managed_LoadSpec();
-	xvalue* tblRet = Managed_CreateResult(true, NULL);
-	xvalue* arrList = ValueArray();
-	int64 iContentId;
-	int iLimit = Managed_AbilityPackConfigInt("content.related", "maxPublicRelated", 20);
-	bool bAccessPack = Managed_AbilityPackMounted("content.access");
-
-	(void)objServer; (void)objHost; (void)objSession;
-	memset(sContentId, 0, sizeof(sContentId));
-	xsReqQueryValue(objReq, "contentId", sContentId, sizeof(sContentId));
-	if ( sContentId[0] == '\0' ) xsReqQueryValue(objReq, "id", sContentId, sizeof(sContentId));
-	iContentId = atoll(sContentId);
-	if ( !Managed_AbilityPackMounted("content.related") ) {
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		xrtValueRelease(tblRet);
-		xrtValueRelease(arrList);
+	(void)objServer; (void)objHost;
+	char text[33];
+	int n = xsReqQueryValue(objReq, "contentId", text, sizeof(text));
+	if (n <= 0) n = xsReqQueryValue(objReq, "id", text, sizeof(text));
+	int64 id;
+	if (!Managed_AbilityPackMounted("content.related")) {
 		Managed_SendError(objResp, "related ability pack is not enabled");
 		return;
 	}
-	if ( iContentId <= 0 ) {
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		xrtValueRelease(tblRet);
-		xrtValueRelease(arrList);
+	if (n <= 0 || n >= (int)sizeof(text) - 1 || !xrtIntParse(xrtStrViewN(text, n), 10, 0, &id) || id <= 0) {
 		Managed_SendError(objResp, "contentId is required");
 		return;
 	}
-	if ( !Managed_OpenReadyDb(&pDb) ) {
-		if ( pDb ) Managed_CloseDb(pDb);
-		if ( tblSpec ) xrtValueRelease(tblSpec);
-		xrtValueRelease(tblRet);
-		xrtValueRelease(arrList);
-		Managed_SendError(objResp, "failed to open plugin database");
+	sqlite3* db = NULL;
+	xvalue* spec = Managed_LoadSpec();
+	int limit = Managed_RelatedPublicLimit();
+	const char* error = NULL;
+	xvalue* rows = NULL;
+	if (!spec || !Managed_OpenReadyDb(&db)) error = "failed to open plugin database";
+	else {
+		sqlite3_stmt* stmt = XP_SQL(db, "SELECT 1 FROM content_item WHERE id=? AND delete_time=0 AND is_draft=0 AND status>=?");
+		bool found = stmt && sqlite3_bind_int64(stmt, 1, id) == SQLITE_OK &&
+			sqlite3_bind_int(stmt, 2, Managed_PublicStatusThreshold(spec)) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW;
+		sqlite3_finalize(stmt);
+		if (!found || !Managed_PublicContentVisibleForAccess(db, id, objReq, objSession)) error = "content item not found";
+		else rows = Managed_RelatedTargets(db, spec, id, limit, objReq, objSession, false);
+	}
+	Managed_CloseDb(db);
+	xrtValueRelease(spec);
+	if (!rows) {
+		Managed_SendError(objResp, error ? error : "could not read related contents");
 		return;
 	}
-	if ( iLimit <= 0 ) iLimit = 20;
-	if ( iLimit > 50 ) iLimit = 50;
-	if ( sqlite3_prepare_v2(pDb, "SELECT i.id,i.title,i.status,i.payload_json,i.is_draft,i.create_time,i.update_time,i.category_id,r.relation_type,r.weight FROM content_related r INNER JOIN content_item i ON i.id=r.related_content_id WHERE r.source_content_id=? AND r.status=1 AND r.delete_time=0 AND i.delete_time=0 AND i.is_draft=0 AND i.status>=? ORDER BY r.weight DESC,r.update_time DESC,r.id DESC LIMIT ?", -1, &stmt, NULL) == SQLITE_OK ) {
-		sqlite3_bind_int64(stmt, 1, (sqlite3_int64)iContentId);
-		sqlite3_bind_int(stmt, 2, Managed_PublicStatusThreshold(tblSpec));
-		sqlite3_bind_int(stmt, 3, iLimit);
-		while ( sqlite3_step(stmt) == SQLITE_ROW ) {
-			xvalue* tblItem = Managed_CreateItemFromStmt(stmt, tblSpec);
-			Managed_CategoryBindApplyToItem(pDb, tblItem);
-			if ( tblItem && ((!bAccessPack) || Managed_AccessCheckRule(pDb, ValueInt(tblItem, "id"), objReq, objSession, false, NULL)) ) {
-				ValueSetText(tblItem, "relationType", (str)sqlite3_column_text(stmt, 8));
-				ValueSetInt(tblItem, "weight", sqlite3_column_int(stmt, 9));
-				ValueArrayOwn(arrList, tblItem);
-			}
-			if ( tblItem ) xrtValueRelease(tblItem);
-		}
-	}
-	if ( stmt ) sqlite3_finalize(stmt);
-	Managed_CloseDb(pDb);
-	if ( tblSpec ) xrtValueRelease(tblSpec);
-	ValueSetInt(tblRet, "maxPublicRelated", iLimit);
-	ValueSetOwn(tblRet, "data", arrList);
-	Managed_SendJsonValue(objResp, tblRet);
+	xvalue* result = Managed_CreateResult(true, NULL);
+	ValueSetInt(result, "maxPublicRelated", limit);
+	ValueSetOwn(result, "data", rows);
+	Managed_SendJsonValue(objResp, result);
 }
 
 void Managed_AppendFormRow(xvalue* arrList, sqlite3_stmt* stmt)
@@ -19980,7 +19964,6 @@ void Managed_RequestExportDownloadAdmin(XS_ServerObject objServer, XS_HostObject
 	Managed_CloseDb(pDb);
 }
 
-{{CONTENT_DETAIL_FILTER_FN}}
 void Managed_RequestDetailCommon(XS_ResponseObject objResp, XS_RequestObject objReq, xvalue* objSession, bool bAdmin)
 {
 	char sId[32];
@@ -19998,7 +19981,6 @@ void Managed_RequestDetailCommon(XS_ResponseObject objResp, XS_RequestObject obj
 	bool bAttachLike = false;
 	bool bAttachView = false;
 	bool bAttachMedia = false;
-	bool bAttachRelated = false;
 	bool bAttachAccess = false;
 	int iSlugLookupLimit = Managed_AbilityPackConfigInt("content.slug", "maxPublicLookupRows", 5000);
 	int iSlugScanned = 0;
@@ -20088,7 +20070,6 @@ void Managed_RequestDetailCommon(XS_ResponseObject objResp, XS_RequestObject obj
 		bAttachLike = Managed_AbilityPackMounted("content.like");
 		bAttachView = Managed_AbilityPackMounted("content.view-stat");
 		bAttachMedia = Managed_AbilityPackMounted("content.media");
-		bAttachRelated = Managed_AbilityPackMounted("content.related");
 		bAttachAccess = Managed_AbilityPackMounted("content.access");
 		Managed_CategoryBindApplyToItem(pDb, tblData);
 		Managed_AttachAbilityListFields(pDb, tblData, bAttachTag, bAttachTopic, bAttachComment, bAttachLike, bAttachView, bAttachMedia);
@@ -20104,7 +20085,14 @@ void Managed_RequestDetailCommon(XS_ResponseObject objResp, XS_RequestObject obj
 				return;
 			}
 		}
-		Managed_AttachRelatedFields(pDb, tblData, tblSpec, bAttachRelated);
+		if (Managed_AbilityPackMounted("content.related")) {
+			xvalue* related = Managed_RelatedTargets(pDb, tblSpec, ValueInt(tblData, "id"),
+				Managed_RelatedPublicLimit(), objReq, objSession, bAdmin);
+			if (!related || !ValueSetOwn(tblData, "relatedList", related)) {
+				xrtValueRelease(tblData);
+				tblData = NULL;
+			}
+		}
 		if ( !bAdmin ) {
 			Managed_ApplyDetailFieldFilter(tblData);
 		}

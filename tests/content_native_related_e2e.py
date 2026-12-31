@@ -88,6 +88,18 @@ def main():
             old_rows = {row['relatedContentId']: row['id'] for row in relations(source, 'manual')}
             assert len(old_rows) == 3
 
+            def check_targets():
+                published = api('GET', public + f'/related/list?contentId={source}', who=None)
+                assert published['maxPublicRelated'] == 1
+                assert [(row['id'], row['data']['score'], row['weight'], row['relationType']) for row in
+                        published['data']] == [(visible, 7, 500, 'manual')]
+                assert published['data'][0].get('slug') != 'manual'
+                detail = api('GET', public + f'/detail?id={source}', who=None)['data']
+                assert detail['relatedList'] == published['data']
+                admin_detail = api('GET', admin + f'/get?id={source}')['data']
+                assert [row['id'] for row in admin_detail['relatedList']] == [private]
+                api('GET', public + f'/related/list?id={private}', who=None, ok=False)
+
             def reject_bad_scope():
                 before = all_relations()
                 for bad in (str(source), -1, 1.5, True, None):
@@ -109,6 +121,9 @@ def main():
                 with closing(sqlite3.connect(db_path)) as db, db:
                     db.execute('DROP TRIGGER skip')
             assert api('POST', rebuild, {'contentId': source})['created'] == 1
+            check_targets()
+            preview = api('POST', admin + '/related/rule/preview', {'contentId': source, 'limit': 2})
+            assert preview['candidateCount'] == 1 and preview['candidates'][0]['relatedContentId'] == peer
             kept = relations(source, 'rule')
             with closing(sqlite3.connect(db_path)) as db, db:
                 db.execute('UPDATE content_item SET update_time=update_time+10000000 WHERE id=?', (outside,))
@@ -142,14 +157,7 @@ def main():
                 api('POST', admin + '/related/save', {**pair, **invalid}, ok=False)
             assert all_relations() == before
 
-            published = api('GET', public + f'/related/list?contentId={source}', who=None)
-            assert published['maxPublicRelated'] == 1
-            assert [(item['id'], item['data']['score'], item['weight']) for item in published['data']] == [(visible, 7, 500)]
-            detail = api('GET', public + f'/detail?id={source}', who=None)['data']
-            assert detail['relatedList'] == published['data']
-            admin_detail = api('GET', admin + f'/get?id={source}')['data']
-            assert [row['id'] for row in admin_detail['relatedList']] == [private]
-            api('GET', public + f'/related/list?id={private}', who=None, ok=False)
+            check_targets()
             status, _, html = request(port, 'GET', f'/plugin/{xid}/detail?id={source}')
             assert status == 200 and b'Hidden target' not in html and b'Draft target' not in html
             assert f'<a href="?id={visible}">Visible target</a>'.encode() in html, html[-1800:]
