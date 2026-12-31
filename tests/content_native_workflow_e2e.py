@@ -229,6 +229,11 @@ def main():
         assert [row['id'] for row in search('Pending')] == [work]
         notice = api('GET', flow + f'/notification/list?contentId={work}&readStatus=0&action=schedule&limit=500')
         assert notice['count'] == 1 and notice['limit'] == 20 and notice['data'][0]['readStatus'] == 0
+        for kind in ('log', 'notification'):
+            path = flow + f'/{kind}/list?action=scheduled-publish'
+            recent = api('GET', path)['data']
+            assert {row['contentId'] for row in recent} == {work, old_due}
+            assert api('GET', path + f'&contentId={work}')['data'] == [row for row in recent if row['contentId'] == work]
         assert select("SELECT count(*) FROM content_background_task WHERE task_type='workflow.scheduledPublish' AND status=2") == [(3,)]
 
         preserved = history(item)

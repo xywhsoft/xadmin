@@ -1,13 +1,19 @@
 #include "workflow_internal.h"
 
+#define WORKFLOW_LOG_ROWS "SELECT id,content_id,action,from_status,to_status,from_draft,to_draft," \
+	"reason,operator_id,assignee_id,create_time FROM content_workflow_log " \
+	"WHERE (?3<=0 OR assignee_id=?3) AND (?4='' OR action=?4) "
+#define WORKFLOW_NOTICE_ROWS "SELECT id,content_id,action,message,assignee_id,read_status,create_time " \
+	"FROM content_workflow_notification WHERE (?3<=0 OR assignee_id=?3) AND (?4='' OR action=?4) " \
+	"AND (?5=2147483647 OR read_status=?5) "
+#define WORKFLOW_RECENT "ORDER BY id DESC LIMIT ?1"
+#define WORKFLOW_BY_CONTENT "AND content_id=?2 " WORKFLOW_RECENT
+
 static const char* const WorkflowReadSql[] = {
-	[WORKFLOW_LOG_LIST] = "SELECT id,content_id,action,from_status,to_status,from_draft,to_draft,"
-		"reason,operator_id,assignee_id,create_time FROM content_workflow_log "
-		"WHERE (?2<=0 OR content_id=?2) AND (?3<=0 OR assignee_id=?3) AND (?4='' OR action=?4) "
-		"ORDER BY id DESC LIMIT ?1",
-	[WORKFLOW_NOTIFICATION_LIST] = "SELECT id,content_id,action,message,assignee_id,read_status,create_time "
-		"FROM content_workflow_notification WHERE (?2<=0 OR content_id=?2) AND (?3<=0 OR assignee_id=?3) "
-		"AND (?4='' OR action=?4) AND (?5=2147483647 OR read_status=?5) ORDER BY id DESC LIMIT ?1",
+	[WORKFLOW_LOG_LIST] = WORKFLOW_LOG_ROWS WORKFLOW_RECENT,
+	[WORKFLOW_LOG_CONTENT] = WORKFLOW_LOG_ROWS WORKFLOW_BY_CONTENT,
+	[WORKFLOW_NOTIFICATION_LIST] = WORKFLOW_NOTICE_ROWS WORKFLOW_RECENT,
+	[WORKFLOW_NOTIFICATION_CONTENT] = WORKFLOW_NOTICE_ROWS WORKFLOW_BY_CONTENT,
 	[WORKFLOW_TODO_LIST] = "SELECT c.id,c.title,c.status,c.is_draft,c.update_time,COALESCE(l.assignee_id,0),"
 		"COALESCE(l.reason,''),COALESCE(l.action,''),COALESCE(l.create_time,0) FROM content_item c "
 		"LEFT JOIN content_workflow_log l ON l.id=(SELECT id FROM content_workflow_log WHERE content_id=c.id ORDER BY id DESC LIMIT 1) "
@@ -65,10 +71,12 @@ static void Workflow_List(XS_RequestObject req, XS_ResponseObject resp, Workflow
 	char local[48];
 	char* action = todo ? local : Core_QueryText(req, "action", local, sizeof(local));
 	if (!action) { Pack_Reply(resp, 500, NULL, false, "could not read workflow action"); return; }
-	sqlite3_stmt* stmt = Workflow.sql[kind];
+	bool byContent = !todo && contentId > 0;
+	WorkflowQuery query = byContent ? (notification ? WORKFLOW_NOTIFICATION_CONTENT : WORKFLOW_LOG_CONTENT) : kind;
+	sqlite3_stmt* stmt = Workflow.sql[query];
 	xvalue* rows = ValueArray(), *reply = ValueObject();
 	bool ok = rows && reply && Pack_BindInt(stmt, 1, limit) && Pack_BindInt(stmt, 3, assignee) &&
-		(todo || (Pack_BindInt(stmt, 2, contentId) && Pack_BindText(stmt, 4, action))) &&
+		(!byContent || Pack_BindInt(stmt, 2, contentId)) && (todo || Pack_BindText(stmt, 4, action)) &&
 		((!todo && !notification) || Pack_BindInt(stmt, 5, status)) &&
 		(!todo || Pack_BindInt(stmt, 6, Content_PublicStatus()));
 	int rc = SQLITE_ERROR;
