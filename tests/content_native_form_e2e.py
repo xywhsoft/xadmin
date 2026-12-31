@@ -82,6 +82,7 @@ def main():
 
         build('managed-compat')
         api('POST', '/admin/plugin/enable', {'name': xid})
+        assert 'idx_form_submission_ip_time' in {row[1] for row in rows('PRAGMA index_list(content_form_submission)')}
         open_id, private_id, draft_id = [
             api('POST', admin + '/save', {'isDraft': draft, 'data': {'title': title}})['id']
             for title, draft in [('Open', False), ('Private', False), ('Draft', True)]

@@ -25824,6 +25824,14 @@ static bool Managed_MigrateOnStart(xvalue* spec)
 		sync = ok && sqlite3_column_int(state, 0) != 0;
 		sqlite3_finalize(state);
 	}
+	/* Match the native indexes so switching engines never duplicates them. */
+	if (ok && Managed_AbilityPackMounted("content.comment")) {
+		ok = Managed_ExecSql(db, "CREATE INDEX IF NOT EXISTS idx_comment_content_recent ON comment_item(content_id,create_time) WHERE delete_time=0");
+		if (ok && Managed_AbilityPackConfigInt("content.comment", "ipWindowLimit", 10) > 0)
+			ok = Managed_ExecSql(db, "CREATE INDEX IF NOT EXISTS idx_comment_ip_recent ON comment_item(ip,create_time) WHERE delete_time=0");
+	}
+	if (ok && Managed_AbilityPackMounted("content.form") && Managed_AbilityPackConfigInt("content.form", "ipWindowLimit", 20) > 0)
+		ok = Managed_ExecSql(db, "CREATE INDEX IF NOT EXISTS idx_form_submission_ip_time ON content_form_submission(ip,create_time DESC) WHERE delete_time=0");
 	if (ok && Managed_AbilityPackMounted("content.view-stat") && Managed_AbilityPackMounted("content.access") &&
 		Managed_AbilityPackConfigBool("content.view-stat", "rankEnabled", true))
 		ok = Managed_ExecSql(db, "CREATE INDEX IF NOT EXISTS idx_view_public_rank ON view_counter(view_count DESC,content_id)");

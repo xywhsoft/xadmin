@@ -64,6 +64,9 @@ def main():
 
             build('managed-compat')
             api('POST', '/admin/plugin/enable', {'name': xid})
+            with closing(sqlite3.connect(database)) as db:
+                indexes = {row[1] for row in db.execute('PRAGMA index_list(comment_item)')}
+                assert {'idx_comment_ip_recent', 'idx_comment_content_recent'} <= indexes
             article, second, draft = add('Review article'), add('Second article'), add('Draft article', draft=True)
             now_ms = time.time_ns() // 1_000_000
             for start in (now_ms, now_ms + 62135596800000):
