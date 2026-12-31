@@ -103,19 +103,23 @@ void Related_Save(XS_ServerObject server, XS_HostObject host, XS_RequestObject r
 	(void)server; (void)host;
 	xvalue* input = Pack_Body(req, resp, Related.maxBody, "related request body is too large");
 	if (!input) return;
-	int64 id = ValueInt(input, "id"), source = ValueInt(input, "sourceContentId"), target = ValueInt(input, "relatedContentId");
-	const char* type = ValueText(input, "relationType");
-	if (!type || type[strspn(type, " \t\r\n")] == '\0') type = "manual";
-	else type = XP_Text(input, "relationType", 128);
+	int64 id = 0, weight = 0, status = 0;
+	int64 source = ValueInt(input, "sourceContentId"), target = ValueInt(input, "relatedContentId");
+	const char* type = ValueHas(input, "relationType") ? XP_Text(input, "relationType", 128) : "";
+	if (type && !type[strspn(type, " \t\r\n")]) type = "manual";
 	const char* error = source <= 0 || target <= 0 || source == target ? "sourceContentId and relatedContentId must be different" :
 		!type ? "invalid relationType" : NULL;
+	if (!error && ((ValueHas(input, "id") && !XP_Int(input, "id", 0, INT64_MAX, &id)) ||
+		(ValueHas(input, "weight") && !xrtValueGetInt(ValueGet(input, "weight"), &weight)) ||
+		(ValueHas(input, "status") && !xrtValueGetInt(ValueGet(input, "status"), &status))))
+		error = "invalid related id, weight or status";
 	if (!error && !Pack_Exec(Related.db, "BEGIN IMMEDIATE")) error = "could not begin related transaction";
 	bool edit = id > 0;
 	if (!error) {
 		sqlite3_stmt* stmt = Related.stmt[edit ? RELATED_EDIT : RELATED_SAVE];
 		bool exists = Related_Exists(source) && Related_Exists(target);
 		bool updated = exists && Pack_BindInt(stmt, 1, source) && Pack_BindInt(stmt, 2, target) && Pack_BindText(stmt, 3, type) &&
-			Pack_BindInt(stmt, 4, ValueInt(input, "weight")) && Pack_BindInt(stmt, 5, ValueInt(input, "status") != 0) &&
+			Pack_BindInt(stmt, 4, weight) && Pack_BindInt(stmt, 5, status != 0) &&
 			Pack_BindInt(stmt, 6, xrtNow()) && (!edit || Pack_BindInt(stmt, 7, id)) && sqlite3_step(stmt) == SQLITE_ROW;
 		if (updated) {
 			id = sqlite3_column_int64(stmt, 0);

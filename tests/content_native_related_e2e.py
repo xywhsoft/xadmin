@@ -108,6 +108,13 @@ def main():
             assert stats['manualCount'] == 3 and stats['ruleConfig']['tagWeight'] == 13
             assert {row['relatedContentId']: row['id'] for row in relations(source, 'manual')} == old_rows
 
+            before = all_relations()
+            pair = {'sourceContentId': source, 'relatedContentId': visible, 'weight': 27, 'status': 1}
+            for invalid in ({'relationType': '\0alias'}, {'relationType': False}, {'id': str(old_rows[visible])},
+                            {'id': -1}, {'weight': 1.5}, {'status': True}):
+                api('POST', admin + '/related/save', {**pair, **invalid}, ok=False)
+            assert all_relations() == before
+
             published = api('GET', public + f'/related/list?contentId={source}', who=None)
             assert published['maxPublicRelated'] == 1
             assert [(item['id'], item['data']['score'], item['weight']) for item in published['data']] == [(visible, 7, 500)]
